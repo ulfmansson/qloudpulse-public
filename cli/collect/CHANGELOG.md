@@ -46,6 +46,20 @@ has lines.
 - **A delivered bundle is deleted**: once every `[deliver]` target has it, or once `upload` sent a bundle of
   `output_dir`, the bundle and its `.jwe` go. `[run] delete_delivered = false` keeps them until `keep_bundles` pushes
   them out, as before. A bundle outside `output_dir` is never deleted.
+- **Every file with account data is readable by its owner only.** Bundles, their `.jwe` copies, raw snapshots, the
+  delivery state and history were written with the process's umask, so usually readable by every user of the
+  machine. They are now 0600 on Linux and macOS, as the key and the view token were, and a file that was already
+  there with wider rights is tightened the next time it is written: that includes the key, the view token and the
+  pseudonym map, which were 0600 only when newly created.
+- **With `[encrypt]`, no plaintext bundle is left on disk.** `pack` wrote the plaintext `.tgz` and its `.tgz.jwe`
+  side by side, and the plaintext stayed until the bundle was delivered or retention pushed it out. Now the bundle is
+  encrypted in memory and only the `.tgz.jwe` is written, which this machine has no key to open. This changes what
+  you can do after packing: `analyze`, `verify` and the UI's bundle page cannot read such a bundle, and say so. If you
+  inspect the plaintext after packing, set `keep_plaintext = true` under `[encrypt]` to have it written beside the
+  `.jwe` as before; `analyze` on a raw snapshot shows what the rules do either way. Delivery, `upload`, retention,
+  the delivery history and the UI's lists work the same with the `.jwe` alone (the history shows the window from the
+  file name, and no record or account counts), `pack` prints the `.jwe`'s path, and `deliver` and `upload` take
+  either name. Bundles packed by an earlier release keep their plaintext until they are delivered or pruned.
 - **`upload` with no bundle named sends the newest**: the newest raw snapshot's bundle, packed first if it is not yet
   (the raw snapshot is then deleted unless `keep_raw`), or the newest bundle in `output_dir` when that is newer. With
   neither, it says there is nothing to upload, before any sign-in.

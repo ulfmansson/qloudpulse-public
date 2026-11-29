@@ -101,8 +101,13 @@ Without our database the client plans its own calls:
   scan results.
 - Plain text throughout so a reviewer can `tar -xzf` and `jq` it. The JSON Schema is published in this repo.
 - `pack --encrypt` (opt-in) wraps the finished `.tgz` as a JWE to a qloudpulse public key that is **compiled in and
-  pinned**. The customer inspects the plaintext first; its SHA-256 is recorded alongside.
+  pinned**; the plaintext's SHA-256 is recorded alongside. As built (`[encrypt]` in the config): the bundle is
+  encrypted in memory and only the `.tgz.jwe` is written, so no plaintext copy is left on the machine, which holds
+  no key that opens it. The customer inspects before packing (`analyze` on the raw snapshot, the UI's preview), or
+  sets `[encrypt] keep_plaintext = true` to have the plaintext written beside the JWE until both are deleted.
 - Daily parts ride in the first hourly bundle after a configurable hour.
+- Every file the client writes with account data (raw snapshots, bundles, encrypted copies, delivery state and
+  history, key, view token, pseudonym map) is 0600 on Unix, set again each time the file is written.
 
 ### Filtering and redaction
 

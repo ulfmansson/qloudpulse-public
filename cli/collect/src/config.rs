@@ -184,6 +184,10 @@ pub struct CurConfig {
 pub struct EncryptConfig {
     /// The recipient's public key as a JWK (EC P-256), as qloudpulse publishes it for bundles.
     pub public_key_file: PathBuf,
+    /// Also write the plaintext `.tgz` beside the `.tgz.jwe`, to inspect what left. Off: only the encrypted copy is
+    /// written, which the client cannot open again, so nothing readable is left on this machine.
+    #[serde(default)]
+    pub keep_plaintext: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, Serialize)]
@@ -685,10 +689,13 @@ keep_raw = false
 keep_bundles = 168
 delete_delivered = true   # delete a bundle once every [deliver] target has it
 
-# Encrypt each bundle (JWE, ECDH-ES+A256KW / A256GCM) to qloudpulse's public key for bundles. The plaintext .tgz
-# stays here for you to inspect; the .tgz.jwe next to it is what is delivered.
+# Encrypt each bundle (JWE, ECDH-ES+A256KW / A256GCM) to qloudpulse's public key for bundles. Only the .tgz.jwe is
+# written, and that is what is delivered: this machine has no key that opens it, so no readable copy is left here.
+# keep_plaintext = true also writes the plaintext .tgz beside it, for `analyze`, `verify` and the UI to show what
+# left, until the bundle is delivered and deleted. `analyze` on a raw snapshot shows what the rules do either way.
 # [encrypt]
 # public_key_file = "qloudpulse-bundles.jwk"
+# keep_plaintext = false
 
 # Where bundles go after `run` packs them. Any combination; all are off until you set them.
 # [deliver.s3]

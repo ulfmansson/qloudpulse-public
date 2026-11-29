@@ -3,7 +3,7 @@
 <div class="headline">
   <div class="grow">
     <h1>Bundles</h1>
-    <p class="muted">Every <code>.tgz</code> in <code>{{ output_dir }}</code>, newest first, and which delivery target has it. {% if delete_delivered %}A bundle is deleted once every configured target has it (<code>[run] delete_delivered</code>), and then listed under Delivered and deleted.{% else %}Retention keeps the newest {{ keep }} bundles.{% endif %} Neither ever deletes a bundle a target still lacks.</p>
+    <p class="muted">Every bundle in <code>{{ output_dir }}</code>, newest first, and which delivery target has it. With <code>[encrypt]</code> a bundle is kept as its <code>.tgz.jwe</code> alone, which this machine cannot open: <code>keep_plaintext = true</code> also keeps the <code>.tgz</code> to look into. {% if delete_delivered %}A bundle is deleted once every configured target has it (<code>[run] delete_delivered</code>), and then listed under Delivered and deleted.{% else %}Retention keeps the newest {{ keep }} bundles.{% endif %} Neither ever deletes a bundle a target still lacks.</p>
   </div>
   <div class="panel side small">
     <b>Delivery targets</b>
@@ -18,7 +18,7 @@
     <tr><th>Bundle</th><th>Window</th><th class="num">Records</th><th class="num">Accounts</th><th class="num">Size</th><th>Delivered to</th><th>Notes</th></tr>
     {% for b in rows %}
     <tr>
-      <td class="mono small"><a href="/bundles/{{ b.name }}">{{ b.name }}</a>{% if b.encrypted %} <span class="pill p-default" title="A .tgz.jwe sits next to it: that is what is delivered.">encrypted copy</span>{% endif %}</td>
+      <td class="mono small"><a href="/bundles/{{ b.name }}">{{ b.name }}</a>{% if b.only_encrypted %} <span class="pill p-default" title="Only its .tgz.jwe is kept, which is what is delivered. [encrypt] keep_plaintext = true also keeps the plaintext.">encrypted only</span>{% else if b.encrypted %} <span class="pill p-default" title="A .tgz.jwe sits next to it: that is what is delivered.">encrypted copy</span>{% endif %}</td>
       <td class="small nowrap">{{ b.window }}</td>
       <td class="num">{{ b.records }}</td>
       <td class="num">{{ b.accounts }}</td>

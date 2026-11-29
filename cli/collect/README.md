@@ -265,9 +265,17 @@ qloudpulse-collect view-token
 - **`rotate-key`** replaces the pseudonym key. With `keep_pseudonym_map = true` it writes a file pairing each old
   pseudonym with its new one, without real values, which qloudpulse can use to relink history. Without the map
   it refuses unless `--force`.
-- **Encryption** (`[encrypt] public_key_file`): each bundle is also written as `.tgz.jwe` (ECDH-ES+A256KW, A256GCM)
-  to qloudpulse's public key for bundles, and that is what is delivered. The plaintext stays here for you to
-  inspect; the JWE's header carries its SHA-256.
+- **Files for you alone.** Raw snapshots, bundles and their encrypted copies, the delivery state and history, the
+  pseudonym key, the view token and the pseudonym map are written readable and writable by their owner only (0600
+  on Linux and macOS), also when the file was already there with wider rights. On Windows they take their rights
+  from the folder, which is in your profile.
+- **Encryption** (`[encrypt] public_key_file`): each bundle is written as `.tgz.jwe` (ECDH-ES+A256KW, A256GCM) to
+  qloudpulse's public key for bundles, and that is what is delivered. It is all that is written: the bundle is
+  encrypted in memory, and this machine has no key that opens the result, so no readable copy is left here between
+  packing and delivery. `analyze`, `verify` and the UI's bundle page cannot read such a bundle and say so; `analyze`
+  on a raw snapshot still shows what your rules do before anything is packed. To look into what left, set
+  `keep_plaintext = true` under `[encrypt]`: the plaintext `.tgz` is then written beside the `.jwe` (whose header
+  carries its SHA-256) and deleted with it once delivered. `deliver` and `upload` take either file's name.
 
 ## Every hour
 

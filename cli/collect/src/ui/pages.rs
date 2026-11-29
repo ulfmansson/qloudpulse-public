@@ -351,13 +351,14 @@ fn bundle_names(config: &Config) -> Result<Vec<String>> {
     Ok(names)
 }
 
-/// A bundle named by a page: a plain `.tgz` file name in `output_dir`, nothing else.
+/// A bundle named by a page: a plain `.tgz` file name in `output_dir`, nothing else. The file itself may be missing
+/// when `[encrypt]` kept only its `.tgz.jwe`.
 fn bundle_path(config: &Config, name: &str) -> Result<PathBuf> {
     if name.contains(['/', '\\']) || name.starts_with('.') || !name.ends_with(".tgz") {
         bail!("{name} is not a bundle name");
     }
     let path = config.output_dir.join(name);
-    if !path.is_file() {
+    if !bundle::exists(&path) {
         bail!("no bundle {name} in {}", config.output_dir.display());
     }
     Ok(path)
@@ -712,7 +713,9 @@ fn analyze_page(s: &Shared, q: &HashMap<String, String>) -> Result<Response> {
         label: "Raw sample, in memory".into(),
         selected: source == "sample",
     }];
-    for name in bundle_names(&config)? {
+    // Only the bundles that can be read: one kept as its encrypted copy alone cannot.
+    let readable = |name: &String| !crate::encrypt::only_encrypted(&config.output_dir.join(name));
+    for name in bundle_names(&config)?.into_iter().filter(readable) {
         sources.push(SourceOption {
             selected: source == name,
             label: format!("{name}, as it left"),
@@ -1334,7 +1337,10 @@ pub struct BundleRow {
     pub records: String,
     pub accounts: String,
     pub deliveries: Vec<Delivery>,
+    /// A `.tgz.jwe` is beside it.
     pub encrypted: bool,
+    /// The `.tgz.jwe` is all there is: `[encrypt]` without `keep_plaintext`.
+    pub only_encrypted: bool,
     pub note: String,
     pub note_class: &'static str,
 }
@@ -1414,8 +1420,17 @@ fn bundles_page(s: &Shared) -> Result<Response> {
         .into_iter()
         .map(|name| {
             let path = config.output_dir.join(&name);
+            let only_encrypted = crate::encrypt::only_encrypted(&path);
             let manifest = bundle::read_manifest(&path);
             let (window_, records, accounts, note, note_class) = match &manifest {
+                // Nothing here opens it: what its name says, and no more.
+                _ if only_encrypted => (
+                    bundle::window_in_name(&name).as_ref().map(window).unwrap_or_default(),
+                    String::new(),
+                    String::new(),
+                    "plaintext not kept".to_string(),
+                    "muted",
+                ),
                 Ok(m) => (
                     window(&m.window),
                     num(m.files.iter().map(|f| f.records).sum()),
@@ -1438,7 +1453,8 @@ fn bundles_page(s: &Shared) -> Result<Response> {
             BundleRow {
                 deliveries: deliveries(&config, &state, &name),
                 encrypted: crate::encrypt::jwe_path(&path).exists(),
-                size: size(&path),
+                only_encrypted,
+                size: size(&bundle::on_disk(&path)),
                 name,
                 window: window_,
                 records,
@@ -1507,6 +1523,8 @@ pub struct RecordRow {
 struct BundleView {
     head: Head,
     name: String,
+    /// Only the encrypted copy is kept: there is nothing to show but where it went.
+    only_encrypted: bool,
     error: String,
     facts: Vec<(&'static str, String)>,
     config_same: bool,
@@ -1561,6 +1579,7 @@ fn bundle_page(s: &Shared, name: &str, q: &HashMap<String, String>) -> Result<Re
     let mut view = BundleView {
         head: head(s, "Bundle", "bundles", Some(&config)),
         name: name.to_string(),
+        only_encrypted: crate::encrypt::only_encrypted(&path),
         error: String::new(),
         facts: vec![],
         config_same: false,
@@ -1584,6 +1603,13 @@ fn bundle_page(s: &Shared, name: &str, q: &HashMap<String, String>) -> Result<Re
         record: String::new(),
         body: String::new(),
     };
+    if view.only_encrypted {
+        view.facts = vec![("encrypted copy", crate::encrypt::jwe_path(&path).display().to_string())];
+        if let Some(w) = bundle::window_in_name(name) {
+            view.facts.insert(0, ("window", window(&w)));
+        }
+        return Ok(html(view));
+    }
     let opened = match bundle::open(&path) {
         Ok(o) => o,
         Err(e) => {
@@ -1842,6 +1868,27 @@ fn runs_page(s: &Shared) -> Result<Response> {
             let path = config.output_dir.join(&name);
             let deliveries = deliveries(&config, &state, &name);
             match bundle::read_manifest(&path) {
+                // Its manifest is in the encrypted copy, which nothing here opens: the window is the one in its name.
+                _ if crate::encrypt::only_encrypted(&path) => {
+                    let (result, class) = if deliveries.iter().any(|d| !d.done) {
+                        ("delivery pending", "warn")
+                    } else {
+                        ("ok", "ok")
+                    };
+                    HistoryRow {
+                        exists: true,
+                        window: bundle::window_in_name(&name).as_ref().map(window).unwrap_or_default(),
+                        collected: String::new(),
+                        records: String::new(),
+                        accounts: String::new(),
+                        failures: vec![],
+                        impact: vec![],
+                        deliveries,
+                        name,
+                        result,
+                        class,
+                    }
+                }
                 Ok(m) => {
                     let pending = deliveries.iter().any(|d| !d.done);
                     let (result, class) = if !m.failures.is_empty() {
