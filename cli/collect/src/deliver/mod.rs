@@ -46,7 +46,8 @@ fn load_state(output_dir: &Path) -> State {
 fn save_state(output_dir: &Path, state: &State) -> Result<()> {
     std::fs::create_dir_all(output_dir)?;
     std::fs::write(output_dir.join(STATE), serde_json::to_vec_pretty(state)?)?;
-    Ok(())
+    // It names every bundle and where it went: the owner's alone, also when the file was already there.
+    Ok(crate::private::restrict(&output_dir.join(STATE))?)
 }
 
 pub struct Deliverer<'a> {
@@ -374,9 +375,16 @@ mod tests {
             credentials: None,
         };
         assert_eq!(deliverer.pending().unwrap().len(), 3);
+        // A state file from before, readable by others, is tightened when it is next written.
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::write(out.join(STATE), b"{}").unwrap();
+            std::fs::set_permissions(out.join(STATE), std::fs::Permissions::from_mode(0o644)).unwrap();
+        }
         deliverer
             .deliver(&out.join("qloudpulse-main-20261121T0100Z.tgz"), None)
             .unwrap();
+        assert_eq!(crate::private::mode(&out.join(STATE)), 0o600);
         assert_eq!(deliverer.pending().unwrap().len(), 2);
         assert_eq!(deliverer.prune().unwrap(), 1, "only the delivered old bundle goes");
         assert_eq!(bundles(&out).unwrap().len(), 2);
@@ -415,6 +423,10 @@ mod tests {
         deliverer.deliver(&elsewhere, None).unwrap();
         assert!(elsewhere.exists(), "a bundle outside output_dir is the customer's copy");
 
+        // The state and the history say which bundles there were and where they went: the owner's alone.
+        for file in [STATE, history::FILE] {
+            assert_eq!(crate::private::mode(&out.join(file)), 0o600, "{file}");
+        }
         let gone = history::load(&out);
         assert_eq!(gone.len(), 1, "only the deleted one is in the history");
         assert_eq!(gone[0].bundle, "qloudpulse-main-20261121T0100Z.tgz");

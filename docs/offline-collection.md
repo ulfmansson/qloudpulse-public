@@ -99,6 +99,8 @@ Without our database the client plans its own calls:
 - `pack --encrypt` (opt-in) wraps the finished `.tgz` as a JWE to a qloudpulse public key that is **compiled in and
   pinned**. The customer inspects the plaintext first; its SHA-256 is recorded alongside.
 - Daily parts ride in the first hourly bundle after a configurable hour.
+- Every file the client writes with account data (raw snapshots, bundles, encrypted copies, delivery state and
+  history, key, view token, pseudonym map) is 0600 on Unix, set again each time the file is written.
 
 ### Filtering and redaction
 

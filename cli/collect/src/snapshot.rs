@@ -45,7 +45,10 @@ impl Snapshot {
             out.write_all(b"\n")?;
         }
         out.flush()?;
-        std::fs::write(dir.join(META), serde_json::to_vec_pretty(&meta)?)?;
+        // The folder is the owner's alone already, so nobody else could reach the file while it was written; 0600
+        // keeps it so wherever the folder is copied or moved.
+        crate::private::restrict(&dir.join(CALLS))?;
+        crate::private::write(&dir.join(META), &serde_json::to_vec_pretty(&meta)?)?;
         Ok(Snapshot { dir, meta, records })
     }
 
@@ -73,4 +76,33 @@ pub fn read_ndjson(reader: impl BufRead) -> Result<Vec<Record>> {
         records.push(serde_json::from_str(&line).with_context(|| format!("record on line {}", i + 1))?);
     }
     Ok(records)
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_snapshots_files_are_the_owners_alone_also_when_written_again() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("raw").join("20261121T0600Z");
+        let now: jiff::Timestamp = "2026-11-21T07:05:00Z".parse().unwrap();
+        let meta = SnapshotMeta {
+            tool_version: "t".into(),
+            call_plan_version: "p".into(),
+            window: Window::last_full_hour(now),
+            collected_at: now,
+            outcome: Outcome::default(),
+        };
+        Snapshot::write(dir.clone(), meta.clone(), vec![]).unwrap();
+        for name in [CALLS, META] {
+            assert_eq!(crate::private::mode(&dir.join(name)), 0o600, "{name}");
+            std::fs::set_permissions(dir.join(name), std::fs::Permissions::from_mode(0o644)).unwrap();
+        }
+        Snapshot::write(dir.clone(), meta, vec![]).unwrap();
+        for name in [CALLS, META] {
+            assert_eq!(crate::private::mode(&dir.join(name)), 0o600, "{name} written again");
+        }
+    }
 }

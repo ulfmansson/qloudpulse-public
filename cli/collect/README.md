@@ -233,6 +233,10 @@ qloudpulse-collect view-token
 - **`rotate-key`** replaces the pseudonym key. With `keep_pseudonym_map = true` it writes a file pairing each old
   pseudonym with its new one, without real values, which qloudpulse can use to relink history. Without the map
   it refuses unless `--force`.
+- **Files for you alone.** Raw snapshots, bundles and their encrypted copies, the delivery state and history, the
+  pseudonym key, the view token and the pseudonym map are written readable and writable by their owner only (0600
+  on Linux and macOS), also when the file was already there with wider rights. On Windows they take their rights
+  from the folder, which is in your profile.
 - **Encryption** (`[encrypt] public_key_file`): each bundle is also written as `.tgz.jwe` (ECDH-ES+A256KW, A256GCM)
   to qloudpulse's public key for bundles, and that is what is delivered. The plaintext stays here for you to
   inspect; the JWE's header carries its SHA-256.

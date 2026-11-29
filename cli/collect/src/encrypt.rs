@@ -132,14 +132,7 @@ pub fn encrypt(plaintext: &[u8], to: &Recipient) -> Result<String> {
     ))
 }
 
-/// Writes `<bundle>.jwe` next to `bundle`.
-pub fn encrypt_file(bundle: &Path, to: &Recipient) -> Result<std::path::PathBuf> {
-    let jwe = encrypt(&std::fs::read(bundle)?, to)?;
-    let path = jwe_path(bundle);
-    std::fs::write(&path, jwe)?;
-    Ok(path)
-}
-
+/// Where a bundle's encrypted copy is: `<bundle>.jwe`, next to it. `pack` writes it.
 pub fn jwe_path(bundle: &Path) -> std::path::PathBuf {
     let mut name = bundle.file_name().expect("a bundle file").to_os_string();
     name.push(".jwe");

@@ -28,6 +28,11 @@ has lines.
 - **A delivered bundle is deleted**: once every `[deliver]` target has it, or once `upload` sent a bundle of
   `output_dir`, the bundle and its `.jwe` go. `[run] delete_delivered = false` keeps them until `keep_bundles` pushes
   them out, as before. A bundle outside `output_dir` is never deleted.
+- **Every file with account data is readable by its owner only.** Bundles, their `.jwe` copies, raw snapshots, the
+  delivery state and history were written with the process's umask, so usually readable by every user of the
+  machine. They are now 0600 on Linux and macOS, as the key and the view token were, and a file that was already
+  there with wider rights is tightened the next time it is written: that includes the key, the view token and the
+  pseudonym map, which were 0600 only when newly created.
 - **`upload` with no bundle named sends the newest**: the newest raw snapshot's bundle, packed first if it is not yet
   (the raw snapshot is then deleted unless `keep_raw`), or the newest bundle in `output_dir` when that is newer. With
   neither, it says there is nothing to upload, before any sign-in.

@@ -19,7 +19,7 @@ use flate2::write::GzEncoder;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
-use std::io::Read;
+use std::io::{Read, Write as _};
 use std::path::{Path, PathBuf};
 
 pub const SCHEMA_VERSION: &str = "1.1.0";
@@ -221,12 +221,14 @@ pub fn pack(
     let path = config
         .output_dir
         .join(file_name(&config.source_id, &snapshot.meta.window));
-    let partial = path.with_extension("tgz.partial");
-    write_tgz(&partial, &contents, snapshot.meta.window.end.as_second() as u64)?;
-    std::fs::rename(&partial, &path)?;
+    let tgz = tgz(&contents, snapshot.meta.window.end.as_second() as u64)?;
+    write_whole(&path, &tgz)?;
     if let Some(e) = &config.encrypt {
         let recipient = crate::encrypt::Recipient::load(&e.public_key_file)?;
-        crate::encrypt::encrypt_file(&path, &recipient)?;
+        write_whole(
+            &crate::encrypt::jwe_path(&path),
+            crate::encrypt::encrypt(&tgz, &recipient)?.as_bytes(),
+        )?;
     }
     if config.keep_pseudonym_map {
         pseudonyms.save_map(&config.work_dir.join("pseudonyms.tsv"))?;
@@ -234,9 +236,9 @@ pub fn pack(
     Ok(path)
 }
 
-fn write_tgz(path: &Path, contents: &[(String, Vec<u8>)], mtime: u64) -> Result<()> {
-    let file = std::fs::File::create(path).with_context(|| format!("creating {}", path.display()))?;
-    let gz = GzEncoder::new(file, Compression::default());
+/// The bundle's bytes: a gzipped tar, the same for the same contents.
+fn tgz(contents: &[(String, Vec<u8>)], mtime: u64) -> Result<Vec<u8>> {
+    let gz = GzEncoder::new(Vec::new(), Compression::default());
     let mut tar = tar::Builder::new(gz);
     tar.mode(tar::HeaderMode::Deterministic);
     for (name, bytes) in contents {
@@ -247,8 +249,22 @@ fn write_tgz(path: &Path, contents: &[(String, Vec<u8>)], mtime: u64) -> Result<
         header.set_cksum();
         tar.append_data(&mut header, name, bytes.as_slice())?;
     }
-    tar.into_inner()?.finish()?.sync_all()?;
-    Ok(())
+    Ok(tar.into_inner()?.finish()?)
+}
+
+/// Writes a bundle file, plaintext or encrypted, for its owner only (see [`crate::private`]): beside its name
+/// first, so a crash never leaves half a bundle under the name delivery looks for.
+fn write_whole(path: &Path, bytes: &[u8]) -> Result<()> {
+    let mut name = path
+        .file_name()
+        .context("a bundle path ends in a file name")?
+        .to_os_string();
+    name.push(".partial");
+    let partial = path.with_file_name(name);
+    let mut file = crate::private::create(&partial).with_context(|| format!("creating {}", partial.display()))?;
+    file.write_all(bytes)?;
+    file.sync_all()?;
+    std::fs::rename(&partial, path).with_context(|| format!("writing {}", path.display()))
 }
 
 /// A bundle read back, with every file checked against the manifest.
@@ -359,6 +375,16 @@ mod tests {
         let jwe = std::fs::read_to_string(crate::encrypt::jwe_path(&path)).unwrap();
         assert_eq!(jwe.split('.').count(), 5);
         assert!(open(&path).is_ok(), "the plaintext stays for you to inspect");
+        #[cfg(unix)]
+        for file in [path.clone(), crate::encrypt::jwe_path(&path)] {
+            assert_eq!(crate::private::mode(&file), 0o600, "{}", file.display());
+        }
+        let left: Vec<_> = std::fs::read_dir(dir.path().join("out"))
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .filter(|n| n.ends_with(".partial"))
+            .collect();
+        assert!(left.is_empty(), "nothing half written is left: {left:?}");
     }
 
     #[test]
@@ -430,8 +456,17 @@ mod tests {
 
         let first = pack(&config, text.as_bytes(), &pseudonyms, &snapshot, false).unwrap();
         let first_bytes = std::fs::read(&first).unwrap();
+        // A bundle that was already there, readable by others, is the owner's alone once packed again.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(crate::private::mode(&first), 0o600);
+            std::fs::set_permissions(&first, std::fs::Permissions::from_mode(0o644)).unwrap();
+        }
         let again = pack(&config, text.as_bytes(), &pseudonyms, &snapshot, false).unwrap();
         assert_eq!(first_bytes, std::fs::read(&again).unwrap(), "same input, same bytes");
+        #[cfg(unix)]
+        assert_eq!(crate::private::mode(&again), 0o600);
         assert!(first.ends_with("qloudpulse-main-20261121T0600Z.tgz"));
 
         let opened = open(&first).unwrap();

@@ -217,20 +217,12 @@ pub fn rotate(key_file: &Path, map_file: &Path, force: bool) -> Result<Rotated> 
     })
 }
 
+/// Writes a key, a token or the pseudonym map: 0600, also when the file was already there (see [`crate::private`]).
 pub fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create(true).truncate(true);
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    use std::io::Write;
-    options
-        .open(path)
-        .with_context(|| format!("writing {}", path.display()))?
-        .write_all(bytes)?;
-    Ok(())
+    crate::private::write(path, bytes).with_context(|| format!("writing {}", path.display()))
 }
 
 #[cfg(test)]
@@ -246,6 +238,19 @@ mod tests {
         assert!(a.pseudonym("x").starts_with("p_"));
         assert_eq!(a.pseudonym("x").len(), 18);
         assert_ne!(a.fingerprint(), b.fingerprint());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_key_or_map_that_was_readable_by_others_is_private_once_written() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let map = dir.path().join("work").join("pseudonyms.tsv");
+        write_private(&map, b"p_1\tone\n").unwrap();
+        assert_eq!(crate::private::mode(&map), 0o600);
+        std::fs::set_permissions(&map, std::fs::Permissions::from_mode(0o644)).unwrap();
+        write_private(&map, b"p_1\tone\np_2\ttwo\n").unwrap();
+        assert_eq!(crate::private::mode(&map), 0o600, "0600 again, not only when created");
     }
 
     #[test]

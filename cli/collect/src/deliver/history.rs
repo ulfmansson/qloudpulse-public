@@ -80,7 +80,7 @@ pub fn append(output_dir: &Path, entries: impl IntoIterator<Item = Delivered>) -
     std::fs::create_dir_all(output_dir)?;
     let path = output_dir.join(FILE);
     let partial = output_dir.join(format!("{FILE}.partial"));
-    let mut file = std::fs::File::create(&partial).with_context(|| format!("writing {}", partial.display()))?;
+    let mut file = crate::private::create(&partial).with_context(|| format!("writing {}", partial.display()))?;
     for entry in &all[start..] {
         serde_json::to_writer(&mut file, entry)?;
         file.write_all(b"\n")?;

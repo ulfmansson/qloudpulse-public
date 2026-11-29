@@ -16,6 +16,7 @@ pub mod encrypt;
 pub mod identifiers;
 pub mod log;
 pub mod paths;
+pub mod private;
 pub mod pseudonym;
 pub mod record;
 pub mod redact;

@@ -330,7 +330,7 @@ impl Client {
     pub fn mark_packed(&self, bundle: &Path) -> Result<()> {
         let name = bundle.file_name().context("a bundle path ends in a file name")?;
         let mark = self.config.output_dir.join(LAST_PACKED);
-        std::fs::write(&mark, name.as_encoded_bytes()).with_context(|| format!("writing {}", mark.display()))
+        crate::private::write(&mark, name.as_encoded_bytes()).with_context(|| format!("writing {}", mark.display()))
     }
 
     /// Whether `bundle` was packed already: it is in the output directory, or it is the last one packed, delivered
@@ -504,6 +504,8 @@ mod tests {
         let bundle = client.bundle_path(at("2026-11-26T17:27:00Z"));
         std::fs::write(&bundle, b"packed at 17:27").unwrap();
         client.mark_packed(&bundle).unwrap();
+        #[cfg(unix)]
+        assert_eq!(crate::private::mode(&client.config.output_dir.join(LAST_PACKED)), 0o600);
         std::fs::remove_file(&bundle).unwrap();
         let now = at("2026-11-26T17:40:00Z");
         assert_eq!(client.turn(now).unwrap(), Turn::AlreadyCollected(bundle.clone()));
