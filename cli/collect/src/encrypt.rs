@@ -118,7 +118,7 @@ pub fn encrypt(plaintext: &[u8], to: &Recipient) -> Result<String> {
     let sealed = Aes256Gcm::new_from_slice(&cek)
         .expect("a 32-byte key")
         .encrypt(
-            Nonce::from_slice(&iv),
+            &Nonce::from(iv),
             Payload {
                 msg: plaintext,
                 aad: protected.as_bytes(),
@@ -184,7 +184,7 @@ pub(crate) fn decrypt(jwe: &str, secret: &SecretKey) -> Vec<u8> {
     Aes256Gcm::new_from_slice(&cek)
         .unwrap()
         .decrypt(
-            Nonce::from_slice(&B64.decode(parts[2]).unwrap()),
+            &Nonce::try_from(B64.decode(parts[2]).unwrap().as_slice()).unwrap(),
             Payload {
                 msg: &sealed,
                 aad: parts[0].as_bytes(),
