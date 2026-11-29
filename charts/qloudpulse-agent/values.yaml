@@ -54,3 +54,34 @@ tolerations: []
 affinity: {}
 podAnnotations: {}
 priorityClassName: ""
+
+# A NetworkPolicy that limits what the agent's pod may connect to: DNS, the Kubernetes API, the kubelets' port and the
+# address it sends to. Nothing may connect to the pod. Off by default, because it needs addresses only you know, and
+# because it does nothing unless the cluster's network plugin enforces NetworkPolicies. A NetworkPolicy names
+# addresses, not host names, so each destination is a list of CIDRs. The README says how to find them.
+networkPolicy:
+  enabled: false
+  # Where the Kubernetes API answers. Required when enabled. The pod reaches it through the `kubernetes` Service, and
+  # the policy is applied to the addresses behind that Service: `kubectl get endpointslices kubernetes` shows them. On
+  # a managed cluster they can change, so give the range they come from.
+  apiServer:
+    cidrs: []
+    ports: [443, 6443]
+  # Your nodes, for the kubelets' port 10250. Required when enabled: the ranges your nodes get their addresses from.
+  nodes:
+    cidrs: []
+  # Where `endpoint` resolves, on the port `endpoint` names (443 when it names none). Required when enabled, unless
+  # extraEgress has a rule for it. If the address has no fixed range, 0.0.0.0/0 still limits the pod to that one port.
+  endpoint:
+    cidrs: []
+  # The cluster's DNS, as most clusters run it: the pods labelled k8s-app=kube-dns in kube-system, on port 53. Add the
+  # address of a node-local DNS cache to cidrs if the cluster has one.
+  dns:
+    namespace: kube-system
+    podLabels:
+      k8s-app: kube-dns
+    cidrs: []
+    ports: [53]
+  # Egress rules of your own, added as they are: for an `endpoint` inside the cluster, which is chosen by namespace
+  # and pod labels and not by address, or for a proxy the pod sends through.
+  extraEgress: []
