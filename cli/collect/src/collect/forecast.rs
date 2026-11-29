@@ -26,7 +26,7 @@ pub struct MonthSpan {
 }
 
 pub fn month_span(now: Timestamp) -> MonthSpan {
-    let d = now.to_zoned(jiff::tz::TimeZone::UTC).date();
+    let d = now.to_zoned_datetime(jiff::tz::TimeZone::UTC).date();
     let first = d.first_of_month();
     let previous = first.checked_sub(jiff::Span::new().months(1)).expect("in range");
     let next = first.checked_add(jiff::Span::new().months(1)).expect("in range");

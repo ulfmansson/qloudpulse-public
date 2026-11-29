@@ -29,7 +29,7 @@ use anyhow::{Context, Result, bail};
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64;
 use hmac::{Hmac, Mac};
-use rand::RngCore;
+use rand::Rng;
 use sha2::Sha256;
 use std::path::Path;
 
@@ -84,7 +84,7 @@ impl ViewToken {
     }
 
     fn derive(&self, label: &[u8]) -> [u8; 32] {
-        let mut mac = <HmacSha256 as Mac>::new_from_slice(&self.secret).expect("HMAC takes any key length");
+        let mut mac = <HmacSha256 as KeyInit>::new_from_slice(&self.secret).expect("HMAC takes any key length");
         mac.update(b"qloudpulse-collect/v1\0");
         mac.update(label);
         mac.finalize().into_bytes().into()
@@ -147,7 +147,7 @@ impl ValueCipher {
     }
 
     fn nonce(&self, value: &[u8]) -> [u8; 12] {
-        let mut mac = <HmacSha256 as Mac>::new_from_slice(&self.nonce_key).expect("HMAC takes any key length");
+        let mut mac = <HmacSha256 as KeyInit>::new_from_slice(&self.nonce_key).expect("HMAC takes any key length");
         mac.update(value);
         mac.finalize().into_bytes()[..12].try_into().expect("12 bytes")
     }
@@ -158,7 +158,7 @@ impl ValueCipher {
         let sealed = self
             .aead
             .encrypt(
-                Nonce::from_slice(&nonce),
+                &Nonce::from(nonce),
                 Payload {
                     msg: &pad(value.as_bytes()),
                     aad: self.prefix.as_bytes(),
@@ -187,7 +187,7 @@ impl ValueCipher {
         let padded = self
             .aead
             .decrypt(
-                Nonce::from_slice(nonce),
+                &Nonce::try_from(nonce).expect("a 12-byte nonce"),
                 Payload {
                     msg: sealed,
                     aad: self.prefix.as_bytes(),

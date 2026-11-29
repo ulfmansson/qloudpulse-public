@@ -286,7 +286,7 @@ GROUP BY 1, 2, 3, 4, 5, 6, 7",
 /// `back` months before the current UTC month, through the current one, oldest first: `back = 1` gives the
 /// collector's default, the previous and the current month.
 pub fn periods(now: Timestamp, back: u32) -> Vec<String> {
-    let date = now.to_zoned(jiff::tz::TimeZone::UTC).date();
+    let date = now.to_zoned_datetime(jiff::tz::TimeZone::UTC).date();
     let (mut y, mut m) = (date.year() as i32, date.month() as i32);
     let mut out = Vec::new();
     for _ in 0..=back {
