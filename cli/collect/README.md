@@ -99,10 +99,12 @@ a file first. If you rely on that, the client now stops and says so; name the fi
 and view token stay where they are:
 
 ```bash
-qloudpulse-collect --config ./qloudpulse-collect.toml run
+qloudpulse-collect --config "$PWD/qloudpulse-collect.toml" run
 ```
 
-Or set `QLOUDPULSE_COLLECT_CONFIG=./qloudpulse-collect.toml` for unattended runs. With such a file in the folder and
+Or set `QLOUDPULSE_COLLECT_CONFIG` to the file's full path for unattended runs, such as
+`QLOUDPULSE_COLLECT_CONFIG=/home/me/collect/qloudpulse-collect.toml`. The variable takes a full path only: it is set
+once and stays set, and a relative one would take a file of that name from whatever folder a run starts in. With such a file in the folder and
 none named, the commands that read a config stop rather than use the default one, which would have another key and so
 other pseudonyms.
 

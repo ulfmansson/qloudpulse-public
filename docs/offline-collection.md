@@ -32,7 +32,7 @@ installed and signed in; `gh` then asks GitHub, and Sigstore's public trust root
   **call-plan manifest** (operations and IAM actions per collector) and a **bundle JSON Schema** (see Ownership).
 - **Unattended is the primary mode**: no prompts, structured logs, non-zero exit on partial failure. `analyze` and
   `ui` are the human-facing commands.
-- **Config is TOML**, path from `--config` (or `QLOUDPULSE_COLLECT_CONFIG`); unnamed, `qloudpulse-collect.toml` in
+- **Config is TOML**, path from `--config` (or `QLOUDPULSE_COLLECT_CONFIG`, which takes a full path only); unnamed, `qloudpulse-collect.toml` in
   `$XDG_CONFIG_HOME/qloudpulse` or `~/.config/qloudpulse` (`%APPDATA%\qloudpulse` on Windows). A
   `qloudpulse-collect.toml` in the working folder is used only when named: a config decides what is run
   (`[deliver.command]`), where bundles go and what is redacted, so a file that happens to be in the folder decides
