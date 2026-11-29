@@ -20,6 +20,8 @@ no code of ours in it. Everything it does is in the config you can read in
 - On EKS, your AWS account connected to qloudpulse first. A node's cost and its EC2 instance come from there.
 - From the pod: outbound HTTPS to that address, and port 10250 on every node. Nothing connects into your cluster, so a
   private API endpoint works too.
+- Kubelets whose serving certificate the cluster CA signed, as on EKS and GKE. For other clusters see
+  [The kubelet's certificate](#the-kubelets-certificate).
 
 ## Install with Helm
 
@@ -55,6 +57,35 @@ Either install works as it is under OpenShift's default `restricted-v2` SCC, wit
 name a user, so OpenShift gives it one from the namespace's range. That needs a release newer than 0.1.0, which still
 names user 10001. This has not been tried on an OpenShift cluster yet; tell us if the pod does not start.
 
+## The kubelet's certificate
+
+The agent reads each pod's CPU and memory use from the kubelet on its node, over HTTPS on port 10250, and sends its
+service account token with every request. Before it sends the token it checks the kubelet's serving certificate against
+the cluster CA, the `ca.crt` every pod is given with its service account. This is what the OpenTelemetry Collector does
+for `auth_type: serviceAccount` when `insecure_skip_verify` is left at its default, `false`: see "Custom CA" and
+"Optional parameters" in the
+[Kubelet Stats Receiver's README](https://github.com/open-telemetry/opentelemetry-collector-contrib/blob/v0.163.0/receiver/kubeletstatsreceiver/README.md).
+
+The check passes where kubelets ask the cluster for their serving certificate and the cluster signs it:
+
+- **EKS and GKE** do this. Nothing to set.
+- **Clusters built with kubeadm**, kind and minikube among them, give each kubelet a self-signed certificate unless
+  `serverTLSBootstrap` is set and the certificate requests are approved. **AKS** node pools without kubelet serving
+  certificate rotation do the same. The check fails there.
+- **OpenShift** signs kubelet certificates with a CA of its own, which the service account's `ca.crt` may not hold.
+
+This list is from each platform's documentation. We have not run the check on every one of them, so tell us what you
+see. When it fails, the log names a kubelet with `x509: certificate signed by unknown authority` or
+`failed to verify certificate`, and the two usage metrics are missing. Requests, node capacity and pod phase still
+arrive, since they come from the Kubernetes API.
+
+On a cluster where it fails, turn the check off: `--set kubelet.insecureSkipVerify=true` with Helm, or in the plain
+YAML add `insecure_skip_verify: true` after the `endpoint` line of `kubeletstats` in the ConfigMap. Know what that
+costs. The agent then sends its service account token to whatever answers on port 10250 at a node's address, without
+knowing that it is a kubelet. Someone who can answer in a kubelet's place on the node network receives the token, and
+can read with it everything under [What it may read](#what-it-may-read). They cannot change anything or read a Secret.
+Giving the kubelets certificates the cluster CA signed removes the need.
+
 ## Check that it runs
 
 ```bash
@@ -66,7 +97,8 @@ kubectl -n qloudpulse logs deploy/qloudpulse-agent --tail=20
 ```
 
 A 401 in the log means the token is wrong. A timeout or "connection refused" means the pod cannot reach the address, or a
-node's kubelet on port 10250. Tell us if your security groups or network policies block that port.
+node's kubelet on port 10250. Tell us if your security groups or network policies block that port. An `x509` error
+that names a kubelet is [the kubelet's certificate](#the-kubelets-certificate).
 
 ## Settings
 
@@ -80,6 +112,7 @@ node's kubelet on port 10250. Tell us if your security groups or network policie
 | `environmentNamespaceLabel` | none | A namespace label that holds the environment, for clusters that share several |
 | `labels.pod`, `labels.namespace` | none | The labels to send, for grouping costs |
 | `collectionInterval` | `30s` | How often to read the cluster |
+| `kubelet.insecureSkipVerify` | `false` | Do not check the kubelet's certificate before sending it the service account token. See [The kubelet's certificate](#the-kubelets-certificate) |
 | `resources`, `goMemLimit` | see [`values.yaml`](charts/qloudpulse-agent/values.yaml) | Raise them together for clusters of more than about 100 nodes |
 | `nodeSelector`, `tolerations`, `affinity`, `podAnnotations`, `priorityClassName`, `imagePullSecrets` | none | The usual pod settings |
 
@@ -104,9 +137,25 @@ The [ClusterRole](charts/qloudpulse-agent/templates/rbac.yaml) is read-only: `ge
 nodes, pods, replication controllers, resource quotas, services, DaemonSets, Deployments, ReplicaSets, StatefulSets,
 CronJobs, Jobs and HorizontalPodAutoscalers, and `get` on `nodes/stats`.
 
-It has no access to Secrets, ConfigMaps, pod logs or exec. It does not use `nodes/proxy`, because `get` on that can run
-commands in pods through the kubelet. The pod runs as a non-root user, the image's own 10001 or the one OpenShift
-assigns, with a read-only filesystem and no capabilities.
+It cannot read a Secret or a ConfigMap, read a pod's logs or exec into a pod. It does not use `nodes/proxy`, because
+`get` on that can run commands in pods through the kubelet. The pod runs as a non-root user, the image's own 10001 or
+the one OpenShift assigns, with a read-only filesystem and no capabilities.
+
+It can read every pod's spec, in every namespace: that is what `list` on pods returns, and the Collector needs it for
+requests and phases. A pod spec holds whatever its author wrote into it. An environment value given literally
+(`env: value:`) is there in full, and so are command lines and annotations. A value taken from a Secret
+(`valueFrom: secretKeyRef`) is there only as the Secret's name. The same goes for the pod templates inside the
+workloads it lists.
+
+So what the agent's service account can read is wider than what the agent sends. From a pod, the config puts these on
+a metric and nothing else: the names of its namespace, node, containers and owning workload, its own name, its phase,
+each container's CPU and memory request, and the labels you listed. Environment values, command lines, images and
+annotations stay in the agent's memory and never leave the cluster: no receiver or processor in the config copies
+them onto a metric, the filter drops every metric but the seven above, and the exporter sends data points, not the
+resource attributes the Collector keeps beside them (`target_info` is off, and resource attributes are not turned
+into labels). What follows is that whoever can use the agent's service account, by reading its token from the pod or
+by running a pod with it, can read every pod spec. Give the `qloudpulse` namespace to the people you would give that
+to.
 
 ## What it uses
 

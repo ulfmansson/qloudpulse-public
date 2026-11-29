@@ -17,6 +17,13 @@
       }
     },
     "collectionInterval": { "type": "string" },
+    "kubelet": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "insecureSkipVerify": { "type": "boolean" }
+      }
+    },
     "goMemLimit": { "type": "string" }
   }
 }
