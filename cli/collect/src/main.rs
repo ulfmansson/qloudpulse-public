@@ -532,7 +532,7 @@ fn run(cli: Cli) -> Result<()> {
                         transport: &transport,
                         credentials: None,
                     };
-                    deliverer.record_delivered(b, "qloudpulse")?;
+                    deliverer.record_delivered(b, "qloudpulse", &detail)?;
                 }
             }
         }

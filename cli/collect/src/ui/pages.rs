@@ -5,8 +5,9 @@ use super::diff::{self, Row};
 use super::rules::{self, Draft, FIELD_ACTIONS, TAG_ACTIONS, sha256_hex};
 use super::state::{Cycle, Sample, Shared, lock};
 use crate::analyze;
-use crate::bundle::{self, Manifest};
+use crate::bundle;
 use crate::config::{Config, FEATURE_TAGS, REQUIRED_FIELDS};
+use crate::deliver::history::Delivered;
 use crate::pseudonym::Pseudonymizer;
 use crate::record::Record;
 use crate::run::Phase;
@@ -17,7 +18,6 @@ use axum::http::StatusCode;
 use axum::response::{Html, IntoResponse, Redirect, Response};
 use jiff::Timestamp;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::io::Read;
 use std::path::{Path, PathBuf};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -363,20 +363,6 @@ fn bundle_path(config: &Config, name: &str) -> Result<PathBuf> {
     Ok(path)
 }
 
-/// The manifest alone, which `pack` writes first: enough for a list, without reading the whole bundle. Its sums are
-/// checked when the bundle is opened.
-fn read_manifest(path: &Path) -> Result<Manifest> {
-    let file = std::fs::File::open(path)?;
-    let mut archive = tar::Archive::new(flate2::read::GzDecoder::new(file));
-    let mut entry = archive.entries()?.next().context("an empty bundle")??;
-    if entry.path()?.to_string_lossy() != "manifest.json" {
-        bail!("the bundle does not start with its manifest");
-    }
-    let mut bytes = Vec::new();
-    entry.read_to_end(&mut bytes)?;
-    Ok(serde_json::from_slice(&bytes)?)
-}
-
 pub struct Delivery {
     pub target: String,
     pub done: bool,
@@ -400,6 +386,35 @@ fn progress_page(config: &Config) -> String {
 #[cfg(not(feature = "upload"))]
 fn progress_page(_config: &Config) -> String {
     String::new()
+}
+
+/// A bundle that was delivered and deleted: every target in its history line has it.
+fn gone_deliveries(config: &Config, gone: &Delivered) -> Vec<Delivery> {
+    let progress = progress_page(config);
+    gone.targets
+        .iter()
+        .map(|t| Delivery {
+            target: t.clone(),
+            done: true,
+            href: if t == "qloudpulse" {
+                progress.clone()
+            } else {
+                String::new()
+            },
+        })
+        .collect()
+}
+
+/// History lines of bundles no longer on disk, newest first: one line per bundle, the last written.
+fn gone_bundles(config: &Config, on_disk: &[String]) -> Vec<Delivered> {
+    let mut seen: BTreeSet<String> = on_disk.iter().cloned().collect();
+    let mut out: Vec<Delivered> = crate::deliver::history::load(&config.output_dir)
+        .into_iter()
+        .rev()
+        .filter(|g| seen.insert(g.bundle.clone()))
+        .collect();
+    out.sort_by(|a, b| b.bundle.cmp(&a.bundle));
+    out
 }
 
 fn deliveries(config: &Config, state: &BTreeMap<String, BTreeSet<String>>, name: &str) -> Vec<Delivery> {
@@ -1300,6 +1315,18 @@ fn sign_in_state(_endpoint: &str) -> (String, &'static str) {
     )
 }
 
+/// A bundle that was delivered and then deleted, from the delivery history.
+pub struct GoneRow {
+    pub name: String,
+    pub window: String,
+    pub records: String,
+    pub accounts: String,
+    pub deleted: String,
+    pub deliveries: Vec<Delivery>,
+    /// What the targets answered (qloudpulse: the reference to follow it by).
+    pub detail: String,
+}
+
 pub struct BundleRow {
     pub name: String,
     pub window: String,
@@ -1322,6 +1349,9 @@ struct BundlesView {
     /// The report site's bundle page, or empty: see [`progress_page`].
     progress: String,
     rows: Vec<BundleRow>,
+    /// Delivered and deleted, newest first.
+    gone: Vec<GoneRow>,
+    delete_delivered: bool,
 }
 
 fn targets(config: &Config) -> Vec<TargetView> {
@@ -1380,11 +1410,11 @@ pub fn bundles(s: &Shared) -> Response {
 fn bundles_page(s: &Shared) -> Result<Response> {
     let (config, _) = load(s)?;
     let state = delivered(&config.output_dir);
-    let rows = bundle_names(&config)?
+    let rows: Vec<BundleRow> = bundle_names(&config)?
         .into_iter()
         .map(|name| {
             let path = config.output_dir.join(&name);
-            let manifest = read_manifest(&path);
+            let manifest = bundle::read_manifest(&path);
             let (window_, records, accounts, note, note_class) = match &manifest {
                 Ok(m) => (
                     window(&m.window),
@@ -1420,6 +1450,20 @@ fn bundles_page(s: &Shared) -> Result<Response> {
         .collect();
     let mut h = head(s, "Bundles", "bundles", Some(&config));
     h.live = true;
+    let on_disk: Vec<String> = rows.iter().map(|r| r.name.clone()).collect();
+    let gone = gone_bundles(&config, &on_disk)
+        .into_iter()
+        .take(GONE_SHOWN)
+        .map(|g| GoneRow {
+            window: g.window.as_ref().map(window).unwrap_or_default(),
+            records: g.records.map(num).unwrap_or_default(),
+            accounts: g.accounts.map(num).unwrap_or_default(),
+            deleted: when(g.deleted_at),
+            deliveries: gone_deliveries(&config, &g),
+            detail: g.details.values().cloned().collect::<Vec<_>>().join("; "),
+            name: g.bundle,
+        })
+        .collect();
     Ok(html(BundlesView {
         head: h,
         output_dir: config.output_dir.display().to_string(),
@@ -1427,6 +1471,8 @@ fn bundles_page(s: &Shared) -> Result<Response> {
         targets: targets(&config),
         progress: progress_page(&config),
         rows,
+        gone,
+        delete_delivered: config.run.delete_delivered,
     }))
 }
 
@@ -1700,8 +1746,13 @@ pub struct CycleRow {
     pub pending: Vec<String>,
 }
 
+/// Delivered-and-deleted bundles each page lists: a week of hourly ones.
+const GONE_SHOWN: usize = 168;
+
 pub struct HistoryRow {
     pub name: String,
+    /// Still in `output_dir`, so it links to its page; else delivered and deleted.
+    pub exists: bool,
     pub window: String,
     pub collected: String,
     pub records: String,
@@ -1782,13 +1833,15 @@ fn runs_page(s: &Shared) -> Result<Response> {
         ),
     };
     let state = delivered(&config.output_dir);
-    let history = bundle_names(&config)?
+    let names = bundle_names(&config)?;
+    let gone = gone_bundles(&config, &names);
+    let mut history: Vec<HistoryRow> = names
         .into_iter()
-        .take(168)
+        .take(GONE_SHOWN)
         .map(|name| {
             let path = config.output_dir.join(&name);
             let deliveries = deliveries(&config, &state, &name);
-            match read_manifest(&path) {
+            match bundle::read_manifest(&path) {
                 Ok(m) => {
                     let pending = deliveries.iter().any(|d| !d.done);
                     let (result, class) = if !m.failures.is_empty() {
@@ -1799,6 +1852,7 @@ fn runs_page(s: &Shared) -> Result<Response> {
                         ("ok", "ok")
                     };
                     HistoryRow {
+                        exists: true,
                         window: window(&m.window),
                         collected: when(m.collected_at),
                         records: num(m.files.iter().map(|f| f.records).sum()),
@@ -1812,6 +1866,7 @@ fn runs_page(s: &Shared) -> Result<Response> {
                     }
                 }
                 Err(e) => HistoryRow {
+                    exists: true,
                     window: String::new(),
                     collected: String::new(),
                     records: String::new(),
@@ -1826,6 +1881,28 @@ fn runs_page(s: &Shared) -> Result<Response> {
             }
         })
         .collect();
+    history.extend(gone.into_iter().take(GONE_SHOWN).map(|g| {
+        let (result, class) = if g.failures.is_empty() {
+            ("delivered", "ok")
+        } else {
+            ("warnings", "warn")
+        };
+        HistoryRow {
+            exists: false,
+            window: g.window.as_ref().map(window).unwrap_or_default(),
+            collected: g.collected_at.map(when).unwrap_or_default(),
+            records: g.records.map(num).unwrap_or_default(),
+            accounts: g.accounts.map(num).unwrap_or_default(),
+            deliveries: gone_deliveries(&config, &g),
+            failures: g.failures,
+            impact: vec![],
+            name: g.bundle,
+            result,
+            class,
+        }
+    }));
+    history.sort_by(|a, b| b.name.cmp(&a.name));
+    history.truncate(GONE_SHOWN);
     let mut h = head(s, "Run history", "runs", Some(&config));
     h.live = true;
     Ok(html(RunsView {

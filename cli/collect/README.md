@@ -287,7 +287,10 @@ qloudpulse-collect run --ui
   left. **Run history**: each bundle's window, failures and deliveries, and under `run --ui` each cycle of the
   process, the one at its start included. Once qloudpulse has a bundle, its `qloudpulse ✓` links to **Bundles
   arrived** on qloudpulse (`/account/aws#aws-offline`), which shows each upload by reference and what became of it.
-  The link opens in a new tab; the UI itself still loads nothing from qloudpulse.
+  The link opens in a new tab; the UI itself still loads nothing from qloudpulse. A bundle deleted once delivered
+  stays on both pages, under **Delivered and deleted** on Bundles: before deleting it the client writes its window,
+  record and account counts, targets and what each answered (qloudpulse: the reference) to
+  `.delivered-history.jsonl` in the output directory, which keeps the newest 1000.
 - It answers only to requests that name it by IP address, as `localhost`, or by a name you give with
   `--ui-allow-host` (other DNS names are refused, against DNS rebinding), and that carry the token; every form carries
   a second token. Every asset is in the binary and the page may load nothing from anywhere else.

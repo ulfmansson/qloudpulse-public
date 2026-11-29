@@ -33,7 +33,7 @@
 
 <div class="panel">
   <h2>Bundles written</h2>
-  <p class="small muted">From the manifests in the output directory, newest first. A cycle that failed before packing left no bundle; under <code>run --ui</code> it shows above, otherwise in the log.</p>
+  <p class="small muted">From the manifests in the output directory, and the delivery history for bundles delivered and deleted since, newest first. A cycle that failed before packing left no bundle; under <code>run --ui</code> it shows above, otherwise in the log.</p>
   {% if history.is_empty() %}<p class="muted small">No bundles yet.</p>{% else %}
   <div class="scroll"><table>
     <tr><th>Window</th><th>Collected</th><th>Result</th><th class="num">Records</th><th class="num">Accounts</th><th>Bundle</th><th>Delivery</th><th>Warnings</th></tr>
@@ -41,7 +41,7 @@
     <tr>
       <td class="small nowrap">{{ h.window }}</td><td class="small nowrap">{{ h.collected }}</td><td class="st {{ h.class }}">{{ h.result }}</td>
       <td class="num">{{ h.records }}</td><td class="num small">{{ h.accounts }}</td>
-      <td class="mono small"><a href="/bundles/{{ h.name }}">{{ h.name }}</a></td>
+      <td class="mono small">{% if h.exists %}<a href="/bundles/{{ h.name }}">{{ h.name }}</a>{% else %}<span title="Delivered and deleted">{{ h.name }}</span>{% endif %}</td>
       <td><span class="deliv">{% for d in h.deliveries %}{% if !d.href.is_empty() %}<a class="dv ok" href="{{ d.href }}" target="_blank" rel="noopener noreferrer" title="See on qloudpulse what became of it: checked, then read into your reports">{{ d.target }} ✓ ↗</a>{% else %}<span class="dv {% if d.done %}ok{% else %}bad{% endif %}">{{ d.target }} {% if d.done %}✓{% else %}✗{% endif %}</span>{% endif %}{% else %}<span class="muted small">—</span>{% endfor %}</span></td>
       <td class="small">{% if h.failures.is_empty() && h.impact.is_empty() %}<span class="muted">—</span>{% else %}<ul class="plain">{% for f in h.failures %}<li class="warn">{{ f }}</li>{% endfor %}{% for i in h.impact %}<li class="muted">rule cost: {{ i }}</li>{% endfor %}</ul>{% endif %}</td>
     </tr>

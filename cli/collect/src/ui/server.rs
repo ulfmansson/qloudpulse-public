@@ -711,6 +711,61 @@ mod tests {
     }
 
     #[test]
+    fn a_delivered_and_deleted_bundle_is_still_listed() {
+        let dir = tempfile::tempdir().unwrap().keep();
+        let path = dir.join("c.toml");
+        let config = format!("{}\n[deliver.command]\nargv = [\"true\"]\n", crate::config::starter());
+        std::fs::write(&path, config).unwrap();
+        let bundles = dir.join("bundles");
+        std::fs::create_dir_all(&bundles).unwrap();
+        std::fs::write(
+            bundles.join("qloudpulse-main-20261127T0300Z.tgz"),
+            b"not read for the list",
+        )
+        .unwrap();
+        let gone = crate::deliver::history::Delivered {
+            bundle: "qloudpulse-main-20261127T0200Z.tgz".into(),
+            targets: vec!["command".into()],
+            details: [("command".to_string(), "true exited 0".to_string())].into(),
+            deleted_at: at("2026-11-27T03:06:00Z"),
+            window: Some(crate::window::Window::last_full_hour(at("2026-11-27T03:05:00Z"))),
+            collected_at: Some(at("2026-11-27T03:05:30Z")),
+            records: Some(1234),
+            accounts: Some(2),
+            failures: vec![],
+        };
+        crate::deliver::history::append(&bundles, [gone]).unwrap();
+        let s = Arc::new(Shared::new(path, "127.0.0.1:7781".parse().unwrap(), vec![], None));
+        let app = router(s.clone());
+
+        let page = body(call(app.clone(), get("/bundles", "127.0.0.1:7781", Some(&s.token))));
+        let (on_disk, deleted) = page
+            .split_once("Delivered and deleted</h2>")
+            .expect("the section is there");
+        assert!(on_disk.contains("qloudpulse-main-20261127T0300Z.tgz"), "{page}");
+        assert!(deleted.contains("qloudpulse-main-20261127T0200Z.tgz"), "{page}");
+        assert!(
+            deleted.contains("1,234") && deleted.contains("true exited 0"),
+            "{deleted}"
+        );
+        assert!(deleted.contains(r#"<span class="dv ok">command ✓</span>"#), "{deleted}");
+        assert!(
+            !deleted.contains("/bundles/qloudpulse-main-20261127T0200Z.tgz"),
+            "no page for a deleted bundle"
+        );
+
+        let page = body(call(app, get("/runs", "127.0.0.1:7781", Some(&s.token))));
+        let newer = page.find("qloudpulse-main-20261127T0300Z.tgz").unwrap();
+        let older = page.find("qloudpulse-main-20261127T0200Z.tgz").unwrap();
+        assert!(newer < older, "newest first, the deleted one among them");
+        assert!(
+            page.contains(r#"<span title="Delivered and deleted">qloudpulse-main-20261127T0200Z.tgz</span>"#),
+            "{page}"
+        );
+        assert!(page.contains(r#"<td class="st ok">delivered</td>"#), "{page}");
+    }
+
+    #[test]
     fn a_post_needs_the_form_token_and_our_origin() {
         let (s, app) = app();
         let post = |origin: &str, body: String| {
