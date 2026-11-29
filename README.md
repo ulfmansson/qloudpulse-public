@@ -200,6 +200,7 @@ that names a kubelet is [the kubelet's certificate](#the-kubelets-certificate).
 | `resources`, `goMemLimit` | see [`values.yaml`](charts/qloudpulse-agent/values.yaml) | Raise them together for clusters of more than about 100 nodes |
 | `image.repository`, `image.tag`, `image.digest` | the upstream image at the chart's version, by digest | A registry of your own, and the digest it gives the image. See [Verify what you install](#verify-what-you-install) |
 | `nodeSelector`, `tolerations`, `affinity`, `podAnnotations`, `priorityClassName`, `imagePullSecrets` | none | The usual pod settings |
+| `networkPolicy.enabled` and the addresses under `networkPolicy` | off | Limits what the pod may connect to. See [An optional NetworkPolicy](#an-optional-networkpolicy) |
 
 ## What it sends
 
@@ -247,6 +248,39 @@ to.
 It asks for 25m CPU and 96 Mi of memory, with a memory limit of 512 Mi and no CPU limit. On a one-node test cluster with
 six pods it used 4m CPU and 51 Mi of memory. It has not been measured on a large cluster yet, and it grows with the number
 of nodes and pods.
+
+## An optional NetworkPolicy
+
+The chart can add a NetworkPolicy that lets the agent's pod connect to four things and nothing else: the cluster's DNS,
+the Kubernetes API, port 10250 on your nodes, and the address it sends to. Nothing may connect to the pod. It is off
+by default, for two reasons. A NetworkPolicy names addresses, not host names, so it needs ranges only you know. And it
+does nothing unless the cluster's network plugin enforces NetworkPolicies: on EKS that is the VPC CNI with network
+policy turned on, or Calico or Cilium.
+
+```bash
+helm upgrade qloudpulse-agent <the chart you installed> --namespace qloudpulse --reuse-values \
+  --set networkPolicy.enabled=true \
+  --set 'networkPolicy.apiServer.cidrs={<range>}' \
+  --set 'networkPolicy.nodes.cidrs={<range>}' \
+  --set 'networkPolicy.endpoint.cidrs={<range>}'
+```
+
+| Value | What to give |
+|---|---|
+| `networkPolicy.apiServer.cidrs` | Where the Kubernetes API answers. `kubectl get endpointslices kubernetes` shows the addresses behind the `kubernetes` Service, which is what the policy is applied to. On a managed cluster they change, so give the range they come from: on EKS, the subnets you gave the cluster. `apiServer.ports` is 443 and 6443 |
+| `networkPolicy.nodes.cidrs` | The ranges your nodes get their addresses from, for the kubelets' port 10250 |
+| `networkPolicy.endpoint.cidrs` | Where the address from qloudpulse resolves. The port is the one in `endpoint`, 443 when it names none. If the address has no fixed range, `0.0.0.0/0` still limits the pod to that one port |
+| `networkPolicy.dns` | Nothing, where the cluster's DNS is the pods labelled `k8s-app=kube-dns` in `kube-system` on port 53. Otherwise its `namespace`, `podLabels` and `ports`, and in `cidrs` the address of a node-local DNS cache if there is one |
+| `networkPolicy.extraEgress` | Rules of your own, added as they are: for an address inside the cluster, which a policy chooses by namespace and pod labels and not by range, or for a proxy |
+
+The chart refuses to render the policy without the first three, since the pod could then reach nothing. A wrong range
+shows as a timeout in the log, on the Kubernetes API, on a kubelet or on the address, so
+[check that it runs](#check-that-it-runs) after turning it on. The policy has been rendered and checked as an object;
+we have not yet tried it under each network plugin, so tell us what you see.
+
+The plain YAML has no NetworkPolicy in it. To add one, render it from the chart with the same values and apply it:
+`helm template qloudpulse-agent <chart> --namespace qloudpulse --set clusterName=… --set endpoint=… --set
+existingSecret=qloudpulse-agent --set networkPolicy.enabled=true … --show-only templates/networkpolicy.yaml`.
 
 ## Remove it
 
