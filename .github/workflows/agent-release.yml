@@ -1,0 +1,145 @@
+# Packages the cluster agent and, for a tag qloudpulse-agent-<version>, signs build provenance for the chart and
+# the plain YAML and publishes the release. A customer checks a download with
+#
+#   gh attestation verify <file> --repo ulfmansson/qloudpulse-public \
+#     --signer-workflow ulfmansson/qloudpulse-public/.github/workflows/agent-release.yml \
+#     --source-ref refs/tags/qloudpulse-agent-<version>
+#
+# which proves the file was made by this workflow, from this repository, at that tag: not on someone's laptop.
+#
+# To release: set `version` in charts/qloudpulse-agent/Chart.yaml, merge, and push the tag qloudpulse-agent-<version>
+# from the commit that is origin/main. The same package is made on a pull request that changes the agent, so a
+# release never finds it broken; nothing is attested or published then. Every action is pinned by commit; Helm and
+# kubeconform by version and SHA-256 (scripts/ci-tools.sh).
+name: Agent release
+
+on:
+  push:
+    tags: ["qloudpulse-agent-[0-9]+.[0-9]+.[0-9]+"]
+  pull_request:
+    paths: ["charts/**", "manifests/**", "scripts/**", ".github/workflows/agent-release.yml"]
+  workflow_dispatch:
+
+# Nothing by default; each job asks for what it needs.
+permissions: {}
+
+concurrency:
+  group: agent-release-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  package:
+    name: Package
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0 # main's history, to check the tag is on it
+      - name: Check the tag may be released
+        if: startsWith(github.ref, 'refs/tags/qloudpulse-agent-')
+        env:
+          TAG: ${{ github.ref_name }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(sed -n 's/^version: *\([0-9][0-9.]*\) *$/\1/p' charts/qloudpulse-agent/Chart.yaml)
+          [ "$TAG" = "qloudpulse-agent-$version" ] \
+            || { echo "::error::the tag is $TAG, and the chart's version is $version"; exit 1; }
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/main \
+            || { echo "::error::$GITHUB_SHA is not on main; release only what main has"; exit 1; }
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "::error::$TAG is already released"; exit 1
+          fi
+      - name: Install Helm and kubeconform
+        run: sh scripts/ci-tools.sh
+      - name: The chart's checks
+        env:
+          KUBECONFORM: required
+        run: sh scripts/check-chart.sh
+      # A release pins the image the registry gives today, not one whose tag has moved since.
+      - name: The registry's digest is the one Chart.yaml pins
+        run: sh scripts/image-digest.sh --check
+      - name: Package
+        run: sh scripts/package-agent.sh "$RUNNER_TEMP/dist"
+      # The packaged chart has to install the pinned image too: `helm package` writes Chart.yaml again.
+      - name: The packaged chart renders the pinned image
+        run: |
+          digest=$(sed -n 's/^ *qloudpulse\.com\/image-digest: *\(sha256:[0-9a-f]\{64\}\) *$/\1/p' charts/qloudpulse-agent/Chart.yaml)
+          helm template qloudpulse-agent "$RUNNER_TEMP"/dist/qloudpulse-agent-*.tgz --namespace qloudpulse \
+            --set clusterName=check --set endpoint=https://qloudpulse.invalid/api/v1/write --set token=check \
+            | grep -F "@$digest" >/dev/null \
+            || { echo "::error::the packaged chart does not render the pinned digest"; exit 1; }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: agent-package
+          path: ${{ runner.temp }}/dist/
+          if-no-files-found: error
+          retention-days: 7
+
+  attest:
+    # The only job that can sign: it holds the OIDC token Sigstore's certificate is issued for, and nothing that
+    # writes to the repository. It runs no code of this repository: it downloads the package and signs it.
+    name: Attest
+    if: startsWith(github.ref, 'refs/tags/qloudpulse-agent-')
+    needs: package
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: agent-package
+          path: dist
+      # SLSA build provenance for the chart and the plain YAML: this workflow, this commit, this tag.
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        id: provenance
+        with:
+          subject-checksums: dist/SHA256SUMS
+      # The signed bundle goes in the release too, so a download can be checked offline with cosign, without gh.
+      - name: Keep the provenance bundle
+        env:
+          BUNDLE: ${{ steps.provenance.outputs.bundle-path }}
+          TAG: ${{ github.ref_name }}
+        run: cp "$BUNDLE" "dist/$TAG.provenance.sigstore.json"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: agent-release
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7
+
+  release:
+    name: Publish
+    if: startsWith(github.ref, 'refs/tags/qloudpulse-agent-')
+    needs: attest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: agent-release
+          path: dist
+      - name: Create the release
+        env:
+          TAG: ${{ github.ref_name }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=${TAG#qloudpulse-agent-}
+          # --latest: the repository's "latest" release is the agent's; the CLIs' releases leave it alone.
+          # --verify-tag: the release is of the tag this run built, never a new one.
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --latest \
+            --title "qloudpulse-agent $version" --notes-file dist/notes.md \
+            "dist/$TAG.tgz" dist/qloudpulse-agent.yaml "dist/$TAG.provenance.sigstore.json" dist/SHA256SUMS
+          echo "Released $TAG." >>"$GITHUB_STEP_SUMMARY"

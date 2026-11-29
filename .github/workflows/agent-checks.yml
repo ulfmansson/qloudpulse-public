@@ -1,0 +1,55 @@
+# The cluster agent's checks, on every pull request and on main: the chart lints and renders, every rendered object
+# is a valid Kubernetes object, manifests/qloudpulse-agent.yaml is exactly what the chart renders, and the image is
+# pinned by the digest the registry still gives its tag. Weekly too, since a tag can be moved after it was pinned.
+#
+# scripts/check-chart.sh is the whole of the first job, so it runs the same on a laptop. Every action is pinned by
+# commit; Helm and kubeconform are pinned by version and SHA-256 (scripts/ci-tools.sh).
+name: Agent checks
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "43 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: agent-checks-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  chart:
+    name: chart and manifest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Helm and kubeconform
+        run: sh scripts/ci-tools.sh
+      - name: Lint, render, compare with the manifest, validate
+        env:
+          KUBECONFORM: required
+        run: sh scripts/check-chart.sh
+
+  image:
+    # Asks Docker Hub what the pinned tag is today. Apart from the chart job, so that a registry that is down
+    # does not hide what the chart job found.
+    name: image digest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: The registry's digest is the one Chart.yaml pins
+        run: sh scripts/image-digest.sh --check

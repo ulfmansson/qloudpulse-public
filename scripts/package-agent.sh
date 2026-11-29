@@ -1,0 +1,57 @@
+#!/bin/sh
+# Makes the files of an agent release in a directory: the packaged chart, the plain YAML, SHA256SUMS over the two,
+# and the release's notes. The Agent release workflow runs it, signs build provenance for what SHA256SUMS names, and
+# publishes; nothing here signs or publishes. Run it by hand to see what a release would hold.
+#
+#   scripts/package-agent.sh <directory>
+#
+#   qloudpulse-agent-<version>.tgz   the Helm chart, as `helm package` makes it
+#   qloudpulse-agent.yaml            manifests/qloudpulse-agent.yaml, the chart rendered with its defaults
+#   SHA256SUMS                       the SHA-256 of both
+#   notes.md                         the release's notes: the image it runs, and how to check a download
+set -eu
+
+[ $# -eq 1 ] || { echo "usage: scripts/package-agent.sh <directory>" >&2; exit 1; }
+root=$(cd "$(dirname "$0")/.." && pwd)
+chart="$root/charts/qloudpulse-agent"
+mkdir -p "$1"
+out=$(cd "$1" && pwd)
+
+version=$(sed -n 's/^version: *\([0-9][0-9.]*\) *$/\1/p' "$chart/Chart.yaml")
+app_version=$(sed -n 's/^appVersion: *"\{0,1\}\([^"]*\)"\{0,1\} *$/\1/p' "$chart/Chart.yaml")
+digest=$(sed -n 's/^ *qloudpulse\.com\/image-digest: *\(sha256:[0-9a-f]\{64\}\) *$/\1/p' "$chart/Chart.yaml")
+[ -n "$version" ] && [ -n "$app_version" ] && [ -n "$digest" ] ||
+  { echo "package-agent: Chart.yaml needs version, appVersion and the image digest" >&2; exit 1; }
+tag="qloudpulse-agent-$version"
+
+sh "$root/scripts/render-manifest.sh" --check >/dev/null
+helm package "$chart" --destination "$out" >/dev/null
+cp "$root/manifests/qloudpulse-agent.yaml" "$out/qloudpulse-agent.yaml"
+
+if command -v sha256sum >/dev/null 2>&1; then sum() { sha256sum "$@"; }; else sum() { shasum -a 256 "$@"; }; fi
+(cd "$out" && sum "$tag.tgz" qloudpulse-agent.yaml >SHA256SUMS)
+
+cat >"$out/notes.md" <<NOTES
+The qloudpulse cluster agent, as a Helm chart (\`$tag.tgz\`) and as plain YAML (\`qloudpulse-agent.yaml\`). Both
+install the same thing. The README at this tag says how to install it and what it reads and sends.
+
+It runs the OpenTelemetry Collector $app_version, pulled by digest:
+\`otel/opentelemetry-collector-contrib:$app_version@$digest\`
+
+## Check a download
+
+\`SHA256SUMS\` has the SHA-256 of both files. Both also carry signed build provenance: they were made by this
+repository's release workflow from this tag, on GitHub's runners, and not on anyone's machine.
+
+\`\`\`bash
+gh attestation verify $tag.tgz --repo ulfmansson/qloudpulse-public \\
+  --signer-workflow ulfmansson/qloudpulse-public/.github/workflows/agent-release.yml \\
+  --source-ref refs/tags/$tag
+\`\`\`
+
+The same command checks \`qloudpulse-agent.yaml\`. Without the GitHub CLI, cosign checks either file against
+\`$tag.provenance.sigstore.json\`; the README has the command.
+NOTES
+
+echo "package-agent: $tag in $out"
+(cd "$out" && cat SHA256SUMS)
