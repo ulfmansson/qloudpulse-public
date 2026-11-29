@@ -10,6 +10,12 @@ has lines.
 
 ## [Unreleased]
 
+- **A cycle's bundle that was delivered and deleted no longer links to a missing page.** The status strip and the
+  cycles of Run history linked every cycle's bundle to its page, which said `no bundle … in …` once
+  `delete_delivered` (or retention) had deleted it, as it usually has by then; a restart within the hour
+  (`already collected`) named such a bundle too. A bundle still in `output_dir` links as before; one that is gone is
+  named with `delivered, deleted` (`deleted` with no `[deliver]` target), and with a `qloudpulse ↗` link to Bundles
+  arrived on qloudpulse when qloudpulse is a target.
 - **A `qloudpulse-collect.toml` in the working folder is used only when you name it.** This changes what a run from
   such a folder does. Before, that file was used first; a file planted in a shared folder or a cloned repository could
   so decide the program `[deliver.command]` runs, where bundles go, what is redacted, the key pseudonyms are made with,

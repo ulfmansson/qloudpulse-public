@@ -547,10 +547,7 @@ mod tests {
             "{waiting}"
         );
         assert!(waiting.contains(r#"last cycle <b class="ok">ok</b>"#), "{waiting}");
-        assert!(
-            waiting.contains(r#"href="/bundles/qloudpulse-main-20261126T1600Z.tgz""#),
-            "{waiting}"
-        );
+        assert!(waiting.contains("qloudpulse-main-20261126T1600Z.tgz"), "{waiting}");
         assert_ne!(
             running.split("data-rev=").nth(1).and_then(|r| r.split('"').nth(1)),
             waiting.split("data-rev=").nth(1).and_then(|r| r.split('"').nth(1)),
@@ -569,6 +566,59 @@ mod tests {
         let failed = strip("/status");
         assert!(failed.contains(r#"last cycle <b class="bad">failed</b>"#), "{failed}");
         assert!(failed.contains("no account could be read"), "{failed}");
+    }
+
+    #[test]
+    fn a_cycles_bundle_links_while_it_is_there_and_reads_delivered_once_deleted() {
+        use super::super::state::{Cycle, lock};
+        use crate::run::Phase;
+        let (s, app) = under_run();
+        let out = s.config_path.parent().unwrap().join("bundles");
+        std::fs::create_dir_all(&out).unwrap();
+        let config = crate::config::starter().replacen(
+            "source_id",
+            &format!("output_dir = {:?}\nsource_id", out.display().to_string()),
+            1,
+        ) + "\n[deliver.qloudpulse]\nendpoint = \"https://api.qp.example.com\"\n";
+        std::fs::write(&s.config_path, config).unwrap();
+        let name = "qloudpulse-main-20261126T1600Z.tgz";
+        lock(s.run.as_ref().unwrap()).cycles.push_front(Cycle {
+            started: at("2026-11-26T17:27:00Z"),
+            phase: Phase::Delivering,
+            finished: Some(at("2026-11-26T17:28:10Z")),
+            bundle: Some(name.into()),
+            already_collected: false,
+            error: None,
+            pending: vec![],
+        });
+        let page = |path: &str| body(call(app.clone(), get(path, "127.0.0.1:7781", Some(&s.token))));
+        let link = format!(r#"href="/bundles/{name}""#);
+
+        std::fs::write(out.join(name), b"packed").unwrap();
+        for path in ["/status", "/runs"] {
+            let p = page(path);
+            assert!(p.contains(&link), "{path}: {p}");
+            assert!(!p.contains("delivered, deleted"), "{path}: {p}");
+        }
+
+        // Delivered everywhere, and deleted (`delete_delivered`): the name stays, without a link to a missing page.
+        std::fs::remove_file(out.join(name)).unwrap();
+        for path in ["/status", "/runs"] {
+            let p = page(path);
+            assert!(!p.contains(&link), "{path}: {p}");
+            assert!(p.contains(name), "{path}: {p}");
+            assert!(p.contains("delivered, deleted"), "{path}: {p}");
+            assert_eq!(
+                p.contains(r#"href="https://api.qp.example.com/account/aws#aws-offline""#),
+                cfg!(feature = "upload"),
+                "{path}: qloudpulse has it, so its page follows it: {p}"
+            );
+        }
+        let gone = page(&format!("/bundles/{name}"));
+        assert!(
+            gone.contains("no bundle"),
+            "the page the link would have led to: {gone}"
+        );
     }
 
     #[test]
