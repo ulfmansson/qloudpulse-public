@@ -159,13 +159,12 @@ enum Command {
         /// Install this release, newer or older, instead of the newest, such as 0.2.0.
         #[arg(long)]
         version: Option<String>,
-        /// Refuse to update unless gh confirms the release's signed build provenance (gh attestation verify; needs
-        /// gh signed in). Without this option it is checked whenever gh can, and a check that fails refuses the
-        /// update; where gh cannot, the update goes ahead on the release's SHA256SUMS alone and says so.
+        /// The default, kept so that scripts that pass it still work: no update unless gh confirms the release's
+        /// signed build provenance (gh attestation verify; needs gh signed in, or GH_TOKEN).
         #[arg(long, conflicts_with = "no_attest")]
         attest: bool,
-        /// Do not check signed build provenance: the release's SHA256SUMS only. Also QLOUDPULSE_ATTEST=0
-        /// (QLOUDPULSE_ATTEST=1 is --attest).
+        /// Update on the release's SHA256SUMS alone, which shows the download is whole but not who built it:
+        /// provenance is not checked, and gh is not run. Also QLOUDPULSE_ATTEST=0.
         #[arg(long)]
         no_attest: bool,
     },

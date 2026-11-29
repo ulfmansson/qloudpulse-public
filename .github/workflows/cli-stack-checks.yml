@@ -40,8 +40,8 @@ jobs:
       - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
       - run: cargo test --locked
 
-  # install.sh's provenance check in every mode, with a stand-in for gh: checked by default whenever gh can, required
-  # with --attest, never run with --no-attest. Offline, under the runner's sh (dash).
+  # install.sh's provenance check in every mode, with a stand-in for gh: required by default (and with --attest), so
+  # that nothing is installed without it; never run with --no-attest. Offline, under the runner's sh (dash).
   installer:
     name: install.sh provenance modes
     runs-on: ubuntu-24.04
