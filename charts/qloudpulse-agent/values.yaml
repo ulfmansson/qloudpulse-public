@@ -1,14 +1,20 @@
 # Required. On EKS this must be the EKS cluster's own name: qloudpulse uses it to find each node's EC2 instance.
 clusterName: ""
 
-# Required. The address qloudpulse gives you, ending in /api/v1/write.
+# Required. The address qloudpulse gives you, ending in /api/v1/write. It has to start with https://: the token below
+# is sent with every request, and over plain HTTP anyone on the path could read it.
 endpoint: ""
+
+# For a test on your own machine only: lets `endpoint` start with http://, which sends the token in clear on every
+# request. Never set it for a cluster that sends to qloudpulse.
+allowInsecureEndpoint: false
 
 # Required, unless existingSecret is set. Your company's token from qloudpulse. It can write metrics for your company
 # and nothing else.
 token: ""
 
-# The name of a Secret you manage, with the token under the key `token`. Set this to keep the token out of Helm's values.
+# The name of a Secret you manage, with the token under the key `token`. Set this to keep the token out of Helm's
+# values, your shell history and any values file you commit. The README has the command that creates it.
 existingSecret: ""
 
 # What reports call this cluster's environment.

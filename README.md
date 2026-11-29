@@ -15,8 +15,9 @@ no code of ours in it. Everything it does is in the config you can read in
 
 ## What you need
 
-- From qloudpulse: an **address** ending in `/api/v1/write`, and your company's **token**. The token can write metrics
-  for your company and do nothing else.
+- From qloudpulse: an **address** that starts with `https://` and ends in `/api/v1/write`, and your company's
+  **token**. The token can write metrics for your company and do nothing else. It is sent with every request, which is
+  why the address has to be HTTPS.
 - On EKS, your AWS account connected to qloudpulse first. A node's cost and its EC2 instance come from there.
 - From the pod: outbound HTTPS to that address, and port 10250 on every node. Nothing connects into your cluster, so a
   private API endpoint works too.
@@ -31,8 +32,10 @@ helm upgrade --install qloudpulse-agent https://github.com/ulfmansson/qloudpulse
   --set token=<token-from-qloudpulse>
 ```
 
-To keep the token out of Helm's values and your shell history, create a Secret with the key `token` and pass
-`--set existingSecret=<secret name>` instead.
+`--set token` leaves the token in your shell history and in Helm's values, and a values file with a token in it gets
+committed sooner or later. To keep it out of all three, create the Secret yourself, with
+[the commands below](#the-token-in-a-secret-you-create) after `kubectl create namespace qloudpulse`, and pass
+`--set existingSecret=qloudpulse-agent` in place of `--set token`.
 
 ## Install with plain YAML
 
@@ -40,11 +43,32 @@ To keep the token out of Helm's values and your shell history, create a Secret w
 curl -fsSLO https://raw.githubusercontent.com/ulfmansson/qloudpulse-public/qloudpulse-agent-0.1.0/manifests/qloudpulse-agent.yaml
 ```
 
-Replace the three `REPLACE-WITH` values at the top of the file, then:
+Replace the two `REPLACE-WITH` values the top of the file names, the cluster's name and the address, then:
 
 ```bash
 kubectl apply -f qloudpulse-agent.yaml
 ```
+
+### The token, in a Secret you create
+
+The token is not in the file, so the file can be committed with your other manifests. The pod reads it from a Secret
+named `qloudpulse-agent`, key `token`, and waits until that Secret is there. Create it without the token passing
+through a file or your shell history. First read it into a variable; nothing is shown as you paste it:
+
+```bash
+read -rs QLOUDPULSE_TOKEN
+```
+
+```bash
+printf %s "$QLOUDPULSE_TOKEN" | kubectl -n qloudpulse create secret generic qloudpulse-agent --from-file=token=/dev/stdin
+```
+
+```bash
+unset QLOUDPULSE_TOKEN
+```
+
+The pod starts within a minute or so of the Secret. To replace the token later, delete the Secret
+(`kubectl -n qloudpulse delete secret qloudpulse-agent`), create it again the same way, and restart the pod as below.
 
 If you change a value later, also run `kubectl -n qloudpulse rollout restart deployment/qloudpulse-agent`. The file has
 the chart's default settings. To change others, such as which labels to send, edit its ConfigMap or use the chart.
@@ -73,9 +97,10 @@ node's kubelet on port 10250. Tell us if your security groups or network policie
 | Setting | Default | |
 |---|---|---|
 | `clusterName` | required | On EKS, the EKS cluster's own name, which is how a node is matched to its EC2 instance |
-| `endpoint` | required | The address from qloudpulse |
+| `endpoint` | required | The address from qloudpulse. It has to start with `https://` |
+| `allowInsecureEndpoint` | `false` | Lets `endpoint` start with `http://`, which sends the token in clear. For a test on your own machine only |
 | `token` | required, unless `existingSecret` is set | Your company's token |
-| `existingSecret` | none | A Secret you manage, with the token under the key `token` |
+| `existingSecret` | none | A Secret you manage, with the token under the key `token`. The plain YAML uses one named `qloudpulse-agent` |
 | `environment` | `default` | What reports call this cluster's environment |
 | `environmentNamespaceLabel` | none | A namespace label that holds the environment, for clusters that share several |
 | `labels.pod`, `labels.namespace` | none | The labels to send, for grouping costs |

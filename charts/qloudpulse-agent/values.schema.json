@@ -2,9 +2,16 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "type": "object",
   "required": ["clusterName", "endpoint"],
+  "if": {
+    "properties": { "allowInsecureEndpoint": { "const": true } },
+    "required": ["allowInsecureEndpoint"]
+  },
+  "then": { "properties": { "endpoint": { "pattern": "^https?://.+" } } },
+  "else": { "properties": { "endpoint": { "pattern": "^https://.+" } } },
   "properties": {
     "clusterName": { "type": "string", "minLength": 1, "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$" },
-    "endpoint": { "type": "string", "pattern": "^https?://.+" },
+    "endpoint": { "type": "string" },
+    "allowInsecureEndpoint": { "type": "boolean" },
     "token": { "type": "string" },
     "existingSecret": { "type": "string" },
     "environment": { "type": "string", "minLength": 1 },

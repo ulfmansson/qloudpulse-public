@@ -12,14 +12,18 @@ mkdir -p "$root/manifests"
 # The qloudpulse cluster agent as plain YAML. It installs the same thing as the Helm chart in charts/qloudpulse-agent,
 # which this file is generated from by scripts/render-manifest.sh.
 #
-# Before you apply it, replace these three values, in the Secret and the ConfigMap just below:
+# Before you apply it, replace these two values, in the ConfigMap named qloudpulse-agent-settings:
 #
-#   REPLACE-WITH-YOUR-TOKEN         your company's token from qloudpulse
 #   REPLACE-WITH-CLUSTER-NAME       on EKS, the EKS cluster's own name
-#   https://REPLACE-WITH-ENDPOINT/  the address qloudpulse gives you, ending in /api/v1/write
+#   https://REPLACE-WITH-ENDPOINT/  the address qloudpulse gives you, ending in /api/v1/write. Keep the https://:
+#                                   the token is sent with every request
 #
 # Then run: kubectl apply -f qloudpulse-agent.yaml
 # If you change a value later, also run: kubectl -n qloudpulse rollout restart deployment/qloudpulse-agent
+#
+# Your company's token is not in this file, so the file can be committed. The pod reads it from a Secret named
+# qloudpulse-agent, with the token under the key `token`, which you create with the command in the README
+# ("Install with plain YAML"). The pod waits for that Secret and starts once it is there.
 ---
 apiVersion: v1
 kind: Namespace
@@ -30,7 +34,7 @@ metadata:
 HEADER
   helm template qloudpulse-agent "$root/charts/qloudpulse-agent" \
     --namespace qloudpulse \
-    --set token=REPLACE-WITH-YOUR-TOKEN \
+    --set existingSecret=qloudpulse-agent \
     --set clusterName=REPLACE-WITH-CLUSTER-NAME \
     --set endpoint=https://REPLACE-WITH-ENDPOINT/api/v1/write |
     sed -e 's/managed-by: Helm/managed-by: kubectl/' \
