@@ -1,10 +1,21 @@
 #!/bin/sh
 # Writes manifests/qloudpulse-agent.yaml from the Helm chart, so that the plain YAML and the chart install the same
 # thing. Run it after every change to the chart, and commit both.
+#
+#   scripts/render-manifest.sh           write the file
+#   scripts/render-manifest.sh --check   write nothing; fail when the committed file is not what the chart renders
+#
+# The Agent checks workflow runs --check, with the Helm version it pins: render with that version, since another
+# may lay the same objects out differently.
 set -eu
 
 root=$(cd "$(dirname "$0")/.." && pwd)
-out="$root/manifests/qloudpulse-agent.yaml"
+committed="$root/manifests/qloudpulse-agent.yaml"
+out=$committed
+if [ "${1:-}" = --check ]; then
+  out=$(mktemp "${TMPDIR:-/tmp}/qloudpulse-agent.XXXXXX")
+  trap 'rm -f "$out"' EXIT INT TERM
+fi
 mkdir -p "$root/manifests"
 
 {
@@ -41,4 +52,12 @@ HEADER
       -e '/^ *annotations:$/d'
 } >"$out"
 
-echo "Wrote $out"
+if [ "$out" != "$committed" ]; then
+  if ! diff -u "$committed" "$out"; then
+    echo "render-manifest: manifests/qloudpulse-agent.yaml is not what the chart renders: run scripts/render-manifest.sh and commit the result" >&2
+    exit 1
+  fi
+  echo "manifests/qloudpulse-agent.yaml is what the chart renders"
+else
+  echo "Wrote $out"
+fi

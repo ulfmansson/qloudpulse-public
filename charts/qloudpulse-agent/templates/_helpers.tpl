@@ -16,6 +16,19 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- regexReplaceAll "[^a-zA-Z0-9_]" . "_" -}}
 {{- end }}
 
+{{/*
+The image: repository:tag@digest. With no tag set, the chart's appVersion and its digest from Chart.yaml. A tag you
+set never gets that digest, since it is another image's: it gets image.digest if you gave one, and none otherwise.
+*/}}
+{{- define "qloudpulse-agent.image" -}}
+{{- $digest := .Values.image.digest -}}
+{{- if and (not .Values.image.tag) (not $digest) -}}
+{{- $digest = index .Chart.Annotations "qloudpulse.com/image-digest" -}}
+{{- end -}}
+{{- printf "%s:%s" .Values.image.repository (.Values.image.tag | default .Chart.AppVersion) -}}
+{{- with $digest }}@{{ . }}{{- end -}}
+{{- end }}
+
 {{- define "qloudpulse-agent.secretName" -}}
 {{- default .Release.Name .Values.existingSecret -}}
 {{- end }}

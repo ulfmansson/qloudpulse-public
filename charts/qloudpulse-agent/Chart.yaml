@@ -2,8 +2,13 @@ apiVersion: v2
 name: qloudpulse-agent
 description: Sends pod requests and usage from a Kubernetes cluster to qloudpulse, with the upstream OpenTelemetry Collector
 type: application
-version: 0.1.0
+version: 0.2.0
+# The Collector version the agent runs, and the digest of that version's image: of the multi-platform index of
+# otel/opentelemetry-collector-contrib:<appVersion>. The two change together, in one commit, and
+# scripts/image-digest.sh prints the digest (README, "Changing the chart").
 appVersion: "0.163.2"
+annotations:
+  qloudpulse.com/image-digest: sha256:7f22d2a6748110ffb6a59bc0df448bccbf501cdb667d610ede4c61d3863d5849
 home: https://github.com/ulfmansson/qloudpulse-public
 sources:
   - https://github.com/ulfmansson/qloudpulse-public

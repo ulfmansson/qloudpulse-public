@@ -32,8 +32,14 @@ collectionInterval: 30s
 
 image:
   repository: otel/opentelemetry-collector-contrib
-  # Leave this at the chart's version: qloudpulse tests each Collector version against the metric names it reads.
+  # Leave this empty for the chart's version: qloudpulse tests each Collector version against the metric names it
+  # reads. The image is then pulled by that version's digest as well, which Chart.yaml holds beside the version
+  # (qloudpulse.com/image-digest), so the registry cannot hand out another image under the same tag.
   tag: ""
+  # A digest of your own, as sha256:<64 hex digits>: for a registry of yours that gives the image another digest, or
+  # with a tag you set. A tag you set is pulled by tag alone unless you give its digest here: the chart never puts its
+  # own version's digest on another tag.
+  digest: ""
   pullPolicy: IfNotPresent
 
 imagePullSecrets: []
