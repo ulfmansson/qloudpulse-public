@@ -110,6 +110,20 @@ impl RulesSummary {
     }
 }
 
+/// The manifest alone, which `pack` writes first: enough for a list, without reading the whole bundle. Its sums are
+/// checked when the bundle is opened.
+pub fn read_manifest(path: &Path) -> Result<Manifest> {
+    let file = std::fs::File::open(path)?;
+    let mut archive = tar::Archive::new(GzDecoder::new(file));
+    let mut entry = archive.entries()?.next().context("an empty bundle")??;
+    if entry.path()?.to_string_lossy() != "manifest.json" {
+        bail!("the bundle does not start with its manifest");
+    }
+    let mut bytes = Vec::new();
+    entry.read_to_end(&mut bytes)?;
+    Ok(serde_json::from_slice(&bytes)?)
+}
+
 pub fn file_name(source_id: &str, window: &Window) -> String {
     format!("qloudpulse-{source_id}-{}.tgz", window.label())
 }

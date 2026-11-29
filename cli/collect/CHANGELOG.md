@@ -10,6 +10,11 @@ has lines.
 
 ## [Unreleased]
 
+- **Delivered bundles stay in the UI after they are deleted.** Before a delivered bundle is deleted
+  (`delete_delivered`, or `keep_bundles` retention), a line with its window, record and account counts, targets and
+  what each target answered goes to `.delivered-history.jsonl` in `output_dir` (the newest 1000 are kept). Bundles
+  lists them under Delivered and deleted, and Run history among the bundles written, each with its `qloudpulse ✓ ↗`
+  link. Bundles no longer says a bundle stays until `keep_bundles` pushes it out when `delete_delivered` is on.
 - **The config lives in `~/.config/qloudpulse` by default** (`$XDG_CONFIG_HOME/qloudpulse` if set,
   `%APPDATA%\qloudpulse` on Windows), beside the qloudpulse CLI's sign-in: with no `--config` and no
   `QLOUDPULSE_COLLECT_CONFIG`, the client reads `qloudpulse-collect.toml` there, and `init` writes it there with the

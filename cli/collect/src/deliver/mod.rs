@@ -3,6 +3,7 @@
 //! so a failed delivery is retried at the next run, and retention never deletes a bundle a target still lacks. Once
 //! every configured target has a bundle, it is deleted (`[run] delete_delivered`, on by default).
 
+pub mod history;
 #[cfg(feature = "upload")]
 pub mod qloudpulse;
 pub mod s3;
@@ -68,6 +69,7 @@ impl Deliverer<'_> {
         }
         let mut state = load_state(&self.config.output_dir);
         let mut failed = Vec::new();
+        let mut details = BTreeMap::new();
         for target in targets(self.config) {
             if only.is_some_and(|o| !o.iter().any(|t| t == target)) {
                 continue;
@@ -79,8 +81,13 @@ impl Deliverer<'_> {
                 Ok(detail) => {
                     log::info(
                         "delivered",
-                        &[("bundle", name.clone()), ("target", target.into()), ("detail", detail)],
+                        &[
+                            ("bundle", name.clone()),
+                            ("target", target.into()),
+                            ("detail", detail.clone()),
+                        ],
                     );
+                    details.insert(target.to_string(), detail);
                     state.entry(name.clone()).or_default().insert(target.to_string());
                     save_state(&self.config.output_dir, &state)?;
                 }
@@ -103,12 +110,12 @@ impl Deliverer<'_> {
                 failed.join(", ")
             );
         }
-        self.settle(bundle, &name, &mut state)
+        self.settle(bundle, &name, &mut state, details)
     }
 
-    /// Notes that `target` has `bundle`, delivered some other way (`upload`), then deletes it as [`Self::deliver`]
-    /// would. Only a bundle in `output_dir` is noted or deleted.
-    pub fn record_delivered(&self, bundle: &Path, target: &str) -> Result<()> {
+    /// Notes that `target` has `bundle`, delivered some other way (`upload`, which answered `detail`), then deletes it
+    /// as [`Self::deliver`] would. Only a bundle in `output_dir` is noted or deleted.
+    pub fn record_delivered(&self, bundle: &Path, target: &str, detail: &str) -> Result<()> {
         if !self.in_output_dir(bundle) {
             return Ok(());
         }
@@ -120,20 +127,45 @@ impl Deliverer<'_> {
         let mut state = load_state(&self.config.output_dir);
         state.entry(name.clone()).or_default().insert(target.to_string());
         save_state(&self.config.output_dir, &state)?;
-        self.settle(bundle, &name, &mut state)
+        let details = BTreeMap::from([(target.to_string(), detail.to_string())]);
+        self.settle(bundle, &name, &mut state, details)
     }
 
-    /// With `delete_delivered`, deletes a bundle of `output_dir` that every configured target has.
-    fn settle(&self, bundle: &Path, name: &str, state: &mut State) -> Result<()> {
+    /// With `delete_delivered`, deletes a bundle of `output_dir` that every configured target has, noting it in the
+    /// [`history`] first.
+    fn settle(&self, bundle: &Path, name: &str, state: &mut State, details: BTreeMap<String, String>) -> Result<()> {
         let everywhere = targets(self.config)
             .iter()
             .all(|t| state.get(name).is_some_and(|d| d.contains(*t)));
         if self.config.run.delete_delivered && everywhere && self.in_output_dir(bundle) {
+            let gone = self.history_entry(bundle, state, details);
             remove(bundle, state)?;
             save_state(&self.config.output_dir, state)?;
+            self.note_history([gone]);
             log::info("deleted delivered bundle", &[("bundle", name.to_string())]);
         }
         Ok(())
+    }
+
+    /// The history line for `bundle`, while it is still on disk: every target the state says has it.
+    fn history_entry(&self, bundle: &Path, state: &State, details: BTreeMap<String, String>) -> history::Delivered {
+        let name = bundle
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let targets = state
+            .get(&name)
+            .map(|t| t.iter().cloned().collect())
+            .unwrap_or_default();
+        history::Delivered::of(bundle, targets, details, jiff::Timestamp::now())
+    }
+
+    /// Writes history lines. The bundles are delivered and gone already, so a history that cannot be written is
+    /// logged, not an error.
+    fn note_history(&self, entries: impl IntoIterator<Item = history::Delivered>) {
+        if let Err(e) = history::append(&self.config.output_dir, entries) {
+            log::warn("could not write the delivery history", &[("error", format!("{e:#}"))]);
+        }
     }
 
     /// Whether `bundle` is one of this config's own, in `output_dir`: a bundle named from anywhere else is the
@@ -226,11 +258,20 @@ impl Deliverer<'_> {
         let excess = all.len().saturating_sub(self.config.run.keep_bundles);
         let mut state = load_state(&self.config.output_dir);
         let mut removed = 0;
+        let mut gone = Vec::new();
         for old in all.iter().take(excess).filter(|p| !pending.contains(*p)) {
+            // Only a bundle some target has goes in the history: with no target configured, none was delivered.
+            let entry = self.history_entry(old, &state, BTreeMap::new());
             remove(old, &mut state)?;
+            if !entry.targets.is_empty() {
+                gone.push(entry);
+            }
             removed += 1;
         }
         save_state(&self.config.output_dir, &state)?;
+        if !gone.is_empty() {
+            self.note_history(gone);
+        }
         Ok(removed)
     }
 }
@@ -339,6 +380,10 @@ mod tests {
         assert_eq!(deliverer.pending().unwrap().len(), 2);
         assert_eq!(deliverer.prune().unwrap(), 1, "only the delivered old bundle goes");
         assert_eq!(bundles(&out).unwrap().len(), 2);
+        let gone = history::load(&out);
+        assert_eq!(gone.len(), 1, "retention notes what it deleted");
+        assert_eq!(gone[0].bundle, "qloudpulse-main-20261121T0100Z.tgz");
+        assert!(gone[0].details.is_empty(), "delivered in an earlier call");
     }
 
     #[cfg(unix)]
@@ -369,6 +414,13 @@ mod tests {
         assert!(!load_state(&out).contains_key("qloudpulse-main-20261121T0100Z.tgz"));
         deliverer.deliver(&elsewhere, None).unwrap();
         assert!(elsewhere.exists(), "a bundle outside output_dir is the customer's copy");
+
+        let gone = history::load(&out);
+        assert_eq!(gone.len(), 1, "only the deleted one is in the history");
+        assert_eq!(gone[0].bundle, "qloudpulse-main-20261121T0100Z.tgz");
+        assert_eq!(gone[0].targets, ["command"]);
+        assert_eq!(gone[0].details["command"], "true exited 0");
+        assert_eq!(gone[0].records, None, "not a real bundle: no manifest to read");
     }
 
     #[test]

@@ -3,7 +3,7 @@
 <div class="headline">
   <div class="grow">
     <h1>Bundles</h1>
-    <p class="muted">Every <code>.tgz</code> in <code>{{ output_dir }}</code>, newest first, and which delivery target has it. A bundle stays until every configured target has it; retention ({{ keep }} bundles) never deletes one a target still lacks.</p>
+    <p class="muted">Every <code>.tgz</code> in <code>{{ output_dir }}</code>, newest first, and which delivery target has it. {% if delete_delivered %}A bundle is deleted once every configured target has it (<code>[run] delete_delivered</code>), and then listed under Delivered and deleted.{% else %}Retention keeps the newest {{ keep }} bundles.{% endif %} Neither ever deletes a bundle a target still lacks.</p>
   </div>
   <div class="panel side small">
     <b>Delivery targets</b>
@@ -29,4 +29,24 @@
     {% endfor %}
   </table></div>{% endif %}
 </div>
+{% if !gone.is_empty() %}
+<div class="panel">
+  <h2>Delivered and deleted</h2>
+  <p class="small muted">Bundles every target had, deleted from this machine afterwards, newest first: from <code>.delivered-history.jsonl</code> in the output directory. What became of each on qloudpulse is under its ↗ link.</p>
+  <div class="scroll"><table>
+    <tr><th>Bundle</th><th>Window</th><th class="num">Records</th><th class="num">Accounts</th><th>Deleted</th><th>Delivered to</th><th>Answer</th></tr>
+    {% for g in gone %}
+    <tr>
+      <td class="mono small">{{ g.name }}</td>
+      <td class="small nowrap">{{ g.window }}</td>
+      <td class="num">{{ g.records }}</td>
+      <td class="num">{{ g.accounts }}</td>
+      <td class="small nowrap">{{ g.deleted }}</td>
+      <td><span class="deliv">{% for d in g.deliveries %}{% if !d.href.is_empty() %}<a class="dv ok" href="{{ d.href }}" target="_blank" rel="noopener noreferrer" title="See on qloudpulse what became of it: checked, then read into your reports">{{ d.target }} ✓ ↗</a>{% else %}<span class="dv ok">{{ d.target }} ✓</span>{% endif %}{% endfor %}</span></td>
+      <td class="small muted">{{ g.detail }}</td>
+    </tr>
+    {% endfor %}
+  </table></div>
+</div>
+{% endif %}
 {% endblock %}
