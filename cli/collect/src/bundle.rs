@@ -409,10 +409,12 @@ mod tests {
         Snapshot::write(dir.join("raw"), meta, vec![record("aws-cost-collect", "<R/>")]).unwrap()
     }
 
+    /// What `pack` left in `dir`. Not a `.gitignore` of the folder's own, which says nothing about a bundle.
     fn files_in(dir: &Path) -> Vec<String> {
         let mut names: Vec<String> = std::fs::read_dir(dir)
             .unwrap()
             .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .filter(|name| name != ".gitignore")
             .collect();
         names.sort();
         names
