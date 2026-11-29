@@ -766,6 +766,63 @@ mod tests {
     }
 
     #[test]
+    fn a_bundle_kept_as_its_encrypted_copy_alone_is_listed_and_says_so() {
+        let dir = tempfile::tempdir().unwrap().keep();
+        let path = dir.join("c.toml");
+        let config = format!("{}\n[deliver.command]\nargv = [\"true\"]\n", crate::config::starter());
+        std::fs::write(&path, config).unwrap();
+        let bundles = dir.join("bundles");
+        std::fs::create_dir_all(&bundles).unwrap();
+        // Packed with [encrypt] and no keep_plaintext: the .tgz.jwe and nothing else.
+        let name = "qloudpulse-main-20261127T0300Z.tgz";
+        std::fs::write(bundles.join(format!("{name}.jwe")), b"a.b.c.d.e").unwrap();
+        let s = Arc::new(Shared::new(path, "127.0.0.1:7781".parse().unwrap(), vec![], None));
+        let app = router(s.clone());
+        let page = |uri: &str| body(call(app.clone(), get(uri, "127.0.0.1:7781", Some(&s.token))));
+
+        let list = page("/bundles");
+        assert!(
+            list.contains(&format!(r#"<a href="/bundles/{name}">{name}</a>"#)),
+            "{list}"
+        );
+        assert!(list.contains("encrypted only</span>"), "{list}");
+        assert!(
+            list.contains("2026-11-27 03:00 – 04:00 UTC"),
+            "the window its name says: {list}"
+        );
+        assert!(
+            list.contains("plaintext not kept") && !list.contains("unreadable"),
+            "{list}"
+        );
+        assert!(
+            list.contains(r#"<span class="dv bad">command ✗ pending</span>"#),
+            "{list}"
+        );
+
+        let one = page(&format!("/bundles/{name}"));
+        assert!(
+            one.contains("Only the encrypted copy of this bundle is kept") && one.contains("keep_plaintext = true"),
+            "{one}"
+        );
+        assert!(!one.contains("does not check out"), "it is not a broken bundle: {one}");
+        assert!(one.contains("command ✗ pending"), "{one}");
+
+        let runs = page("/runs");
+        assert!(
+            runs.contains(&format!(r#"<a href="/bundles/{name}">{name}</a>"#)),
+            "{runs}"
+        );
+        assert!(runs.contains(r#"<td class="st warn">delivery pending</td>"#), "{runs}");
+        assert!(!runs.contains("unreadable"), "{runs}");
+
+        // Analyze offers only what it can read, and says why when asked for this one anyway.
+        let analyze = page("/analyze");
+        assert!(!analyze.contains(&format!("{name}, as it left")), "{analyze}");
+        let asked = page(&format!("/analyze?source={name}"));
+        assert!(asked.contains("keep_plaintext"), "{asked}");
+    }
+
+    #[test]
     fn a_post_needs_the_form_token_and_our_origin() {
         let (s, app) = app();
         let post = |origin: &str, body: String| {

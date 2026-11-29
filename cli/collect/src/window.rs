@@ -33,6 +33,29 @@ impl Window {
     pub fn label(&self) -> String {
         self.start.strftime("%Y%m%dT%H%MZ").to_string()
     }
+
+    /// The window a [`Window::label`] names: the hour from its start.
+    pub fn from_label(label: &str) -> Option<Window> {
+        let b = label.as_bytes();
+        let digits = |r: std::ops::Range<usize>| b[r].iter().all(u8::is_ascii_digit);
+        if b.len() != 14 || !digits(0..8) || b[8] != b'T' || !digits(9..13) || b[13] != b'Z' {
+            return None;
+        }
+        let start: Timestamp = format!(
+            "{}-{}-{}T{}:{}:00Z",
+            &label[0..4],
+            &label[4..6],
+            &label[6..8],
+            &label[9..11],
+            &label[11..13]
+        )
+        .parse()
+        .ok()?;
+        Some(Window {
+            start,
+            end: start + HOUR,
+        })
+    }
 }
 
 #[cfg(test)]
@@ -46,6 +69,16 @@ mod tests {
         assert_eq!(w.start.to_string(), "2026-11-21T06:00:00Z");
         assert_eq!(w.end.to_string(), "2026-11-21T07:00:00Z");
         assert_eq!(w.label(), "20261121T0600Z");
+        assert_eq!(Window::from_label(&w.label()), Some(w));
+        for bad in [
+            "",
+            "20261121T0600",
+            "20261321T0600Z",
+            "2026112xT0600Z",
+            "20261121 0600Z",
+        ] {
+            assert_eq!(Window::from_label(bad), None, "{bad}");
+        }
         assert_eq!(utc_hour(now), 7);
     }
 }

@@ -2,6 +2,9 @@
 //! Raw snapshots are never delivered. Which bundle reached which target is kept in `<output_dir>/.delivered.json`,
 //! so a failed delivery is retried at the next run, and retention never deletes a bundle a target still lacks. Once
 //! every configured target has a bundle, it is deleted (`[run] delete_delivered`, on by default).
+//!
+//! A bundle is named by its `.tgz` path here, in the state and in the history, also when `[encrypt]` kept only its
+//! `.tgz.jwe`: the encrypted copy is then the file that is sent, counted and deleted.
 
 pub mod history;
 #[cfg(feature = "upload")]
@@ -60,6 +63,9 @@ pub struct Deliverer<'a> {
 impl Deliverer<'_> {
     /// Sends `bundle` to each of `only` (or every configured target) that does not have it yet.
     pub fn deliver(&self, bundle: &Path, only: Option<&[String]>) -> Result<()> {
+        // Either name will do: the bundle, or the encrypted copy that may be all there is of it.
+        let bundle = crate::encrypt::bundle_of(bundle);
+        let bundle = bundle.as_path();
         let name = bundle
             .file_name()
             .context("a bundle path ends in a file name")?
@@ -117,6 +123,8 @@ impl Deliverer<'_> {
     /// Notes that `target` has `bundle`, delivered some other way (`upload`, which answered `detail`), then deletes it
     /// as [`Self::deliver`] would. Only a bundle in `output_dir` is noted or deleted.
     pub fn record_delivered(&self, bundle: &Path, target: &str, detail: &str) -> Result<()> {
+        let bundle = crate::encrypt::bundle_of(bundle);
+        let bundle = bundle.as_path();
         if !self.in_output_dir(bundle) {
             return Ok(());
         }
@@ -180,8 +188,9 @@ impl Deliverer<'_> {
     }
 
     fn send(&self, target: &str, bundle: &Path, name: &str) -> Result<String> {
-        // With [encrypt], what leaves is the JWE written next to the bundle, never the plaintext.
-        let (bundle, name) = if self.config.encrypt.is_some() {
+        // With [encrypt], what leaves is the JWE, never the plaintext. So too for a bundle of which only the JWE is
+        // on disk, packed while [encrypt] was set: it is what would have left then.
+        let (bundle, name) = if self.config.encrypt.is_some() || crate::encrypt::only_encrypted(bundle) {
             let jwe = crate::encrypt::jwe_path(bundle);
             if !jwe.exists() {
                 bail!(
@@ -277,10 +286,21 @@ impl Deliverer<'_> {
     }
 }
 
-/// Deletes a bundle, the `.jwe` beside it, and its line in the delivery state.
+/// Deletes a bundle, the `.jwe` beside it, and its line in the delivery state. Either file may be the only one:
+/// the plaintext without `[encrypt]`, the `.jwe` with it.
 fn remove(bundle: &Path, state: &mut State) -> Result<()> {
-    std::fs::remove_file(bundle).with_context(|| format!("deleting {}", bundle.display()))?;
-    let _ = std::fs::remove_file(crate::encrypt::jwe_path(bundle));
+    let jwe = crate::encrypt::jwe_path(bundle);
+    let mut found = false;
+    for file in [bundle, jwe.as_path()] {
+        match std::fs::remove_file(file) {
+            Ok(()) => found = true,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e).with_context(|| format!("deleting {}", file.display())),
+        }
+    }
+    if !found {
+        bail!("deleting {}: it is not there", bundle.display());
+    }
     if let Some(name) = bundle.file_name() {
         state.remove(&*name.to_string_lossy());
     }
@@ -309,24 +329,26 @@ pub fn newest_for_upload(config: &Config, snapshot: Option<&crate::window::Windo
     if let Some(newer) = newest_bundle.filter(|b| b.file_name() > own.file_name()) {
         return Ok(Some(Newest::Bundle(newer)));
     }
-    Ok(Some(if own.exists() {
+    Ok(Some(if crate::bundle::exists(&own) {
         Newest::Bundle(own)
     } else {
         Newest::Pack
     }))
 }
 
-/// `.tgz` files in `dir`, oldest first (names sort by window).
+/// The bundles in `dir`, oldest first (names sort by window), each by its `.tgz` path: one for every `.tgz` file,
+/// and one for every `.tgz.jwe` whose plaintext was not kept.
 pub fn bundles(dir: &Path) -> Result<Vec<PathBuf>> {
     let mut out: Vec<PathBuf> = match std::fs::read_dir(dir) {
         Ok(entries) => entries
-            .filter_map(|e| e.ok().map(|e| e.path()))
+            .filter_map(|e| e.ok().map(|e| crate::encrypt::bundle_of(&e.path())))
             .filter(|p| p.extension().is_some_and(|e| e == "tgz"))
             .collect(),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => vec![],
         Err(e) => return Err(e.into()),
     };
     out.sort();
+    out.dedup();
     Ok(out)
 }
 
@@ -435,6 +457,143 @@ mod tests {
         assert_eq!(gone[0].records, None, "not a real bundle: no manifest to read");
     }
 
+    /// A config whose only target is a command that writes the path it was given into `said`.
+    #[cfg(unix)]
+    fn telling(out: &Path, said: &Path, extra: &str) -> Config {
+        let text = format!("source_id = \"main\"\noutput_dir = \"{}\"\n{extra}", out.display());
+        let mut config: Config = toml::from_str(&text).unwrap();
+        config.deliver.command = Some(crate::config::CommandTarget {
+            argv: vec![
+                "sh".into(),
+                "-c".into(),
+                r#"test -f "$1" && printf %s "$1" > "$2""#.into(),
+                "sh".into(),
+                "{bundle}".into(),
+                said.display().to_string(),
+            ],
+        });
+        config
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_bundle_kept_as_its_encrypted_copy_alone_is_delivered_recorded_and_deleted() {
+        let dir = tempfile::tempdir().unwrap();
+        let (out, said) = (dir.path().join("out"), dir.path().join("said"));
+        std::fs::create_dir_all(&out).unwrap();
+        let bundle = out.join("qloudpulse-main-20261121T0100Z.tgz");
+        let jwe = crate::encrypt::jwe_path(&bundle);
+        std::fs::write(&jwe, b"a.b.c.d.e").unwrap();
+        let mut config = telling(&out, &said, "");
+        config.encrypt = Some(crate::config::EncryptConfig {
+            public_key_file: dir.path().join("not-read-to-deliver.jwk"),
+            keep_plaintext: false,
+        });
+        let deliverer = Deliverer {
+            config: &config,
+            transport: &Never,
+            credentials: None,
+        };
+        assert_eq!(
+            bundles(&out).unwrap(),
+            std::slice::from_ref(&bundle),
+            "listed by its .tgz name"
+        );
+        assert_eq!(deliverer.pending().unwrap(), std::slice::from_ref(&bundle));
+
+        deliverer.deliver(&bundle, None).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&said).unwrap(),
+            jwe.display().to_string(),
+            "the command was handed the encrypted copy, a file that is there"
+        );
+        assert!(
+            !jwe.exists() && !bundle.exists(),
+            "every target has it, so it is deleted"
+        );
+        assert!(bundles(&out).unwrap().is_empty());
+        assert!(load_state(&out).is_empty());
+        let gone = history::load(&out);
+        assert_eq!(gone.len(), 1);
+        assert_eq!(gone[0].bundle, "qloudpulse-main-20261121T0100Z.tgz");
+        assert_eq!(gone[0].targets, ["command"]);
+        assert_eq!(
+            gone[0].window.map(|w| w.label()).as_deref(),
+            Some("20261121T0100Z"),
+            "the window its name says"
+        );
+        assert_eq!(
+            (gone[0].records, gone[0].accounts),
+            (None, None),
+            "nothing here could read its manifest"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_encrypted_only_bundle_goes_by_either_name_and_without_encrypt_in_the_config() {
+        let dir = tempfile::tempdir().unwrap();
+        let (out, said) = (dir.path().join("out"), dir.path().join("said"));
+        std::fs::create_dir_all(&out).unwrap();
+        let bundle = out.join("qloudpulse-main-20261121T0100Z.tgz");
+        let jwe = crate::encrypt::jwe_path(&bundle);
+        std::fs::write(&jwe, b"a.b.c.d.e").unwrap();
+        // [encrypt] was taken out of the config after this one was packed: the encrypted copy still leaves.
+        let config = telling(&out, &said, "[run]\ndelete_delivered = false\n");
+        let deliverer = Deliverer {
+            config: &config,
+            transport: &Never,
+            credentials: None,
+        };
+        deliverer.deliver(&jwe, None).unwrap();
+        assert_eq!(std::fs::read_to_string(&said).unwrap(), jwe.display().to_string());
+        assert!(jwe.exists(), "delete_delivered is off");
+        assert_eq!(
+            load_state(&out).keys().collect::<Vec<_>>(),
+            ["qloudpulse-main-20261121T0100Z.tgz"],
+            "one bundle, under its .tgz name"
+        );
+        assert!(deliverer.pending().unwrap().is_empty());
+        // `upload` notes it the same way, whichever name it was given.
+        deliverer.record_delivered(&jwe, "qloudpulse", "ref 1").unwrap();
+        assert!(load_state(&out)["qloudpulse-main-20261121T0100Z.tgz"].contains("qloudpulse"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn retention_counts_and_deletes_encrypted_only_bundles() {
+        let dir = tempfile::tempdir().unwrap();
+        let (out, said) = (dir.path().join("out"), dir.path().join("said"));
+        std::fs::create_dir_all(&out).unwrap();
+        let name = |h: &str| out.join(format!("qloudpulse-main-20261121{h}.tgz"));
+        // Three hours: two kept as the encrypted copy alone, one with its plaintext too (counted once).
+        std::fs::write(crate::encrypt::jwe_path(&name("T0100Z")), b"x").unwrap();
+        std::fs::write(crate::encrypt::jwe_path(&name("T0200Z")), b"x").unwrap();
+        std::fs::write(name("T0300Z"), b"x").unwrap();
+        std::fs::write(crate::encrypt::jwe_path(&name("T0300Z")), b"x").unwrap();
+        std::fs::write(out.join("qloudpulse-main-20261121T0400Z.tgz.jwe.partial"), b"x").unwrap();
+        let config = telling(&out, &said, "[run]\nkeep_bundles = 1\ndelete_delivered = false\n");
+        let deliverer = Deliverer {
+            config: &config,
+            transport: &Never,
+            credentials: None,
+        };
+        assert_eq!(
+            bundles(&out).unwrap(),
+            [name("T0100Z"), name("T0200Z"), name("T0300Z")],
+            "oldest first, each once, and nothing half written"
+        );
+        deliverer.deliver(&name("T0100Z"), None).unwrap();
+        assert_eq!(deliverer.prune().unwrap(), 1, "only the delivered old bundle goes");
+        assert!(!crate::encrypt::jwe_path(&name("T0100Z")).exists());
+        assert_eq!(bundles(&out).unwrap(), [name("T0200Z"), name("T0300Z")]);
+        assert!(
+            crate::encrypt::jwe_path(&name("T0200Z")).exists(),
+            "a target still lacks it"
+        );
+        assert_eq!(history::load(&out).len(), 1, "retention notes what it deleted");
+    }
+
     #[test]
     fn upload_takes_the_newest_snapshot_packed_or_not_or_the_newest_bundle() {
         let dir = tempfile::tempdir().unwrap();
@@ -469,6 +628,19 @@ mod tests {
             newest_for_upload(&config, Some(&seven)).unwrap(),
             Some(Newest::Bundle(bundle(&eight))),
             "a bundle newer than the snapshot wins"
+        );
+
+        // Kept as its encrypted copy alone ([encrypt] without keep_plaintext): packed all the same.
+        std::fs::remove_file(bundle(&eight)).unwrap();
+        std::fs::write(crate::encrypt::jwe_path(&bundle(&eight)), b"x").unwrap();
+        assert_eq!(
+            newest_for_upload(&config, Some(&eight)).unwrap(),
+            Some(Newest::Bundle(bundle(&eight))),
+            "not packed a second time"
+        );
+        assert_eq!(
+            newest_for_upload(&config, None).unwrap(),
+            Some(Newest::Bundle(bundle(&eight)))
         );
     }
 

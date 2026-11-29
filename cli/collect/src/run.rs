@@ -333,10 +333,10 @@ impl Client {
         crate::private::write(&mark, name.as_encoded_bytes()).with_context(|| format!("writing {}", mark.display()))
     }
 
-    /// Whether `bundle` was packed already: it is in the output directory, or it is the last one packed, delivered
-    /// and deleted since.
+    /// Whether `bundle` was packed already: it is in the output directory (as its plaintext, or with `[encrypt]` as
+    /// its `.jwe` alone), or it is the last one packed, delivered and deleted since.
     pub fn already_packed(&self, bundle: &Path) -> bool {
-        bundle.is_file()
+        bundle::exists(bundle)
             || bundle.file_name().is_some_and(|name| {
                 std::fs::read(self.config.output_dir.join(LAST_PACKED)).is_ok_and(|m| m == name.as_encoded_bytes())
             })
@@ -481,7 +481,15 @@ mod tests {
         assert_eq!(client.turn(now).unwrap(), Turn::AlreadyCollected(bundle.clone()));
         assert_eq!(std::fs::read(&bundle).unwrap(), b"packed at 17:27", "left as it was");
         // An hour later the window is another one, and its bundle is not there.
-        assert!(!client.bundle_path(at("2026-11-26T18:05:00Z")).exists());
+        let next = client.bundle_path(at("2026-11-26T18:05:00Z"));
+        assert!(!next.exists() && !client.already_packed(&next));
+        // With [encrypt] and no keep_plaintext, a packed window is its encrypted copy alone: packed all the same.
+        std::fs::write(crate::encrypt::jwe_path(&next), b"packed at 18:05").unwrap();
+        assert!(client.already_packed(&next));
+        assert_eq!(
+            client.turn(at("2026-11-26T18:20:00Z")).unwrap(),
+            Turn::AlreadyCollected(next)
+        );
     }
 
     #[test]

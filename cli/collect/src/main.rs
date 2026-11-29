@@ -446,7 +446,8 @@ fn run(cli: Cli) -> Result<()> {
                 None => newest_snapshot(&client.config)?,
             };
             let path = client.pack(&Snapshot::read(&dir)?, allow_findings)?;
-            println!("{}", path.display());
+            // The file that is there: with [encrypt] and no keep_plaintext, the .tgz.jwe alone.
+            println!("{}", bundle::on_disk(&path).display());
         }
         Command::Verify { bundle: path } => {
             let opened = bundle::open(&path)?;
@@ -510,9 +511,17 @@ fn run(cli: Cli) -> Result<()> {
             };
             let token = deliver::qloudpulse::token(&target.endpoint)?;
             for b in &bundles {
-                bundle::open(b).with_context(|| format!("{} is not a valid bundle; nothing was sent", b.display()))?;
+                // Either name will do: the bundle, or the encrypted copy that may be all there is of it.
+                let b = &qloudpulse_collect::encrypt::bundle_of(b);
+                // With [encrypt] and no keep_plaintext there is no plaintext to check: the client cannot open what
+                // it encrypted to qloudpulse, which checks the bundle when it arrives.
+                let only_encrypted = qloudpulse_collect::encrypt::only_encrypted(b);
+                if !only_encrypted {
+                    bundle::open(b)
+                        .with_context(|| format!("{} is not a valid bundle; nothing was sent", b.display()))?;
+                }
                 // With [encrypt], the JWE next to the bundle is sent, never the plaintext.
-                let file = if encrypted {
+                let file = if encrypted || only_encrypted {
                     qloudpulse_collect::encrypt::jwe_path(b)
                 } else {
                     b.clone()

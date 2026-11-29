@@ -27,7 +27,9 @@ pub struct Delivered {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub details: BTreeMap<String, String>,
     pub deleted_at: Timestamp,
-    /// From the bundle's manifest, read before it was deleted; absent when it could not be read.
+    /// From the bundle's manifest, read before it was deleted; absent when it could not be read. A bundle of which
+    /// only the encrypted copy was kept has no manifest to read: its window is the one in its name, and the rest
+    /// is absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub window: Option<Window>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -44,15 +46,19 @@ impl Delivered {
     /// The line for `bundle`, read from its manifest while it is still on disk.
     pub fn of(bundle: &Path, targets: Vec<String>, details: BTreeMap<String, String>, now: Timestamp) -> Delivered {
         let manifest = crate::bundle::read_manifest(bundle).ok();
+        let name = bundle
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
         Delivered {
-            bundle: bundle
-                .file_name()
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_default(),
             targets,
             details,
             deleted_at: now,
-            window: manifest.as_ref().map(|m| m.window),
+            window: manifest
+                .as_ref()
+                .map(|m| m.window)
+                .or_else(|| crate::bundle::window_in_name(&name)),
+            bundle: name,
             collected_at: manifest.as_ref().map(|m| m.collected_at),
             records: manifest.as_ref().map(|m| m.files.iter().map(|f| f.records).sum()),
             accounts: manifest.as_ref().map(|m| m.accounts.len()),

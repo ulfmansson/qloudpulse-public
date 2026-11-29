@@ -5,9 +5,18 @@
     <h1>Bundle</h1>
     <p class="mono">{{ name }}</p>
   </div>
-  <div class="toolbar"><a class="btn" href="/bundles">← All bundles</a><a class="btn" href="/analyze?source={{ name }}">Analyze it</a></div>
+  <div class="toolbar"><a class="btn" href="/bundles">← All bundles</a>{% if !only_encrypted %}<a class="btn" href="/analyze?source={{ name }}">Analyze it</a>{% endif %}</div>
 </div>
-{% if !error.is_empty() %}
+{% if only_encrypted %}
+<div class="note">Only the encrypted copy of this bundle is kept, so its contents cannot be shown: it is encrypted to qloudpulse's key, and this machine has no key that opens it. To also keep the plaintext of bundles packed from now on, set <code>keep_plaintext = true</code> under <code>[encrypt]</code>. Analyze shows what your rules do to a raw sample either way.</div>
+<div class="panel">
+  <dl class="kv">
+    {% for f in facts %}<dt>{{ f.0 }}</dt><dd class="mono small">{{ f.1 }}</dd>{% endfor %}
+  </dl>
+  <h3>Delivered to</h3>
+  <span class="deliv">{% for d in deliveries %}{% if !d.href.is_empty() %}<a class="dv ok" href="{{ d.href }}" target="_blank" rel="noopener noreferrer" title="See on qloudpulse what became of it: checked, then read into your reports">{{ d.target }} ✓ ↗</a>{% else %}<span class="dv {% if d.done %}ok{% else %}bad{% endif %}">{{ d.target }} {% if d.done %}✓{% else %}✗ pending{% endif %}</span>{% endif %}{% else %}<span class="muted small">no target configured</span>{% endfor %}</span>
+</div>
+{% else if !error.is_empty() %}
 <div class="note bad"><b>This bundle does not check out, so it is not what pack wrote. Do not deliver it.</b><pre class="plain">{{ error }}</pre></div>
 {% else %}
 <div class="note ok">Every file matches its SHA-256 in the manifest.</div>

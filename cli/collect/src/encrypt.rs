@@ -1,8 +1,11 @@
 //! Encrypted bundles: a JWE (RFC 7516, compact) with `ECDH-ES+A256KW` and `A256GCM` to a P-256 public key, the
 //! algorithms qloudpulse's support bundles already use, so the backend decrypts both the same way.
 //!
-//! The plaintext `.tgz` stays local next to its `.tgz.jwe`: you inspect the plaintext, the JWE is what is delivered.
-//! Its protected header carries the plaintext's SHA-256 (`qp_sha256`), so the two can be matched.
+//! The `.tgz.jwe` is what is delivered, and with `[encrypt]` it is all `pack` writes: the client has only the public
+//! key, so nothing on this machine opens it again. `[encrypt] keep_plaintext = true` also writes the plaintext `.tgz`
+//! next to it, to inspect. The JWE's protected header carries the plaintext's SHA-256 (`qp_sha256`), so the two can
+//! be matched. A bundle keeps its `.tgz` name everywhere (the delivery state, the history, the UI) whether or not
+//! that file is there: [`only_encrypted`] says when it is not.
 
 use aes_gcm::aead::{Aead, KeyInit, Payload};
 use aes_gcm::{Aes256Gcm, Nonce};
@@ -139,33 +142,60 @@ pub fn jwe_path(bundle: &Path) -> std::path::PathBuf {
     bundle.with_file_name(name)
 }
 
+/// The bundle a path names: `<bundle>.tgz` for its encrypted copy `<bundle>.tgz.jwe`, else the path as it is. So a
+/// command takes either name for the same bundle.
+pub fn bundle_of(path: &Path) -> std::path::PathBuf {
+    match path.file_name().and_then(|n| n.to_str()) {
+        Some(name) if name.ends_with(".tgz.jwe") => path.with_file_name(&name[..name.len() - ".jwe".len()]),
+        _ => path.to_path_buf(),
+    }
+}
+
+/// Whether only the encrypted copy of `bundle` is on disk: packed with `[encrypt]` and without `keep_plaintext`.
+pub fn only_encrypted(bundle: &Path) -> bool {
+    !bundle.is_file() && jwe_path(bundle).is_file()
+}
+
+/// Why a bundle's contents cannot be read here, for every command and page that would open one.
+pub fn no_plaintext(bundle: &Path) -> String {
+    format!(
+        "only the encrypted copy of {} is kept ({}), and this machine has no key that opens it. Set `keep_plaintext = \
+         true` under [encrypt] to also keep the plaintext of bundles packed from then on; `analyze` on a raw snapshot \
+         shows what the rules do before anything is packed",
+        bundle.display(),
+        jwe_path(bundle).display()
+    )
+}
+
+/// What the recipient does with a JWE: for the tests here and of `pack`. The client itself never decrypts.
+#[cfg(test)]
+pub(crate) fn decrypt(jwe: &str, secret: &SecretKey) -> Vec<u8> {
+    let parts: Vec<&str> = jwe.split('.').collect();
+    let header: Value = serde_json::from_slice(&B64.decode(parts[0]).unwrap()).unwrap();
+    let epk = public_from_jwk(&header["epk"]).unwrap();
+    let kek: [u8; 32] = concat_kdf(&shared(secret, &epk), ALG, b"", b"", 256)
+        .try_into()
+        .unwrap();
+    let cek = aes_kw::KekAes256::from(kek)
+        .unwrap_vec(&B64.decode(parts[1]).unwrap())
+        .unwrap();
+    let mut sealed = B64.decode(parts[3]).unwrap();
+    sealed.extend(B64.decode(parts[4]).unwrap());
+    Aes256Gcm::new_from_slice(&cek)
+        .unwrap()
+        .decrypt(
+            Nonce::from_slice(&B64.decode(parts[2]).unwrap()),
+            Payload {
+                msg: &sealed,
+                aad: parts[0].as_bytes(),
+            },
+        )
+        .unwrap()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn decrypt(jwe: &str, secret: &SecretKey) -> Vec<u8> {
-        let parts: Vec<&str> = jwe.split('.').collect();
-        let header: Value = serde_json::from_slice(&B64.decode(parts[0]).unwrap()).unwrap();
-        let epk = public_from_jwk(&header["epk"]).unwrap();
-        let kek: [u8; 32] = concat_kdf(&shared(secret, &epk), ALG, b"", b"", 256)
-            .try_into()
-            .unwrap();
-        let cek = aes_kw::KekAes256::from(kek)
-            .unwrap_vec(&B64.decode(parts[1]).unwrap())
-            .unwrap();
-        let mut sealed = B64.decode(parts[3]).unwrap();
-        sealed.extend(B64.decode(parts[4]).unwrap());
-        Aes256Gcm::new_from_slice(&cek)
-            .unwrap()
-            .decrypt(
-                Nonce::from_slice(&B64.decode(parts[2]).unwrap()),
-                Payload {
-                    msg: &sealed,
-                    aad: parts[0].as_bytes(),
-                },
-            )
-            .unwrap()
-    }
 
     #[test]
     fn round_trips_to_the_recipient_only() {
@@ -195,6 +225,21 @@ mod tests {
         .unwrap();
         let key = concat_kdf(&shared(&alice, &bob), "A128GCM", b"Alice", b"Bob", 128);
         assert_eq!(B64.encode(key), "VqqN6vgjbSBcIijNcacQGg");
+    }
+
+    #[test]
+    fn a_bundle_is_named_by_its_tgz_whichever_file_is_there() {
+        let dir = tempfile::tempdir().unwrap();
+        let bundle = dir.path().join("qloudpulse-main-20261121T0600Z.tgz");
+        assert_eq!(bundle_of(&jwe_path(&bundle)), bundle);
+        assert_eq!(bundle_of(&bundle), bundle);
+        assert_eq!(bundle_of(Path::new("notes.jwe")), Path::new("notes.jwe"));
+        assert!(!only_encrypted(&bundle), "nothing there at all");
+        std::fs::write(jwe_path(&bundle), b"x").unwrap();
+        assert!(only_encrypted(&bundle));
+        assert!(no_plaintext(&bundle).contains("keep_plaintext"));
+        std::fs::write(&bundle, b"x").unwrap();
+        assert!(!only_encrypted(&bundle), "the plaintext was kept");
     }
 
     #[test]

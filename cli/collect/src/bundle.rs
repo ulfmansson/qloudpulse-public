@@ -128,6 +128,27 @@ pub fn file_name(source_id: &str, window: &Window) -> String {
     format!("qloudpulse-{source_id}-{}.tgz", window.label())
 }
 
+/// The window a bundle's file name carries, for a bundle whose manifest cannot be read: one of which only the
+/// encrypted copy is kept.
+pub fn window_in_name(name: &str) -> Option<Window> {
+    Window::from_label(name.strip_suffix(".tgz")?.rsplit('-').next()?)
+}
+
+/// Whether `bundle` is on disk, as its plaintext or as its encrypted copy alone (`[encrypt]` without
+/// `keep_plaintext`). A bundle is named by its `.tgz` path either way.
+pub fn exists(bundle: &Path) -> bool {
+    bundle.is_file() || crate::encrypt::only_encrypted(bundle)
+}
+
+/// The file that holds `bundle` on disk: the plaintext, or the encrypted copy when that is all there is.
+pub fn on_disk(bundle: &Path) -> PathBuf {
+    if crate::encrypt::only_encrypted(bundle) {
+        crate::encrypt::jwe_path(bundle)
+    } else {
+        bundle.to_path_buf()
+    }
+}
+
 /// Redacts the snapshot by `config` and writes the bundle into `config.output_dir`.
 /// Stops before writing when the scan finds a blocking kind, unless `allow_findings`.
 pub fn pack(
@@ -222,13 +243,29 @@ pub fn pack(
         .output_dir
         .join(file_name(&config.source_id, &snapshot.meta.window));
     let tgz = tgz(&contents, snapshot.meta.window.end.as_second() as u64)?;
-    write_whole(&path, &tgz)?;
-    if let Some(e) = &config.encrypt {
-        let recipient = crate::encrypt::Recipient::load(&e.public_key_file)?;
-        write_whole(
-            &crate::encrypt::jwe_path(&path),
-            crate::encrypt::encrypt(&tgz, &recipient)?.as_bytes(),
-        )?;
+    match &config.encrypt {
+        // Encrypted in memory: the plaintext is never on disk, unless the config asks to keep it.
+        Some(e) => {
+            let recipient = crate::encrypt::Recipient::load(&e.public_key_file)?;
+            if e.keep_plaintext {
+                write_whole(&path, &tgz)?;
+            }
+            write_whole(
+                &crate::encrypt::jwe_path(&path),
+                crate::encrypt::encrypt(&tgz, &recipient)?.as_bytes(),
+            )?;
+            if !e.keep_plaintext {
+                // One packed before, with keep_plaintext on or by an earlier release, would no longer be what the
+                // encrypted copy holds.
+                match std::fs::remove_file(&path) {
+                    Err(err) if err.kind() != std::io::ErrorKind::NotFound => {
+                        return Err(err).with_context(|| format!("removing the plaintext {}", path.display()));
+                    }
+                    _ => {}
+                }
+            }
+        }
+        None => write_whole(&path, &tgz)?,
     }
     if config.keep_pseudonym_map {
         pseudonyms.save_map(&config.work_dir.join("pseudonyms.tsv"))?;
@@ -274,6 +311,11 @@ pub struct Opened {
 }
 
 pub fn open(path: &Path) -> Result<Opened> {
+    // Named by its encrypted copy, or by a plaintext that was not kept: nothing here can read it.
+    let bundle = crate::encrypt::bundle_of(path);
+    if bundle != path || crate::encrypt::only_encrypted(&bundle) {
+        bail!("{}", crate::encrypt::no_plaintext(&bundle));
+    }
     let file = std::fs::File::open(path).with_context(|| format!("opening {}", path.display()))?;
     let mut archive = tar::Archive::new(GzDecoder::new(file));
     let mut entries: BTreeMap<String, Vec<u8>> = BTreeMap::new();
@@ -334,10 +376,8 @@ mod tests {
         }
     }
 
-    #[test]
-    fn encrypts_next_to_the_plaintext_when_asked() {
-        let dir = tempfile::tempdir().unwrap();
-        let secret = p256::SecretKey::from_slice(&[7u8; 32]).unwrap();
+    /// A config that encrypts to `secret`'s public key, with `extra` lines under `[encrypt]`.
+    fn encrypting(dir: &Path, secret: &p256::SecretKey, extra: &str) -> (Config, String) {
         let point = {
             use p256::elliptic_curve::sec1::ToSec1Point;
             secret.public_key().to_sec1_point(false)
@@ -348,13 +388,16 @@ mod tests {
         };
         let jwk = serde_json::json!({"kty": "EC", "crv": "P-256", "x": b64(point.x().unwrap()), "y": b64(point.y().unwrap())})
             .to_string();
-        std::fs::write(dir.path().join("qp.jwk"), jwk).unwrap();
+        std::fs::write(dir.join("qp.jwk"), jwk).unwrap();
         let text = format!(
-            "source_id = \"main\"\noutput_dir = \"{}\"\n[encrypt]\npublic_key_file = \"{}\"\n",
-            dir.path().join("out").display(),
-            dir.path().join("qp.jwk").display()
+            "source_id = \"main\"\noutput_dir = \"{}\"\n[encrypt]\npublic_key_file = \"{}\"\n{extra}",
+            dir.join("out").display(),
+            dir.join("qp.jwk").display()
         );
-        let config: Config = toml::from_str(&text).unwrap();
+        (toml::from_str(&text).unwrap(), text)
+    }
+
+    fn snapshot_of_one_record(dir: &Path) -> Snapshot {
         let now: jiff::Timestamp = "2026-11-21T07:05:00Z".parse().unwrap();
         let meta = SnapshotMeta {
             tool_version: "t".into(),
@@ -363,7 +406,69 @@ mod tests {
             collected_at: now,
             outcome: Outcome::default(),
         };
-        let snapshot = Snapshot::write(dir.path().join("raw"), meta, vec![record("aws-cost-collect", "<R/>")]).unwrap();
+        Snapshot::write(dir.join("raw"), meta, vec![record("aws-cost-collect", "<R/>")]).unwrap()
+    }
+
+    fn files_in(dir: &Path) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn encrypting_leaves_no_plaintext_behind() {
+        let dir = tempfile::tempdir().unwrap();
+        let secret = p256::SecretKey::from_slice(&[7u8; 32]).unwrap();
+        let (config, text) = encrypting(dir.path(), &secret, "");
+        let snapshot = snapshot_of_one_record(dir.path());
+        let pseudonyms = Pseudonymizer::new(vec![9; 32], false);
+        let path = pack(&config, text.as_bytes(), &pseudonyms, &snapshot, false).unwrap();
+
+        assert!(path.ends_with("qloudpulse-main-20261121T0600Z.tgz"), "named as ever");
+        assert_eq!(
+            files_in(&dir.path().join("out")),
+            ["qloudpulse-main-20261121T0600Z.tgz.jwe"],
+            "the encrypted copy and nothing else: no plaintext, nothing half written"
+        );
+        let jwe = crate::encrypt::jwe_path(&path);
+        #[cfg(unix)]
+        assert_eq!(crate::private::mode(&jwe), 0o600);
+        assert!(exists(&path) && crate::encrypt::only_encrypted(&path));
+        assert_eq!(on_disk(&path), jwe);
+
+        // Nothing here opens it, by either name, and the error says what to set.
+        for named in [&path, &jwe] {
+            let err = open(named).err().expect("no key here opens it").to_string();
+            assert!(err.contains("keep_plaintext") && err.contains("no key"), "{err}");
+        }
+        // What qloudpulse decrypts is the whole bundle, though its plaintext was never on this disk.
+        let plain = crate::encrypt::decrypt(&std::fs::read_to_string(&jwe).unwrap(), &secret);
+        let elsewhere = dir.path().join("decrypted.tgz");
+        std::fs::write(&elsewhere, plain).unwrap();
+        assert_eq!(open(&elsewhere).unwrap().records.len(), 1);
+    }
+
+    /// Pack to delivered and deleted, with nothing but the encrypted copy ever on disk.
+    #[cfg(unix)]
+    #[test]
+    fn an_encrypted_bundle_goes_from_pack_to_a_command_and_is_deleted() {
+        struct Never;
+        impl crate::aws::Transport for Never {
+            fn send(&self, _: &crate::aws::HttpRequest) -> Result<crate::aws::HttpResponse> {
+                bail!("no network in this test")
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let secret = p256::SecretKey::from_slice(&[7u8; 32]).unwrap();
+        let (mut config, text) = encrypting(dir.path(), &secret, "");
+        let received = dir.path().join("received.jwe");
+        config.deliver.command = Some(crate::config::CommandTarget {
+            argv: vec!["cp".into(), "{bundle}".into(), received.display().to_string()],
+        });
+        let snapshot = snapshot_of_one_record(dir.path());
         let path = pack(
             &config,
             text.as_bytes(),
@@ -372,19 +477,86 @@ mod tests {
             false,
         )
         .unwrap();
-        let jwe = std::fs::read_to_string(crate::encrypt::jwe_path(&path)).unwrap();
-        assert_eq!(jwe.split('.').count(), 5);
-        assert!(open(&path).is_ok(), "the plaintext stays for you to inspect");
+        let deliverer = crate::deliver::Deliverer {
+            config: &config,
+            transport: &Never,
+            credentials: None,
+        };
+        assert_eq!(deliverer.pending().unwrap(), std::slice::from_ref(&path));
+        deliverer.deliver(&path, None).unwrap();
+
+        // The command got the encrypted copy, whole: its recipient opens it as the bundle that was packed.
+        let plain = crate::encrypt::decrypt(&std::fs::read_to_string(&received).unwrap(), &secret);
+        let elsewhere = dir.path().join("decrypted.tgz");
+        std::fs::write(&elsewhere, plain).unwrap();
+        assert_eq!(open(&elsewhere).unwrap().manifest.source_id, "main");
+        // Every target has it, so it is gone, and the history says where it went.
+        let left = files_in(&dir.path().join("out"));
+        assert!(!left.iter().any(|n| n.contains(".tgz")), "{left:?}");
+        let gone = crate::deliver::history::load(&dir.path().join("out"));
+        assert_eq!(gone.len(), 1);
+        assert_eq!(gone[0].targets, ["command"]);
+        assert_eq!(gone[0].window, Some(snapshot.meta.window));
+        assert_eq!(gone[0].records, None);
+    }
+
+    #[test]
+    fn keep_plaintext_writes_both_and_turning_it_off_removes_the_old_plaintext() {
+        let dir = tempfile::tempdir().unwrap();
+        let secret = p256::SecretKey::from_slice(&[7u8; 32]).unwrap();
+        let (config, text) = encrypting(dir.path(), &secret, "keep_plaintext = true\n");
+        let snapshot = snapshot_of_one_record(dir.path());
+        let pseudonyms = Pseudonymizer::new(vec![9; 32], false);
+        let path = pack(&config, text.as_bytes(), &pseudonyms, &snapshot, false).unwrap();
+        let jwe = crate::encrypt::jwe_path(&path);
+        assert_eq!(
+            files_in(&dir.path().join("out")),
+            [
+                "qloudpulse-main-20261121T0600Z.tgz",
+                "qloudpulse-main-20261121T0600Z.tgz.jwe"
+            ]
+        );
+        assert_eq!(std::fs::read_to_string(&jwe).unwrap().split('.').count(), 5);
+        assert!(open(&path).is_ok(), "the plaintext is there to inspect, as asked");
+        assert!(!crate::encrypt::only_encrypted(&path));
+        assert_eq!(on_disk(&path), path);
         #[cfg(unix)]
-        for file in [path.clone(), crate::encrypt::jwe_path(&path)] {
-            assert_eq!(crate::private::mode(&file), 0o600, "{}", file.display());
+        for file in [&path, &jwe] {
+            assert_eq!(crate::private::mode(file), 0o600, "{}", file.display());
         }
-        let left: Vec<_> = std::fs::read_dir(dir.path().join("out"))
-            .unwrap()
-            .map(|e| e.unwrap().file_name().into_string().unwrap())
-            .filter(|n| n.ends_with(".partial"))
-            .collect();
-        assert!(left.is_empty(), "nothing half written is left: {left:?}");
+        assert_eq!(
+            std::fs::read(&path).unwrap(),
+            crate::encrypt::decrypt(&std::fs::read_to_string(&jwe).unwrap(), &secret),
+            "the two hold the same bundle"
+        );
+
+        // The same window packed again without it: that plaintext would no longer be what the new copy holds.
+        let (config, text) = encrypting(dir.path(), &secret, "");
+        pack(&config, text.as_bytes(), &pseudonyms, &snapshot, false).unwrap();
+        assert_eq!(
+            files_in(&dir.path().join("out")),
+            ["qloudpulse-main-20261121T0600Z.tgz.jwe"]
+        );
+    }
+
+    #[test]
+    fn a_key_that_does_not_load_leaves_nothing_written() {
+        let dir = tempfile::tempdir().unwrap();
+        let secret = p256::SecretKey::from_slice(&[7u8; 32]).unwrap();
+        let (config, text) = encrypting(dir.path(), &secret, "");
+        std::fs::remove_file(dir.path().join("qp.jwk")).unwrap();
+        let snapshot = snapshot_of_one_record(dir.path());
+        let pseudonyms = Pseudonymizer::new(vec![9; 32], false);
+        assert!(pack(&config, text.as_bytes(), &pseudonyms, &snapshot, false).is_err());
+        assert!(files_in(&dir.path().join("out")).is_empty(), "not even the plaintext");
+    }
+
+    #[test]
+    fn the_window_is_in_the_name() {
+        let w = Window::last_full_hour("2026-11-21T07:05:00Z".parse().unwrap());
+        assert_eq!(window_in_name(&file_name("my-source", &w)), Some(w));
+        assert_eq!(window_in_name("qloudpulse-main-20261121T0600Z.tgz.jwe"), None);
+        assert_eq!(window_in_name("notes.tgz"), None);
     }
 
     #[test]
