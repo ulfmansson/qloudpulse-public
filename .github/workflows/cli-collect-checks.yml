@@ -40,6 +40,18 @@ jobs:
       - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
       - run: cargo test --locked
 
+  # install.sh's provenance check in every mode, with a stand-in for gh: checked by default whenever gh can, required
+  # with --attest, never run with --no-attest. Offline, under the runner's sh (dash).
+  installer:
+    name: install.sh provenance modes
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: sh ../tests/install-attest.sh collect
+
   # The browser code that reads encrypted values, against the vectors `cargo test` keeps current. The runner image's
   # own Node (20 or later has WebCrypto as a global); nothing is installed.
   browser:

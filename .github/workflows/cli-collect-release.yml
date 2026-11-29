@@ -101,10 +101,12 @@ jobs:
           TARGET: ${{ matrix.target }}
         run: cli/collect/release.sh --skip-tests --targets "$TARGET" --out "$RUNNER_TEMP/dist"
       # The release's install.sh on the machine it is for: it has to pick this target, as only its archive is there.
+      # --no-attest: this build is not released, so nothing has signed its provenance yet, and the runner has a gh
+      # that would look for it.
       - name: Install it with install.sh
         if: ${{ !contains(matrix.target, '-windows-') }}
         run: |
-          sh "$RUNNER_TEMP/dist/install.sh" --base "$RUNNER_TEMP/dist" --dir "$RUNNER_TEMP/bin"
+          sh "$RUNNER_TEMP/dist/install.sh" --base "$RUNNER_TEMP/dist" --dir "$RUNNER_TEMP/bin" --no-attest
           version=$(sed -n 's/^version = "\(.*\)"$/\1/p' cli/collect/Cargo.toml | head -1)
           date=$(TZ=UTC git log -1 --format=%cd --date=format-local:%Y-%m-%d)
           want="qloudpulse-collect $version (${GITHUB_SHA:0:9} $date)"
@@ -170,11 +172,12 @@ jobs:
           name: install-${{ matrix.target }}
           path: dist
       # The release's install.ps1 has to pick this machine's build, as only its zip is there: once run as a file in
-      # PowerShell 7, once through Invoke-Expression in Windows PowerShell 5.1, as irm ... | iex runs it.
+      # PowerShell 7, once through Invoke-Expression in Windows PowerShell 5.1, as irm ... | iex runs it. -NoAttest and
+      # QLOUDPULSE_ATTEST=0, as above: an unreleased build has no signed provenance to check.
       - name: Install it with install.ps1 (PowerShell 7)
         shell: pwsh
         run: |
-          ./dist/install.ps1 -Base dist -Dir "$env:RUNNER_TEMP\pwsh-bin"
+          ./dist/install.ps1 -Base dist -Dir "$env:RUNNER_TEMP\pwsh-bin" -NoAttest
           $Version = (Get-ChildItem dist/qloudpulse-collect-*.zip | Select-Object -First 1).Name -replace '^qloudpulse-collect-([0-9.]+)-.*$', '$1'
           $Said = & "$env:RUNNER_TEMP\pwsh-bin\qloudpulse-collect.exe" --version
           $Want = "^qloudpulse-collect $([regex]::Escape($Version)) \($($env:GITHUB_SHA.Substring(0, 9)) \d{4}-\d{2}-\d{2}\)$"
@@ -185,6 +188,7 @@ jobs:
           # The collect installer's own name; QLOUDPULSE_DOWNLOAD_BASE is the stack client's, which this one ignores.
           $env:QLOUDPULSE_COLLECT_DOWNLOAD_BASE = (Resolve-Path dist).Path
           $env:QLOUDPULSE_INSTALL_DIR = "$env:RUNNER_TEMP\ps-bin"
+          $env:QLOUDPULSE_ATTEST = '0'
           Get-Content dist/install.ps1 -Raw | Invoke-Expression
           $Version = (Get-ChildItem dist/qloudpulse-collect-*.zip | Select-Object -First 1).Name -replace '^qloudpulse-collect-([0-9.]+)-.*$', '$1'
           $Said = & "$env:RUNNER_TEMP\ps-bin\qloudpulse-collect.exe" --version

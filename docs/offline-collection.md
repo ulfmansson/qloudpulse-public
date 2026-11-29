@@ -15,7 +15,9 @@ finished bundle (`upload`, or `deliver.qloudpulse` in config), and then it sends
 Besides AWS and that upload, the only host the default build contacts is `api.github.com` (and GitHub's release
 downloads for `update`), to learn of a newer release: from the commands a person runs at a terminal and from `ui`, at
 most once a day, never from `collect`, `pack`, `deliver`, `upload` or `run`, and never with
-`QLOUDPULSE_NO_UPDATE_CHECK=1`. The build without `upload` has no update check and no `update`.
+`QLOUDPULSE_NO_UPDATE_CHECK=1`. `update` also runs `gh attestation verify` on what it downloaded, where `gh` is
+installed and signed in; `gh` then asks GitHub, and Sigstore's public trust root, on its own account
+(`update --no-attest` leaves `gh` out). The build without `upload` has no update check and no `update`.
 
 ## Decisions
 

@@ -33,6 +33,15 @@ has lines.
   neither, it says there is nothing to upload, before any sign-in.
 - `--help` ends with the files on this machine, worked out from the config the run would use: config, pseudonym key,
   view token, raw snapshots, bundles, sign-in token and update check.
+- **Signed build provenance is checked by default, in the install scripts and in `update`**, whenever `gh` can check
+  it (installed, recent enough to have `gh attestation`, signed in or given `GH_TOKEN`): an archive or install script
+  that fails the check is not installed or run. Before, only `--attest` asked for it, and the default was the
+  release's `SHA256SUMS` alone, which come from the same place as the download. Where `gh` cannot check, the install
+  goes ahead on the checksum and says `provenance NOT checked` with the reason. `--attest` (`-Attest`,
+  `QLOUDPULSE_ATTEST=1`) now refuses unless the check was made; `--no-attest` (`-NoAttest`, `QLOUDPULSE_ATTEST=0`)
+  never runs `gh`. `update` checks the install script's own provenance before running it, and runs it from a new
+  directory with a random name that only you can enter (0700), not from a name in the temp directory that could be
+  guessed.
 - `cookie` 0.18.3, for RUSTSEC-2026-0594 (private cookie nonces could repeat in a process that forks). It comes in
   through `ureq`'s cookie store.
 - **Encrypted values and the view token.** A new action, `encrypt`, for `[tags]` (`encrypt = ["Owner"]`) and
