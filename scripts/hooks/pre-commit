@@ -1,0 +1,12 @@
+#!/bin/sh
+# Refuses a commit whose staged lines hold an AWS account id, a key or a token. Installed by scripts/install-hooks.sh.
+# The work tree's own scripts/secret-scan.sh when it has one, so the rules are the branch's; else the copy installed
+# beside this hook, so a branch cut before the scan existed is scanned too.
+set -eu
+here=$(cd "$(dirname "$0")" && pwd)
+top=$(git rev-parse --show-toplevel)
+if [ -f "$top/scripts/secret-scan.sh" ]; then scan="$top/scripts/secret-scan.sh"; else scan="$here/secret-scan.sh"; fi
+sh "$scan" --staged || {
+  echo "pre-commit: the commit was not made. See above; \`git commit --no-verify\` skips this check and is never the fix." >&2
+  exit 1
+}

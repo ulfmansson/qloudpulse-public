@@ -32,6 +32,24 @@ and checked, including for prompt injection and malicious intent.
 
 A clear report is worth more to us than a patch, because it tells us what you need rather than one way to get there.
 
+## Before a branch is pushed here
+
+For the maintainers and their agents. Everything pushed to this repository is public at once, a branch as much as
+`main`, and a deleted branch's commits stay reachable by their hashes. So a branch is scanned before it goes to this
+remote:
+
+- Run `scripts/install-hooks.sh` once in a clone; its work trees share the hooks. It installs a pre-commit and a
+  pre-push hook that run [`scripts/secret-scan.sh`](scripts/secret-scan.sh): an AWS account id, a key or a token in a
+  staged line, a commit message, a branch name or any commit about to be pushed stops the commit or the push.
+- A finding is fixed in the commit that added it, by amending or rebasing. A later commit that removes the value does
+  not help, since the push publishes both. `--no-verify` is never the fix. A value that is made up and meant to be
+  here, such as AWS's documentation account ids, goes in [`scripts/secret-scan.allow`](scripts/secret-scan.allow).
+- The scanner knows account ids, keys and tokens by their shape. Names it cannot know (your real account ids,
+  internal host names, customer names) go in `.git/info/secret-scan-deny` in your clone, one regular expression a
+  line. That file is never committed, and the hooks refuse what it lists.
+- The [Secret scan workflow](.github/workflows/secret-scan.yml) reads every push again, on every branch. When it
+  finds something, the value is already public: delete the branch, and treat a key or a token as leaked.
+
 ## Credit
 
 If we fix your issue, we are happy to name you as a co-author on the pull request that does it. Say so in the issue.
