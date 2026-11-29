@@ -26,7 +26,9 @@ no code of ours in it. Everything it does is in the config you can read in
 
 ## Install with Helm
 
-Download the chart of a release, [check it](#verify-what-you-install), and install it from the file:
+Download the chart of a release, [check it](#verify-what-you-install), and install it from the file. These commands
+are for release 0.2.0, the first one that can be checked. If [its page](https://github.com/ulfmansson/qloudpulse-public/releases/tag/qloudpulse-agent-0.2.0) says Not Found, it is not published
+yet: install [from a pinned commit](#before-release-020-is-published) instead.
 
 ```bash
 curl -fsSLO https://github.com/ulfmansson/qloudpulse-public/releases/download/qloudpulse-agent-0.2.0/qloudpulse-agent-0.2.0.tgz
@@ -47,7 +49,8 @@ committed sooner or later. To keep it out of all three, create the Secret yourse
 
 ## Install with plain YAML
 
-Download the YAML of a release and [check it](#verify-what-you-install):
+Download the YAML of a release and [check it](#verify-what-you-install). As for Helm: if
+[release 0.2.0](https://github.com/ulfmansson/qloudpulse-public/releases/tag/qloudpulse-agent-0.2.0) is not published yet, take the file [from a pinned commit](#before-release-020-is-published).
 
 ```bash
 curl -fsSLO https://github.com/ulfmansson/qloudpulse-public/releases/download/qloudpulse-agent-0.2.0/qloudpulse-agent.yaml
@@ -58,6 +61,10 @@ Replace the two `REPLACE-WITH` values the top of the file names, the cluster's n
 ```bash
 kubectl apply -f qloudpulse-agent.yaml
 ```
+
+Keep the address's `https://`. The Helm chart refuses any other, but nothing checks this file once you edit it, so an
+`http://` typed into it would be applied as it is, and the token, which goes with every request, would travel in
+clear.
 
 ### The token, in a Secret you create
 
@@ -83,10 +90,39 @@ The pod starts within a minute or so of the Secret. To replace the token later, 
 If you change a value later, also run `kubectl -n qloudpulse rollout restart deployment/qloudpulse-agent`. The file has
 the chart's default settings. To change others, such as which labels to send, edit its ConfigMap or use the chart.
 
+## Before release 0.2.0 is published
+
+Release 0.2.0 is the first whose files carry a checksum and signed provenance. Until it is published, the commands
+above end in a 404, and the way to install what this page describes is from a pinned commit of this repository: a
+commit's hash names exactly one tree of files, so nobody can change what it holds.
+
+The plain YAML, checked against the SHA-256 it has at that commit:
+
+```bash
+curl -fsSL -o qloudpulse-agent.yaml https://raw.githubusercontent.com/ulfmansson/qloudpulse-public/17d832c06e8d92f85e9f35ea0a3cc494fd7401aa/manifests/qloudpulse-agent.yaml
+```
+
+```bash
+echo "8988c3c58a859b307c52249f729e8b5e85511a6fe6a9da5ab52dcfef17019a3f  qloudpulse-agent.yaml" | shasum -a 256 -c
+```
+
+On Linux, `sha256sum -c` does the same. Then go on as in [Install with plain YAML](#install-with-plain-yaml).
+
+The Helm chart, from a clone at that commit:
+
+```bash
+git clone https://github.com/ulfmansson/qloudpulse-public.git && git -C qloudpulse-public checkout --detach 17d832c06e8d92f85e9f35ea0a3cc494fd7401aa
+```
+
+Then run the `helm upgrade --install` command of [Install with Helm](#install-with-helm) with
+`./qloudpulse-public/charts/qloudpulse-agent` in place of the `.tgz` file. Both install the agent as this page
+describes it. Neither can be checked for provenance: only a release has that. Once 0.2.0 is out, install it instead.
+
 ## Verify what you install
 
 The agent runs in your cluster with a service account that can read it, so check what you install instead of trusting
-it. Releases from 0.2.0 on carry what the steps below need; 0.1.0 was published before them and cannot be checked.
+it. Releases from 0.2.0 on carry what the steps below need; 0.1.0 was published before them and cannot be checked,
+and until 0.2.0 is published, a [pinned commit](#before-release-020-is-published) is what can be checked.
 
 **The image cannot change under its tag.** The pod runs the upstream `otel/opentelemetry-collector-contrib` by tag and
 by digest, `<version>@sha256:…`: the digest is beside `appVersion` in
@@ -166,7 +202,9 @@ On a cluster where it fails, turn the check off: `--set kubelet.insecureSkipVeri
 YAML add `insecure_skip_verify: true` after the `endpoint` line of `kubeletstats` in the ConfigMap. Know what that
 costs. The agent then sends its service account token to whatever answers on port 10250 at a node's address, without
 knowing that it is a kubelet. Someone who can answer in a kubelet's place on the node network receives the token, and
-can read with it everything under [What it may read](#what-it-may-read). They cannot change anything or read a Secret.
+can read with it everything under [What it may read](#what-it-may-read). They cannot change anything or read a Secret
+object, but they can read every pod's spec, and with it any secret a pod's author wrote into it as a literal
+environment value: a token there is as good as one read from a Secret.
 Giving the kubelets certificates the cluster CA signed removes the need.
 
 ## Check that it runs

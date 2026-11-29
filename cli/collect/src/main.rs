@@ -159,13 +159,12 @@ enum Command {
         /// Install this release, newer or older, instead of the newest, such as 0.2.0.
         #[arg(long)]
         version: Option<String>,
-        /// Refuse to update unless gh confirms the release's signed build provenance (gh attestation verify; needs
-        /// gh signed in). Without this option it is checked whenever gh can, and a check that fails refuses the
-        /// update; where gh cannot, the update goes ahead on the release's SHA256SUMS alone and says so.
+        /// The default, kept so that scripts that pass it still work: no update unless gh confirms the release's
+        /// signed build provenance (gh attestation verify; needs gh signed in, or GH_TOKEN).
         #[arg(long, conflicts_with = "no_attest")]
         attest: bool,
-        /// Do not check signed build provenance: the release's SHA256SUMS only. Also QLOUDPULSE_ATTEST=0
-        /// (QLOUDPULSE_ATTEST=1 is --attest).
+        /// Update on the release's SHA256SUMS alone, which shows the download is whole but not who built it:
+        /// provenance is not checked, and gh is not run. Also QLOUDPULSE_ATTEST=0.
         #[arg(long)]
         no_attest: bool,
     },
@@ -223,15 +222,18 @@ fn config_in_args() -> Result<PathBuf, paths::Unnamed> {
             return Ok(path.into());
         }
     }
-    config_file(std::env::var_os(paths::CONFIG_ENV).map(PathBuf::from))
+    config_file(std::env::var_os(paths::CONFIG_ENV).map(PathBuf::from), true)
 }
 
 /// The config file of this run: the one named by `--config` or the environment (an empty name names none), else
-/// the config directory's. Never the working folder's unless it is the one named: see [`paths`].
-fn config_file(named: Option<PathBuf>) -> Result<PathBuf, paths::Unnamed> {
-    named
-        .filter(|p| !p.as_os_str().is_empty())
-        .map_or_else(paths::default_config, Ok)
+/// the config directory's. Never the working folder's unless it is the one named: see [`paths`]. One the environment
+/// names (`from_env`) has to be a full path.
+fn config_file(named: Option<PathBuf>, from_env: bool) -> Result<PathBuf, paths::Unnamed> {
+    match named.filter(|p| !p.as_os_str().is_empty()) {
+        None => paths::default_config(),
+        Some(path) if from_env => paths::from_environment(path),
+        Some(path) => Ok(path),
+    }
 }
 
 /// Whether a command reads the config. One that does not never looks for it, so a `qloudpulse-collect.toml` in
@@ -323,12 +325,15 @@ fn main() {
     if wants_help {
         command = command.after_help(files_help(config_in_args()));
     }
-    let cli = Cli::from_arg_matches(&command.get_matches()).unwrap_or_else(|e| e.exit());
+    let matches = command.get_matches();
+    // `--config` wins over the variable, and clap fills the one field from either: ask it which.
+    let config_from_env = matches.value_source("config") == Some(clap::parser::ValueSource::EnvVariable);
+    let cli = Cli::from_arg_matches(&matches).unwrap_or_else(|e| e.exit());
     log::use_json(cli.log_json);
     // Asked beside the command, so the command does not wait for GitHub; said after it.
     #[cfg(feature = "upload")]
     let newer = checks_for_update(&cli).then(|| std::thread::spawn(|| qloudpulse_stack::update::daily_notice(&CLIENT)));
-    let result = run(cli);
+    let result = run(cli, config_from_env);
     #[cfg(feature = "upload")]
     if let Some(Ok(Some(line))) = newer.map(std::thread::JoinHandle::join) {
         eprintln!("qloudpulse-collect: {line}");
@@ -440,10 +445,10 @@ fn newest_snapshot(config: &Config) -> Result<PathBuf> {
         .with_context(|| format!("no raw snapshots in {}; run `collect` first", raw.display()))
 }
 
-fn run(cli: Cli) -> Result<()> {
+fn run(cli: Cli, config_from_env: bool) -> Result<()> {
     // Only for a command that reads it: the others never look, and leave this empty path alone.
     let config_path = if reads_config(&cli.command) {
-        let path = config_file(cli.config.clone())?;
+        let path = config_file(cli.config.clone(), config_from_env)?;
         // `init` says itself what it wrote or found.
         if !matches!(cli.command, Command::Init) {
             announce_config(&path);

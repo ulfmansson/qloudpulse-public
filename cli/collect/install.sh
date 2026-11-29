@@ -1,6 +1,6 @@
 #!/bin/sh
 # Installs qloudpulse-collect on Linux or macOS: picks the archive for this machine, checks it against the release's
-# SHA256SUMS and, whenever gh can, its signed build provenance, and puts the binary in ~/.local/bin (or --dir).
+# SHA256SUMS and its signed build provenance (with gh, signed in), refuses without the second unless told to, and puts the binary in ~/.local/bin (or --dir).
 #
 #   curl -fsSL https://github.com/ulfmansson/qloudpulse-public/releases/download/qloudpulse-collect-<version>/install.sh | sh
 #
@@ -23,10 +23,8 @@ Usage: install.sh [--version <version>] [--dir <dir>] [--yes] [--attest | --no-a
   --dir      where the binary goes (default: $QLOUDPULSE_INSTALL_DIR, or ~/.local/bin)
   --yes      replace an installed qloudpulse-collect with another version without asking (also
              $QLOUDPULSE_ASSUME_YES=1)
-  --attest   install only if gh confirms the archive's signed build provenance (gh attestation verify; needs gh
-             signed in): that this repository's release workflow built it, at the release's tag. Also
-             $QLOUDPULSE_ATTEST=1
-  --no-attest  do not check provenance, and do not run gh (also $QLOUDPULSE_ATTEST=0)
+  --no-attest  install on SHA256SUMS alone: do not check provenance, and do not run gh (also $QLOUDPULSE_ATTEST=0)
+  --attest   the default, kept so that scripts that pass it still work (also $QLOUDPULSE_ATTEST=1)
   --base     where the archives and SHA256SUMS are, a URL or a directory (default: $QLOUDPULSE_COLLECT_DOWNLOAD_BASE, or
              the release on GitHub)
 
@@ -34,10 +32,10 @@ When qloudpulse-collect is already installed, it says which version that is and 
 before replacing it; one already at that version is left alone. --version, or no terminal to ask on (a pipeline),
 goes ahead without asking.
 
-With neither --attest nor --no-attest, provenance is checked whenever gh can check it (installed, recent enough to
-have "gh attestation", and signed in), and an archive that fails the check is not installed. Where gh cannot, the
-archive is installed on SHA256SUMS alone, and the script says so: the sums come from the same place as the archive,
-so they show the download is whole, not who built it.
+Provenance is checked unless --no-attest says not to: gh confirms that this repository's release workflow built the
+archive, at the release's tag (gh attestation verify). That needs gh, recent enough to have "gh attestation", and
+signed in (gh auth login, or GH_TOKEN). Without it nothing is installed. SHA256SUMS alone, from the same place as the
+archive, shows the download is whole, not who built it; --no-attest installs on it anyway, and says so.
 
 With curl ... | sh, pass options after "sh -s --", e.g. curl -fsSL <url> | sh -s -- --dir /usr/local/bin
 EOF
@@ -49,11 +47,10 @@ fail() { say "$*"; exit 1; }
 VERSION=${QLOUDPULSE_COLLECT_VERSION:-}
 DIR=${QLOUDPULSE_INSTALL_DIR:-}
 BASE=${QLOUDPULSE_COLLECT_DOWNLOAD_BASE:-}
-# The provenance check: auto (whenever gh can), require (--attest) or skip (--no-attest). An option wins over the
-# variable.
+# The provenance check: required, unless --no-attest (or QLOUDPULSE_ATTEST=0) skips it. An option wins over the
+# variable. --attest and QLOUDPULSE_ATTEST=1 say the default, for scripts written when it was not.
 case "${QLOUDPULSE_ATTEST:-}" in
-  "") ATTEST=auto ;;
-  1) ATTEST=require ;;
+  ""|1) ATTEST=require ;;
   0) ATTEST=skip ;;
   *) fail "QLOUDPULSE_ATTEST is 1 (require the provenance check) or 0 (skip it), not '$QLOUDPULSE_ATTEST'" ;;
 esac
@@ -236,8 +233,8 @@ got=$(sha256 "$TMP/$ARCHIVE")
 
 # The sums came from the same place as the archive, so they show the download is whole and nothing more. That this
 # repository's release workflow built the archive, at the release's tag, is its signed build provenance, which gh
-# checks. Required (--attest), it is checked or nothing is installed. Otherwise it is checked whenever gh can, and
-# an archive that fails is not installed either; only where gh cannot check does the checksum stand alone.
+# checks. It is checked, or nothing is installed: only --no-attest lets the checksum stand alone, so that a weaker
+# install is one somebody chose, and can be seen in their script.
 gh_cannot() { # why gh cannot check provenance here; nothing when it can
   if ! command -v gh >/dev/null 2>&1; then
     echo "gh (https://cli.github.com) is not installed"
@@ -252,10 +249,9 @@ if [ "$ATTEST" = skip ]; then
 else
   why=$(gh_cannot)
   if [ -n "$why" ]; then
-    [ "$ATTEST" != require ] \
-      || fail "the provenance check is required (--attest or QLOUDPULSE_ATTEST=1) and cannot be made: $why; nothing was installed"
-    say "provenance NOT checked: $why. $ARCHIVE matches SHA256SUMS only, which comes from the same place as the" \
-      "download. Install gh and sign in to have it checked, or pass --attest to require it"
+    fail "the archive's signed build provenance cannot be checked: $why; nothing was installed. Install gh and sign" \
+      "in (gh auth login) to have it checked. To install on SHA256SUMS alone, which shows the download is whole but" \
+      "not who built it, pass --no-attest (with curl ... | sh: sh -s -- --no-attest) or set QLOUDPULSE_ATTEST=0"
   else
     gh attestation verify "$TMP/$ARCHIVE" --repo "$REPO" \
       --signer-workflow "$REPO/.github/workflows/$WORKFLOW" --source-ref "refs/tags/$TAG" >&2 \

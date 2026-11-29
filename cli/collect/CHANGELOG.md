@@ -10,6 +10,8 @@ has lines.
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-11-29
+
 - **A cycle's bundle that was delivered and deleted no longer links to a missing page.** The status strip and the
   cycles of Run history linked every cycle's bundle to its page, which said `no bundle … in …` once
   `delete_delivered` (or retention) had deleted it, as it usually has by then; a restart within the hour
@@ -24,8 +26,10 @@ has lines.
   `QLOUDPULSE_COLLECT_CONFIG` the client reads the config directory's file, and if a `qloudpulse-collect.toml` is in
   the working folder, every command that reads a config stops and says what to do, rather than change config, and with
   it the key and every pseudonym, without a word. **If you run the client from the folder its config is in**, add
-  `--config ./qloudpulse-collect.toml` or set `QLOUDPULSE_COLLECT_CONFIG=./qloudpulse-collect.toml`: the key and the
-  view token it names stay where they are, so nothing else changes. `call-plan`, `verify`, `login`, `logout` and
+  `--config "$PWD/qloudpulse-collect.toml"` or set `QLOUDPULSE_COLLECT_CONFIG` to the file's full path: the key and
+  the view token it names stay where they are, so nothing else changes. `QLOUDPULSE_COLLECT_CONFIG` takes a full path
+  only, and the client stops on a relative one: set in a profile, it would take a file of that name from whatever
+  folder a run starts in. `call-plan`, `verify`, `login`, `logout` and
   `update` read no config and are not stopped. With no home directory and no config named, the client asks for
   `--config` and no longer falls back to the working folder. A run that reads a config now says which file at the
   start, on stderr (`using config file=…`, one JSON object with `--log-json`).
@@ -71,15 +75,22 @@ has lines.
   neither, it says there is nothing to upload, before any sign-in.
 - `--help` ends with the files on this machine, worked out from the config the run would use: config, pseudonym key,
   view token, raw snapshots, bundles, sign-in token and update check.
-- **Signed build provenance is checked by default, in the install scripts and in `update`**, whenever `gh` can check
-  it (installed, recent enough to have `gh attestation`, signed in or given `GH_TOKEN`): an archive or install script
-  that fails the check is not installed or run. Before, only `--attest` asked for it, and the default was the
-  release's `SHA256SUMS` alone, which come from the same place as the download. Where `gh` cannot check, the install
-  goes ahead on the checksum and says `provenance NOT checked` with the reason. `--attest` (`-Attest`,
-  `QLOUDPULSE_ATTEST=1`) now refuses unless the check was made; `--no-attest` (`-NoAttest`, `QLOUDPULSE_ATTEST=0`)
-  never runs `gh`. `update` checks the install script's own provenance before running it, and runs it from a new
+- **Signed build provenance is required, in the install scripts and in `update`: nothing is installed without it.**
+  `gh` has to confirm that this repository's release workflow built the archive (or, for `update`, the install
+  script), at the release's tag: `gh` installed, recent enough to have `gh attestation`, and signed in or given
+  `GH_TOKEN`. An archive or script that fails the check is not installed or run, and nor is one the check cannot be
+  made for. Before, the default was the release's `SHA256SUMS` alone, which come from the same place as the download.
+  **This changes what a plain `curl … | sh` does on a machine without a signed-in `gh`: it stops, and says how to go
+  on.** `--no-attest` (`-NoAttest`, `QLOUDPULSE_ATTEST=0`) installs on the checksum alone, never runs `gh`, and says
+  `provenance NOT checked`, so a weaker install is one somebody chose and can be seen in their script. `--attest`
+  (`-Attest`, `QLOUDPULSE_ATTEST=1`) is now the default and still taken. `update` checks the install script's own provenance before running it, and runs it from a new
   directory with a random name that only you can enter (0700), not from a name in the temp directory that could be
   guessed.
+- `aws-smithy-json` 0.62.7, for GHSA-8ffr-xgwf-xj56 (CVE-2026-18140): JSON nested deeply enough could exhaust the
+  stack while an unknown key was skipped. The client parses JSON from AWS's credential endpoints through `aws-config`,
+  so a crash needed an answer from one of them, or from something answering in its place. 0.62.7 needs Rust 1.91.1,
+  so **building the client from source now needs Rust 1.91.1 or later** (it was 1.88), and the release builds use
+  1.91.1. The other AWS crates move to their newest versions for that Rust, none to a new major version.
 - `cookie` 0.18.3, for RUSTSEC-2026-0594 (private cookie nonces could repeat in a process that forks). It comes in
   through `ureq`'s cookie store.
 - **Encrypted values and the view token.** A new action, `encrypt`, for `[tags]` (`encrypt = ["Owner"]`) and

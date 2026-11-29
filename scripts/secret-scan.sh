@@ -18,21 +18,27 @@
 # addresses, passwords by name and public IP addresses are left out: documentation and tests are full of harmless
 # ones.
 #
-# A value that is meant to be here (AWS's documentation account ids, the made-up tokens in tests) is allowed in
-# scripts/secret-scan.allow, by rule and by value. A finding prints where it is and the value masked, never the value:
-# this runs in public CI logs.
+# AWS's own documentation account ids are allowed by the scanner itself. Any other value that is meant to be here
+# (the made-up tokens in tests) is allowed in scripts/secret-scan.allow, by rule and by value. That file is scanned
+# too, and nothing in it can allow itself: an entry has to be written so that it does not look like what it allows,
+# and an account id can only be allowed by being one of AWS's. A finding prints where it is and the value masked,
+# never the value: this runs in public CI logs.
 #
 # Your own list of things that must not leave (the real account ids, internal host names, customer names) cannot be
 # in a public file. Put one extended regular expression per line in .git/info/secret-scan-deny (or the file
 # $SECRET_SCAN_DENY names): the hooks then refuse those too. CI does not have that file.
 set -eu
 
-# rule<TAB>flags<TAB>pattern. Flags: i = ignore case, d = the value is the digits of the match (the pattern has to
-# take in a character each side, as grep -E has no word boundary that every grep agrees on).
+# rule<TAB>flags<TAB>pattern. Flags: i = ignore case; d = the value is the digits of the match (the pattern has to
+# take in a character each side, as grep -E has no word boundary that every grep agrees on); t = the match is a whole
+# word of letters, digits, _ and -, and each run of exactly twelve digits in it is a value, once UUIDs and long hex
+# strings (hashes, digests) are taken out of it. So an id is found after a letter too, as in `role123456789012` or
+# the `%3A123456789012%3A` of an ARN in a URL, and a longer number such as a timestamp is not.
 TAB=$(printf '\t')
 rules() {
   cat <<'EOF'
-aws-account-id	d	(^|[^0-9A-Za-z])[0-9]{12}([^0-9A-Za-z]|$)
+aws-account-id	t	[0-9A-Za-z_-]*[0-9]{12}[0-9A-Za-z_-]*
+aws-account-id	d	(^|[^0-9A-Za-z-])[0-9]{4}-[0-9]{4}-[0-9]{4}([^0-9A-Za-z-]|$)
 aws-access-key	-	(AKIA|ASIA)[A-Z0-9]{16}
 aws-secret-key	i	(aws_secret_access_key|secretaccesskey)["':= ]+[A-Za-z0-9/+=]{40}
 private-key	-	-----BEGIN [A-Z ]*PRIVATE KEY-----
@@ -60,7 +66,18 @@ mask() { # value: its first two and last two characters; nothing of one so short
   awk -v v="$1" 'BEGIN { n = length(v); if (n <= 16) print "…"; else print substr(v, 1, 2) "…" substr(v, n - 1) }'
 }
 
-allowed() { # rule value: whether scripts/secret-scan.allow lets this value of this rule through
+# AWS's documentation account ids (docs.aws.amazon.com uses these three throughout). Built in rather than in
+# scripts/secret-scan.allow, so that the one rule an allow file could otherwise be used to hide a real id behind has
+# no entries there at all.
+DOC_ACCOUNT_IDS="111122223333 444455556666 123456789012"
+
+allowed() { # rule value where: whether this value of this rule may be here
+  if [ "$1" = aws-account-id ]; then
+    case " $DOC_ACCOUNT_IDS " in *" $2 "*) return 0 ;; esac
+    return 1 # never by the allow file
+  fi
+  # Nothing in the allow file allows itself: what it says is checked as any other file, with no allow file.
+  case "$3" in *scripts/secret-scan.allow*) return 1 ;; esac
   [ -f "$ALLOW" ] || return 1
   sed -n "s/^$1[ $TAB][ $TAB]*//p" "$ALLOW" >"$TMP/allow-res"
   while IFS= read -r re; do
@@ -70,11 +87,24 @@ allowed() { # rule value: whether scripts/secret-scan.allow lets this value of t
   return 1
 }
 
+record() { # rule where value
+  if allowed "$1" "$3" "$2"; then return 0; fi
+  printf '%s\t%s\t%s\n' "$1" "$2" "$(mask "$3")" >>"$TMP/findings"
+}
+
 found() { # rule flags where match
-  value=$4
-  case "$2" in *d*) value=$(printf '%s' "$4" | tr -cd '0-9') ;; esac
-  if allowed "$1" "$value"; then return 0; fi
-  printf '%s\t%s\t%s\n' "$1" "$3" "$(mask "$value")" >>"$TMP/findings"
+  case "$2" in
+    *t*)
+      # UUIDs and hex of 32 characters or more out first: a digest can hold twelve digits in a row by chance.
+      printf '%s\n' "$4" |
+        sed -E -e 's/[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}/ /g' \
+          -e 's/[0-9a-fA-F]{32,}/ /g' |
+        tr -c '0-9' '\n' | awk 'length($0) == 12' >"$TMP/runs"
+      while IFS= read -r run; do record "$1" "$3" "$run"; done <"$TMP/runs"
+      ;;
+    *d*) record "$1" "$3" "$(printf '%s' "$4" | tr -cd '0-9')" ;;
+    *) record "$1" "$3" "$4" ;;
+  esac
 }
 
 # The rules, then the local deny list, over one file of text. `where` says what a line number of that file means:
@@ -110,7 +140,7 @@ scan_tree() {
   cd "$root"
   : >"$TMP/text"; : >"$TMP/where"
   # Line by line through grep, as the other modes are: the files themselves, binary ones left out.
-  git grep -I -n -e '' -- . ':!scripts/secret-scan.allow' >"$TMP/all" 2>/dev/null || true
+  git grep -I -n -e '' -- . >"$TMP/all" 2>/dev/null || true
   # path:line:text. A path with a colon in it would be split wrongly; this repository has none.
   sed 's/^[^:]*:[0-9]*://' "$TMP/all" >"$TMP/text"
   sed 's/^\([^:]*:[0-9]*\):.*/\1/' "$TMP/all" >"$TMP/where"
@@ -120,7 +150,7 @@ scan_tree() {
 scan_staged() {
   cd "$root"
   : >"$TMP/text"; : >"$TMP/where"
-  git diff --cached --unified=0 --no-color --no-ext-diff -- . ':!scripts/secret-scan.allow' |
+  git diff --cached --unified=0 --no-color --no-ext-diff |
     added_lines "staged: " "$TMP/text" "$TMP/where"
   scan_stream "$TMP/text" "$TMP/where"
 }
@@ -137,8 +167,8 @@ scan_commits() { # rev-list arguments
     cat "$TMP/message" >>"$TMP/text"
     sed "s/.*/commit $short, its message/" "$TMP/message" >>"$TMP/where"
     # A merge is compared with its first parent: what it brings to the branch it was made on.
-    git show --format= --unified=0 --no-color --no-ext-diff --diff-merges=first-parent "$sha" \
-      -- . ':!scripts/secret-scan.allow' | added_lines "commit $short: " "$TMP/text" "$TMP/where"
+    git show --format= --unified=0 --no-color --no-ext-diff --diff-merges=first-parent "$sha" |
+      added_lines "commit $short: " "$TMP/text" "$TMP/where"
     scan_stream "$TMP/text" "$TMP/where"
   done <"$TMP/commits"
   say "$count commits read"
@@ -193,7 +223,14 @@ self_test() {
   expect "an account id in a registry host" "$id.dkr.ecr.eu-west-1.amazonaws.com/x" aws-account-id
   expect "AWS's documentation account id" "arn:aws:iam::$doc_id:role/x" ""
   expect "twelve digits inside a longer number" "20261121070000 and 0${id}9" ""
-  expect "twelve digits inside a hash" "sha256:ab${id}cd" ""
+  expect "twelve digits inside a digest" "sha256:$(rep a 20)${id}$(rep b 32)" ""
+  expect "twelve digits inside a UUID" "8d3f1c2e-0000-4000-8000-${id}" ""
+  expect "an account id in the console's form" "Account ID ${d}-5678-${d}" aws-account-id
+  expect "an account id after a letter" "role${id}" aws-account-id
+  expect "an account id in an ARN in a URL" "arn%3Aaws%3Aiam%3A%3A${id}%3Arole%2Fx" aws-account-id
+  expect "an account id before a letter" "${id}x" aws-account-id
+  expect "a longer grouped number" "${d}-5678-${d}-5678" ""
+  expect "a date" "2026-11-29" ""
   expect "an access key" "aws_access_key_id = $key" aws-access-key
   expect "a secret key" "aws_secret_access_key = $(rep k 40)" aws-secret-key
   expect "a private key" "$pem" private-key
@@ -203,6 +240,16 @@ self_test() {
   expect "a password in a URL" "postgres://admin:hunter2secret${at}db.internal:5432/x" password-in-url
   expect "a URL with a port and no password" "https://example.com:8443/path and user@example.com" ""
   expect "plain text" "nothing to see in this line" ""
+  # The allow file allows no account id, and nothing written in the allow file itself.
+  ALLOW="$TMP/self-test.allow"
+  printf 'aws-account-id\t^%s$\nqloudpulse-view-token\t^%s$\n' "$id" "$view" >"$ALLOW"
+  expect "an account id the allow file names" "arn:aws:iam::$id:role/x" aws-account-id
+  expect "a token the allow file names, elsewhere" "$view" ""
+  : >"$TMP/findings"
+  printf '%s\n' "$view" | scan_text "scripts/secret-scan.allow:2"
+  if [ ! -s "$TMP/findings" ]; then say "self-test: an entry of the allow file allowed itself"; exit 1; fi
+  ok=$((ok + 1))
+  ALLOW=/dev/null
   # The masked sample never shows the value.
   : >"$TMP/findings"
   printf 'arn:aws:iam::%s:role/x\n' "$id" | scan_text "self-test"

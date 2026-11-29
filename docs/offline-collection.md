@@ -15,9 +15,9 @@ finished bundle (`upload`, or `deliver.qloudpulse` in config), and then it sends
 Besides AWS and that upload, the only host the default build contacts is `api.github.com` (and GitHub's release
 downloads for `update`), to learn of a newer release: from the commands a person runs at a terminal and from `ui`, at
 most once a day, never from `collect`, `pack`, `deliver`, `upload` or `run`, and never with
-`QLOUDPULSE_NO_UPDATE_CHECK=1`. `update` also runs `gh attestation verify` on what it downloaded, where `gh` is
-installed and signed in; `gh` then asks GitHub, and Sigstore's public trust root, on its own account
-(`update --no-attest` leaves `gh` out). The build without `upload` has no update check and no `update`.
+`QLOUDPULSE_NO_UPDATE_CHECK=1`. `update` also runs `gh attestation verify` on what it downloaded, and installs
+nothing without it; `gh` then asks GitHub, and Sigstore's public trust root, on its own account
+(`update --no-attest` leaves `gh` out, and updates on the checksum alone). The build without `upload` has no update check and no `update`.
 
 ## Decisions
 
@@ -32,7 +32,7 @@ installed and signed in; `gh` then asks GitHub, and Sigstore's public trust root
   **call-plan manifest** (operations and IAM actions per collector) and a **bundle JSON Schema** (see Ownership).
 - **Unattended is the primary mode**: no prompts, structured logs, non-zero exit on partial failure. `analyze` and
   `ui` are the human-facing commands.
-- **Config is TOML**, path from `--config` (or `QLOUDPULSE_COLLECT_CONFIG`); unnamed, `qloudpulse-collect.toml` in
+- **Config is TOML**, path from `--config` (or `QLOUDPULSE_COLLECT_CONFIG`, which takes a full path only); unnamed, `qloudpulse-collect.toml` in
   `$XDG_CONFIG_HOME/qloudpulse` or `~/.config/qloudpulse` (`%APPDATA%\qloudpulse` on Windows). A
   `qloudpulse-collect.toml` in the working folder is used only when named: a config decides what is run
   (`[deliver.command]`), where bundles go and what is redacted, so a file that happens to be in the folder decides

@@ -98,11 +98,17 @@ fn a_config_in_the_working_folder_is_refused_until_it_is_named() {
         let said = stderr(&out);
         assert!(!out.status.success(), "{args:?} ran with an unnamed config: {said}");
         assert!(said.contains("used only when you name it"), "{args:?}: {said}");
-        assert!(said.contains("--config ./qloudpulse-collect.toml"), "{args:?}: {said}");
+        // The file by its full path: a relative one in the variable would pick up a planted file anywhere.
+        let here = m.work.canonicalize().unwrap().join("qloudpulse-collect.toml");
         assert!(
-            said.contains("QLOUDPULSE_COLLECT_CONFIG=./qloudpulse-collect.toml"),
+            said.contains(&format!("--config {}", here.display())),
             "{args:?}: {said}"
         );
+        assert!(
+            said.contains(&format!("QLOUDPULSE_COLLECT_CONFIG={}", here.display())),
+            "{args:?}: {said}"
+        );
+        assert!(!said.contains("./qloudpulse-collect.toml"), "{args:?}: {said}");
         assert!(
             said.contains(&format!("--config {}", m.default_config().display())),
             "{args:?}: {said}"
@@ -178,7 +184,8 @@ fn commands_that_read_no_config_run_beside_an_unnamed_one() {
     assert!(out.status.success());
     let help = String::from_utf8_lossy(&out.stdout).into_owned();
     assert!(help.contains("none chosen"), "{help}");
-    assert!(help.contains("--config ./qloudpulse-collect.toml"), "{help}");
+    let here = m.work.canonicalize().unwrap().join("qloudpulse-collect.toml");
+    assert!(help.contains(&format!("--config {}", here.display())), "{help}");
     assert!(!m.marker().exists());
 }
 
@@ -228,4 +235,32 @@ fn no_home_and_no_name_is_refused() {
     assert!(!out.status.success(), "{said}");
     assert!(said.contains("no home directory"), "{said}");
     assert!(said.contains("--config <file>"), "{said}");
+}
+
+#[test]
+fn the_variable_names_a_config_by_its_full_path_only() {
+    let m = Machine::new();
+    m.plant();
+    // A relative path in the variable is refused, wherever the run starts: kept in a profile, it would take the file
+    // of that name from whatever folder that is, which is the planted file of this test.
+    for relative in ["./qloudpulse-collect.toml", "qloudpulse-collect.toml"] {
+        let out = m
+            .client()
+            .env("QLOUDPULSE_COLLECT_CONFIG", relative)
+            .arg("deliver")
+            .output()
+            .unwrap();
+        let said = stderr(&out);
+        assert!(!out.status.success(), "{relative}: {said}");
+        assert!(said.contains("full path"), "{relative}: {said}");
+        let full = m.work.canonicalize().unwrap().join(relative);
+        assert!(
+            said.contains(&format!("QLOUDPULSE_COLLECT_CONFIG={}", full.display())),
+            "{relative}: {said}"
+        );
+        assert!(!m.marker().exists(), "{relative}: the planted command ran");
+    }
+    // --config is given for one run, by whoever starts it, and may stay relative.
+    let out = m.run(&["--config", "qloudpulse-collect.toml", "policy"]);
+    assert!(out.status.success(), "{}", stderr(&out));
 }

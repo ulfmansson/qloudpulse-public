@@ -1,6 +1,8 @@
 # Dependabot's pull requests for the two clients' crates and for the actions the workflows use. One pull request a
-# week for each, with everything that has a newer version in it, so a week's updates are read and tested together.
-# The checks decide whether one merges: cargo test, clippy, cargo deny and cargo audit, and the release build.
+# week for each, with every minor and patch update in it, so a week's updates are read and tested together. A new
+# major version comes as a pull request of its own: it usually needs the code changed, and in a group it holds back
+# every other update until it does. The checks decide whether one merges: cargo test, clippy, cargo deny and cargo
+# audit, and the release build. A pull request whose checks fail is not merged.
 #
 # A version has to be a week old before it is proposed: a release that was pushed by someone who should not have
 # been able to is usually found and pulled within days. Actions stay pinned by commit; Dependabot moves the commit
@@ -24,6 +26,7 @@ updates:
     groups:
       collect-crates:
         patterns: ["*"]
+        update-types: [minor, patch]
 
   - package-ecosystem: cargo
     directory: /cli/stack
@@ -38,6 +41,7 @@ updates:
     groups:
       stack-crates:
         patterns: ["*"]
+        update-types: [minor, patch]
 
   - package-ecosystem: github-actions
     directory: /
@@ -52,3 +56,4 @@ updates:
     groups:
       actions:
         patterns: ["*"]
+        update-types: [minor, patch]

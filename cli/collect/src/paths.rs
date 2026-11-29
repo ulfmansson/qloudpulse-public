@@ -9,6 +9,11 @@
 //! config named, the client refuses ([`Unnamed::InWorkingFolder`]) rather than pick the default silently: a setup
 //! from before this rule would otherwise get another key, and with it other pseudonyms.
 //!
+//! A config named by `QLOUDPULSE_COLLECT_CONFIG` has to be named by its full path ([`from_environment`]). The
+//! variable is set once, in a shell profile or a job, and stays set; a relative path in it would take a file of that
+//! name from whatever folder a run starts in, which is the planted file this rule is for. `--config` is given for one
+//! run, by whoever starts it, and may be relative.
+//!
 //! The files a config names by relative path sit beside it. What the client writes as it runs goes to the state
 //! directory instead ([`state_dir`]), unless the config names `work_dir` or `output_dir`.
 
@@ -24,22 +29,27 @@ pub const CONFIG_ENV: &str = "QLOUDPULSE_COLLECT_CONFIG";
 /// Why no config file can be chosen when none is named.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Unnamed {
-    /// [`CONFIG_FILE`] is in the working folder, where it is used only when named. `default` is the config
-    /// directory's file, when there is a home to find it in.
-    InWorkingFolder { default: Option<PathBuf> },
+    /// [`CONFIG_FILE`] is in the working folder, where it is used only when named. `here` is that file by its full
+    /// path, and `default` the config directory's file, when there is a home to find it in.
+    InWorkingFolder { here: PathBuf, default: Option<PathBuf> },
     /// No home directory, so no config directory.
     NoHome,
+    /// [`CONFIG_ENV`] holds a relative path. `absolute` is what it names from the folder this run started in.
+    RelativeInEnvironment { value: PathBuf, absolute: Option<PathBuf> },
 }
 
 impl std::fmt::Display for Unnamed {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Unnamed::InWorkingFolder { default } => {
+            Unnamed::InWorkingFolder { here, default } => {
                 write!(
                     f,
                     "{CONFIG_FILE} is in this folder, and a config in the working folder is used only when you name \
-                     it. To keep using it: --config ./{CONFIG_FILE}, or {CONFIG_ENV}=./{CONFIG_FILE} (the key and the \
-                     view token it names stay where they are, so no pseudonym changes). To use "
+                     it. To keep using it, name it by its full path: --config {here}, or {CONFIG_ENV}={here} (a \
+                     relative path in {CONFIG_ENV} is refused, since it would take the file from whatever folder a \
+                     run starts in). The key and the view token it names stay where they are, so no pseudonym \
+                     changes. To use ",
+                    here = here.display()
                 )?;
                 match default {
                     Some(d) => write!(
@@ -55,6 +65,18 @@ impl std::fmt::Display for Unnamed {
                 "no config file is named, and there is no home directory to find the default in; name one with \
                  --config <file> or {CONFIG_ENV}"
             ),
+            Unnamed::RelativeInEnvironment { value, absolute } => {
+                write!(
+                    f,
+                    "{CONFIG_ENV} is {}, a path relative to the folder a run starts in: set in a profile or a job, it \
+                     would take a file of that name from whatever folder that is. Give the full path",
+                    value.display()
+                )?;
+                match absolute {
+                    Some(a) => write!(f, ", such as {CONFIG_ENV}={}.", a.display()),
+                    None => write!(f, "."),
+                }
+            }
         }
     }
 }
@@ -65,8 +87,9 @@ impl std::error::Error for Unnamed {}
 /// working folder, unless that is the config directory's own file.
 pub fn default_config() -> Result<PathBuf, Unnamed> {
     let here = Path::new(CONFIG_FILE);
+    let full = std::env::current_dir().map_or_else(|_| here.to_path_buf(), |d| d.join(CONFIG_FILE));
     resolve(
-        here.is_file(),
+        here.is_file().then_some(full),
         |default| same_file(here, default),
         |name| std::env::var_os(name),
         cfg!(windows),
@@ -78,19 +101,35 @@ fn same_file(a: &Path, b: &Path) -> bool {
     matches!((a.canonicalize(), b.canonicalize()), (Ok(a), Ok(b)) if a == b)
 }
 
-/// [`default_config`] with the working folder's file, the environment and the platform given. `is_default` says
-/// whether the working folder's file is the path it is given, the default one.
+/// [`default_config`] with the working folder's file (by its full path, when there is one), the environment and the
+/// platform given. `is_default` says whether the working folder's file is the path it is given, the default one.
 fn resolve(
-    in_working_folder: bool,
+    in_working_folder: Option<PathBuf>,
     is_default: impl Fn(&Path) -> bool,
     var: impl Fn(&str) -> Option<OsString>,
     windows: bool,
 ) -> Result<PathBuf, Unnamed> {
     let default = config_dir(var, windows).map(|d| d.join(CONFIG_FILE));
-    if in_working_folder && !default.as_deref().is_some_and(is_default) {
-        return Err(Unnamed::InWorkingFolder { default });
+    if let Some(here) = in_working_folder
+        && !default.as_deref().is_some_and(is_default)
+    {
+        return Err(Unnamed::InWorkingFolder { here, default });
     }
     default.ok_or(Unnamed::NoHome)
+}
+
+/// The config file [`CONFIG_ENV`] names: only by a full path. See the module's documentation for why.
+pub fn from_environment(value: PathBuf) -> Result<PathBuf, Unnamed> {
+    from_environment_in(value, std::env::current_dir().ok().as_deref())
+}
+
+/// [`from_environment`] with the folder the run started in given.
+fn from_environment_in(value: PathBuf, cwd: Option<&Path>) -> Result<PathBuf, Unnamed> {
+    if value.is_absolute() {
+        return Ok(value);
+    }
+    let absolute = cwd.map(|d| d.join(&value));
+    Err(Unnamed::RelativeInEnvironment { value, absolute })
 }
 
 /// The qloudpulse config directory, as `qloudpulse_stack::credentials::config_dir` finds it. Kept here too because
@@ -218,7 +257,7 @@ mod tests {
     #[test]
     fn a_file_in_the_working_folder_is_refused_not_used() {
         let found = resolve(
-            true,
+            Some(PathBuf::from("/work/qloudpulse-collect.toml")),
             other,
             env(&[("XDG_CONFIG_HOME", "/xdg"), ("HOME", "/home/u")]),
             false,
@@ -227,23 +266,62 @@ mod tests {
         assert_eq!(
             found,
             Err(Unnamed::InWorkingFolder {
+                here: PathBuf::from("/work/qloudpulse-collect.toml"),
                 default: Some(default.clone())
             })
         );
-        // What to do is in the message: name it to keep it, or name the default.
+        // What to do is in the message: name it by its full path to keep it, or name the default. Never a relative
+        // path, which in a variable kept in a profile would pick up a planted file anywhere.
         let said = found.unwrap_err().to_string();
-        assert!(said.contains("--config ./qloudpulse-collect.toml"), "{said}");
+        assert!(said.contains("--config /work/qloudpulse-collect.toml"), "{said}");
         assert!(
-            said.contains("QLOUDPULSE_COLLECT_CONFIG=./qloudpulse-collect.toml"),
+            said.contains("QLOUDPULSE_COLLECT_CONFIG=/work/qloudpulse-collect.toml"),
             "{said}"
         );
+        assert!(!said.contains("./qloudpulse-collect.toml"), "{said}");
         assert!(said.contains(&format!("--config {}", default.display())), "{said}");
+    }
+
+    #[test]
+    fn the_variable_names_a_config_by_its_full_path_only() {
+        let cwd = Path::new("/work");
+        assert_eq!(
+            from_environment_in("/etc/qp/qloudpulse-collect.toml".into(), Some(cwd)),
+            Ok(PathBuf::from("/etc/qp/qloudpulse-collect.toml"))
+        );
+        for relative in [
+            "./qloudpulse-collect.toml",
+            "qloudpulse-collect.toml",
+            "../x/qloudpulse-collect.toml",
+        ] {
+            let found = from_environment_in(relative.into(), Some(cwd));
+            assert_eq!(
+                found,
+                Err(Unnamed::RelativeInEnvironment {
+                    value: relative.into(),
+                    absolute: Some(cwd.join(relative)),
+                })
+            );
+            let said = found.unwrap_err().to_string();
+            assert!(said.contains("full path"), "{said}");
+            assert!(
+                said.contains(&format!("QLOUDPULSE_COLLECT_CONFIG={}", cwd.join(relative).display())),
+                "{said}"
+            );
+        }
+        let said = from_environment_in("x.toml".into(), None).unwrap_err().to_string();
+        assert!(said.ends_with("Give the full path."), "{said}");
     }
 
     #[test]
     fn the_config_directory_is_the_working_folder() {
         // Run from ~/.config/qloudpulse itself: the file there is the default, not a stray one.
-        let found = resolve(true, |_| true, env(&[("HOME", "/home/u")]), false);
+        let found = resolve(
+            Some(PathBuf::from("/work/qloudpulse-collect.toml")),
+            |_| true,
+            env(&[("HOME", "/home/u")]),
+            false,
+        );
         assert_eq!(
             found,
             Ok(PathBuf::from("/home/u/.config/qloudpulse/qloudpulse-collect.toml"))
@@ -253,13 +331,13 @@ mod tests {
     #[test]
     fn xdg_config_home_then_home_dot_config() {
         let xdg = resolve(
-            false,
+            None,
             other,
             env(&[("XDG_CONFIG_HOME", "/xdg"), ("HOME", "/home/u")]),
             false,
         );
         assert_eq!(xdg, Ok(PathBuf::from("/xdg/qloudpulse/qloudpulse-collect.toml")));
-        let home = resolve(false, other, env(&[("HOME", "/home/u")]), false);
+        let home = resolve(None, other, env(&[("HOME", "/home/u")]), false);
         assert_eq!(
             home,
             Ok(PathBuf::from("/home/u/.config/qloudpulse/qloudpulse-collect.toml"))
@@ -269,7 +347,7 @@ mod tests {
     #[test]
     fn a_relative_xdg_config_home_counts_as_unset() {
         let found = resolve(
-            false,
+            None,
             other,
             env(&[("XDG_CONFIG_HOME", "rel"), ("HOME", "/home/u")]),
             false,
@@ -283,7 +361,7 @@ mod tests {
     #[test]
     fn appdata_on_windows() {
         let found = resolve(
-            false,
+            None,
             other,
             env(&[("APPDATA", "/appdata"), ("XDG_CONFIG_HOME", "/xdg")]),
             true,
@@ -293,12 +371,23 @@ mod tests {
 
     #[test]
     fn no_home_is_refused_and_never_the_working_folder() {
-        assert_eq!(resolve(false, other, env(&[]), false), Err(Unnamed::NoHome));
+        assert_eq!(resolve(None, other, env(&[]), false), Err(Unnamed::NoHome));
         let said = Unnamed::NoHome.to_string();
         assert!(said.contains("--config") && said.contains(CONFIG_ENV), "{said}");
         // A file in the working folder is not picked up for want of a home either.
-        let found = resolve(true, other, env(&[]), false);
-        assert_eq!(found, Err(Unnamed::InWorkingFolder { default: None }));
+        let found = resolve(
+            Some(PathBuf::from("/work/qloudpulse-collect.toml")),
+            other,
+            env(&[]),
+            false,
+        );
+        assert_eq!(
+            found,
+            Err(Unnamed::InWorkingFolder {
+                here: PathBuf::from("/work/qloudpulse-collect.toml"),
+                default: None
+            })
+        );
         assert!(found.unwrap_err().to_string().contains("--config <file>"));
     }
 

@@ -1,8 +1,8 @@
 [package]
 name = "qloudpulse-collect"
-version = "0.1.1"
+version = "0.2.0"
 edition = "2024"
-rust-version = "1.88"
+rust-version = "1.91.1"
 description = "Collects cloud cost data with your own credentials into a bundle you inspect, redact and deliver. Never contacts qloudpulse."
 publish = false
 license = "Apache-2.0"
