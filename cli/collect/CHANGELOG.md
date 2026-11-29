@@ -10,6 +10,8 @@ has lines.
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-11-29
+
 - **A `qloudpulse-collect.toml` in the working folder is used only when you name it.** This changes what a run from
   such a folder does. Before, that file was used first; a file planted in a shared folder or a cloned repository could
   so decide the program `[deliver.command]` runs, where bundles go, what is redacted, the key pseudonyms are made with,
