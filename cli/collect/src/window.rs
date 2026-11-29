@@ -19,7 +19,7 @@ pub fn trunc_hour(t: Timestamp) -> Timestamp {
 
 /// The UTC hour of day, 0-23.
 pub fn utc_hour(t: Timestamp) -> u32 {
-    t.to_zoned(jiff::tz::TimeZone::UTC).hour() as u32
+    t.to_zoned_datetime(jiff::tz::TimeZone::UTC).hour() as u32
 }
 
 impl Window {
