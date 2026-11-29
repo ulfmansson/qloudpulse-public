@@ -20,6 +20,22 @@ curl -fsSL https://github.com/ulfmansson/qloudpulse-public/releases/download/qlo
 irm https://github.com/ulfmansson/qloudpulse-public/releases/download/qloudpulse-collect-0.1.1/install.ps1 | iex
 ```
 
+An install script released after this rule came in installs nothing unless [`gh`](https://cli.github.com), signed in,
+confirms who built the archive (see below). Without `gh`, choose to install on the checksum alone, which shows the
+download is whole but not who built it, and say so in the command, with the release's version:
+
+```bash
+curl -fsSL https://github.com/ulfmansson/qloudpulse-public/releases/download/qloudpulse-collect-<version>/install.sh | sh -s -- --no-attest
+```
+
+```powershell
+$env:QLOUDPULSE_ATTEST = '0'; irm https://github.com/ulfmansson/qloudpulse-public/releases/download/qloudpulse-collect-<version>/install.ps1 | iex
+```
+
+The scripts of `qloudpulse-collect` 0.1.1 and earlier have the rule before it: they check provenance where `gh` can,
+otherwise install on the checksum alone and say so, and take no `--no-attest`. The release's changelog says which
+rule its script has.
+
 Each script installs the release it came from: the version is in the URL, so a machine gets the same client every
 run until you change it. The copies in this repository, `cli/collect/install.sh` and `cli/collect/install.ps1`,
 install the newest release instead, or the one `--version` names. When `qloudpulse-collect` is already installed, in
@@ -31,22 +47,23 @@ It downloads the archive and the release's
 
 The sums come from the same place as the archive, so they show that the download is whole and nothing more. Who built
 it is the archive's signed build provenance (see [Verify what you run](#verify-what-you-run)), and the script checks
-that too, with the [GitHub CLI](https://cli.github.com), whenever `gh` is installed, recent enough to have
-`gh attestation`, and signed in. An archive that fails that check is not installed. Where `gh` cannot make it, the
-script installs on the checksum alone and says `provenance NOT checked`, with the reason. `--attest` installs
-nothing unless the check was made and passed; `--no-attest` never runs `gh`.
+that too, with the [GitHub CLI](https://cli.github.com): `gh` installed, recent enough to have `gh attestation`, and
+signed in. An archive that fails the check is not installed, and nor is one the check cannot be made for:
+`--no-attest` (`QLOUDPULSE_ATTEST=0`) is the only way to install on the checksum alone, so that a weaker install is
+one somebody chose and can be seen in their script. It then says `provenance NOT checked`. `--attest` is the default,
+still taken from scripts written before it was.
 
 | `install.sh` | `install.ps1` (or its variable, as `iex` takes no options) | |
 |---|---|---|
 | `--version <version>` | `-Version`, `$env:QLOUDPULSE_COLLECT_VERSION` | the release to install |
 | `--dir <dir>` | `-Dir`, `$env:QLOUDPULSE_INSTALL_DIR` | where the binary goes |
 | `--yes` | `-Yes`, `$env:QLOUDPULSE_ASSUME_YES=1` | replace an installed version without asking |
-| `--attest` | `-Attest`, `$env:QLOUDPULSE_ATTEST=1` | install only if `gh` confirms its signed build provenance |
-| `--no-attest` | `-NoAttest`, `$env:QLOUDPULSE_ATTEST=0` | do not check provenance, and do not run `gh` |
+| `--no-attest` | `-NoAttest`, `$env:QLOUDPULSE_ATTEST=0` | install on the checksum alone: no provenance check, no `gh` |
+| `--attest` | `-Attest`, `$env:QLOUDPULSE_ATTEST=1` | the default: install only if `gh` confirms its signed build provenance |
 | `--base <url or dir>` | `-Base`, `$env:QLOUDPULSE_COLLECT_DOWNLOAD_BASE` | a mirror of the release's files |
 | | `-NoModifyPath`, `$env:QLOUDPULSE_NO_MODIFY_PATH` | leave PATH alone |
 
-Pass `install.sh` options after `sh -s --`, e.g. `curl -fsSL <url> | sh -s -- --dir /usr/local/bin --attest`. The
+Pass `install.sh` options after `sh -s --`, e.g. `curl -fsSL <url> | sh -s -- --dir /usr/local/bin`. The
 scripts are in `SHA256SUMS` too, and attested with the archives, so you can check one before running it.
 
 Or build it from this directory with Rust 1.88 or later: `cargo build --release --locked`. The binary is
@@ -61,11 +78,11 @@ qloudpulse-collect update
 
 `update` asks GitHub for the newest `qloudpulse-collect` release and downloads that release's `install.sh`
 (`install.ps1` on Windows) into a new directory that only you can enter. Before it runs the script, it checks it
-against the release's `SHA256SUMS` and, whenever `gh` can, checks its signed build provenance, as the install script
-does for the archive: a script that fails the check is not run, and where `gh` is missing, too old or not signed in,
-`update` goes ahead on the checksum alone and says `provenance NOT checked`. The script then runs for the directory
-the running binary is in, and checks the archive as it does on a first install. `--attest` refuses to update unless
-provenance was checked, `--no-attest` (or `QLOUDPULSE_ATTEST=0`) skips the check, `--check` only says whether a newer
+against the release's `SHA256SUMS` and checks its signed build provenance with `gh`, as the install script does for
+the archive: a script that fails the check is not run, and where `gh` is missing, too old or not signed in, nothing
+is installed. `--no-attest` (or `QLOUDPULSE_ATTEST=0`) updates on the checksum alone and says `provenance NOT
+checked`. The script then runs for the directory the running binary is in, and checks the archive as it does on a
+first install. `--attest` is the default, still taken, `--check` only says whether a newer
 release is out, and `--version <version>` installs that release instead, newer or older.
 
 When you run `init`, `analyze`, `verify`, `policy`, `call-plan`, `rotate-key`, `login` or `logout` at a terminal, the

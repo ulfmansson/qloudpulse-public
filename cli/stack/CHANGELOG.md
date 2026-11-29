@@ -20,14 +20,17 @@ has lines.
 - `cookie` 0.18.3, for RUSTSEC-2026-0594 (private cookie nonces could repeat in a process that forks). It comes in
   through `ureq`'s cookie store.
 - `url` 2.5.9, for RUSTSEC-2026-0592.
-- **Signed build provenance is checked by default, in the install scripts and in `update`**, whenever `gh` can check
-  it (installed, recent enough to have `gh attestation`, signed in or given `GH_TOKEN`): an archive or install script
-  that fails the check is not installed or run. Before, only `--attest` asked for it, and the default was the
-  release's `SHA256SUMS` alone, which come from the same place as the download and so only catch a damaged one. Where
-  `gh` cannot check, the install goes ahead on the checksum and says `provenance NOT checked` with the reason.
-  `--attest` (`-Attest`, `QLOUDPULSE_ATTEST=1`) now refuses unless the check was made; the new `--no-attest`
-  (`-NoAttest`, `QLOUDPULSE_ATTEST=0`) never runs `gh`, and is what installs 0.1.0, the one release with no signed
-  provenance. A pipeline step that has `GH_TOKEN` set gets the check too.
+- **Signed build provenance is required, in the install scripts and in `update`: nothing is installed without it.**
+  `gh` has to confirm that this repository's release workflow built the archive (or, for `update`, the install
+  script), at the release's tag: `gh` installed, recent enough to have `gh attestation`, and signed in or given
+  `GH_TOKEN`. An archive or script that fails the check is not installed or run, and nor is one the check cannot be
+  made for. Before, the default was the release's `SHA256SUMS` alone, which come from the same place as the download
+  and so only catch a damaged one. **This changes what a plain `curl … | sh` does on a machine without a signed-in
+  `gh`: it stops, and says how to go on.** The new `--no-attest` (`-NoAttest`, `QLOUDPULSE_ATTEST=0`) installs on the
+  checksum alone, never runs `gh`, and says `provenance NOT checked`, so a weaker install is one somebody chose, and
+  can be seen in their script. It is also what installs 0.1.0, the one release with no signed provenance. `--attest`
+  (`-Attest`, `QLOUDPULSE_ATTEST=1`) is now the default and still taken. A pipeline step with `GH_TOKEN` set gets the
+  check.
 - `update` checks the downloaded install script's own provenance before running it, where it checked only its
   checksum, and tells the script to check the archive.
 - `update` runs the install script from a new directory with a random name that only you can enter (0700), created

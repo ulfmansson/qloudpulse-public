@@ -1,6 +1,6 @@
 <#
 Installs the qloudpulse client on Windows (x64 or ARM64): picks the zip for this machine, checks it against the
-release's SHA256SUMS and, whenever gh can, its signed build provenance, puts qloudpulse-stack.exe in
+release's SHA256SUMS and its signed build provenance (with gh, signed in), refuses without the second unless told to, puts qloudpulse-stack.exe in
 %LOCALAPPDATA%\Programs\qloudpulse (or -Dir) and adds that to the user's PATH.
 
   irm https://github.com/ulfmansson/qloudpulse-public/releases/download/qloudpulse-stack-<version>/install.ps1 | iex
@@ -18,16 +18,14 @@ irm | iex options cannot be passed, so each has an environment variable too:
                        machine's; an ARM64 machine gets the ARM64 build even from an x64 PowerShell)
   -Base <url or dir>   $env:QLOUDPULSE_DOWNLOAD_BASE  where the zips and SHA256SUMS are (default: the release)
   -Yes                 $env:QLOUDPULSE_ASSUME_YES=1  replace an installed client with another version without asking
-  -Attest              $env:QLOUDPULSE_ATTEST=1  install only if gh confirms the zip's signed build provenance (gh
-                       attestation verify; needs gh signed in): that this repository's release workflow built it, at
-                       the release's tag
-  -NoAttest            $env:QLOUDPULSE_ATTEST=0  do not check provenance, and do not run gh
+  -NoAttest            $env:QLOUDPULSE_ATTEST=0  install on SHA256SUMS alone: do not check provenance, do not run gh
+  -Attest              $env:QLOUDPULSE_ATTEST=1  the default, kept so that scripts that pass it still work
   -NoModifyPath        $env:QLOUDPULSE_NO_MODIFY_PATH  leave the user's PATH alone
 
-With neither -Attest nor -NoAttest, provenance is checked whenever gh can check it (installed, recent enough to have
-"gh attestation", and signed in), and a zip that fails the check is not installed. Where gh cannot, the zip is
-installed on SHA256SUMS alone, and the script says so: the sums come from the same place as the zip, so they show the
-download is whole, not who built it.
+Provenance is checked unless -NoAttest says not to: gh confirms that this repository's release workflow built the
+zip, at the release's tag (gh attestation verify). That needs gh, recent enough to have "gh attestation", and signed
+in (gh auth login, or GH_TOKEN). Without it nothing is installed. SHA256SUMS alone, from the same place as the zip,
+shows the download is whole, not who built it; -NoAttest installs on it anyway, and says so.
 
 On a GitHub Actions runner the directory goes to $env:GITHUB_PATH instead of the user's PATH. Plain ASCII, for
 Windows PowerShell 5.1 and PowerShell 7.
@@ -47,7 +45,7 @@ param(
 $QloudpulseDefaultVersion = ''
 
 function Install-Qloudpulse {
-  # $Attest is the provenance check: auto (whenever gh can), require or skip.
+  # $Attest is the provenance check: require or skip.
   param([string]$Version, [string]$Dir, [string]$Target, [string]$Base, [string]$Attest, [bool]$NoModifyPath,
     [bool]$Yes)
   $ErrorActionPreference = 'Stop'
@@ -205,8 +203,8 @@ function Install-Qloudpulse {
 
     # The sums came from the same place as the zip, so they show the download is whole and nothing more. That this
     # repository's release workflow built the zip, at the release's tag, is its signed build provenance, which gh
-    # checks. Required (-Attest), it is checked or nothing is installed. Otherwise it is checked whenever gh can, and
-    # a zip that fails is not installed either; only where gh cannot check does the checksum stand alone.
+    # checks. It is checked, or nothing is installed: only -NoAttest lets the checksum stand alone, so that a weaker
+    # install is one somebody chose, and can be seen in their script.
     if ($Attest -eq 'skip') {
       Write-Host "qloudpulse install: provenance NOT checked: turned off (-NoAttest or QLOUDPULSE_ATTEST=0). $Zip matches SHA256SUMS only"
     } else {
@@ -220,11 +218,9 @@ function Install-Qloudpulse {
         $why = 'gh is not signed in (run: gh auth login)'
       }
       if ($why) {
-        if ($Attest -eq 'require') {
-          throw "qloudpulse install: the provenance check is required (-Attest or QLOUDPULSE_ATTEST=1) and cannot be made: $why; nothing was installed"
-        }
-        Write-Host ("qloudpulse install: provenance NOT checked: $why. $Zip matches SHA256SUMS only, which comes from " +
-          'the same place as the download. Install gh and sign in to have it checked, or pass -Attest to require it')
+        throw ("qloudpulse install: the zip's signed build provenance cannot be checked: $why; nothing was installed. " +
+          'Install gh and sign in (gh auth login) to have it checked. To install on SHA256SUMS alone, which shows the ' +
+          'download is whole but not who built it, pass -NoAttest or set $env:QLOUDPULSE_ATTEST = ''0''')
       } else {
         & gh attestation verify (Join-Path $Tmp $Zip) --repo $Repo --signer-workflow "$Repo/.github/workflows/$Workflow" --source-ref "refs/tags/$Tag" | Out-Host
         if ($LASTEXITCODE -ne 0) {
@@ -283,13 +279,14 @@ function Install-Qloudpulse {
   }
 }
 
-# The provenance check: auto (whenever gh can), require (-Attest) or skip (-NoAttest). A switch wins over the variable.
+# The provenance check: required, unless -NoAttest (or QLOUDPULSE_ATTEST=0) skips it. A switch wins over the
+# variable. -Attest and QLOUDPULSE_ATTEST=1 say the default, for scripts written when it was not.
 if ($Attest.IsPresent -and $NoAttest.IsPresent) { throw 'qloudpulse install: -Attest and -NoAttest cannot both be given' }
 if ($Attest.IsPresent) { $QloudpulseAttest = 'require' }
 elseif ($NoAttest.IsPresent) { $QloudpulseAttest = 'skip' }
 elseif ($env:QLOUDPULSE_ATTEST -eq '1') { $QloudpulseAttest = 'require' }
 elseif ($env:QLOUDPULSE_ATTEST -eq '0') { $QloudpulseAttest = 'skip' }
-elseif (-not $env:QLOUDPULSE_ATTEST) { $QloudpulseAttest = 'auto' }
+elseif (-not $env:QLOUDPULSE_ATTEST) { $QloudpulseAttest = 'require' }
 else { throw "qloudpulse install: QLOUDPULSE_ATTEST is 1 (require the provenance check) or 0 (skip it), not '$env:QLOUDPULSE_ATTEST'" }
 
 Install-Qloudpulse -Version $Version -Dir $Dir -Target $Target -Base $Base -Attest $QloudpulseAttest `

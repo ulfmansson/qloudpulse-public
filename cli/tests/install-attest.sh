@@ -5,8 +5,9 @@
 #   sh cli/tests/install-attest.sh collect
 #   sh cli/tests/install-attest.sh stack
 #
-# The modes: by default provenance is checked whenever gh can, and an archive that fails is not installed; --attest
-# (QLOUDPULSE_ATTEST=1) installs nothing unless it was checked; --no-attest (QLOUDPULSE_ATTEST=0) never runs gh.
+# The modes: by default provenance is checked, and nothing is installed unless gh confirms it, for want of gh as much
+# as for an archive without it; --attest (QLOUDPULSE_ATTEST=1) says the same; --no-attest (QLOUDPULSE_ATTEST=0)
+# installs on the checksum alone and never runs gh.
 # Runs install.sh under sh, and under dash and busybox sh where they are installed.
 set -eu
 
@@ -114,24 +115,26 @@ try() {
 
 for SHELL_UNDER_TEST in sh dash "busybox sh"; do
   command -v "${SHELL_UNDER_TEST%% *}" >/dev/null 2>&1 || continue
-  # By default: checked whenever gh can, and a failed check refuses.
-  try "default, no gh" none installed "provenance NOT checked: gh (https://cli.github.com) is not installed" never
+  # By default: checked, or nothing is installed, and the refusal says how to install on the checksum alone.
+  try "default, no gh" none refused "cannot be checked: gh (https://cli.github.com) is not installed" never
+  try "default, no gh, the way out named" none refused "pass --no-attest" never
   try "default, gh verifies" ok installed "provenance verified" yes
   try "default, gh finds no provenance" bad refused "has no signed build provenance" yes
-  try "default, gh too old" old installed "provenance NOT checked: this gh is too old" no
-  try "default, gh signed out" signed-out installed "provenance NOT checked: gh is not signed in" no
+  try "default, gh too old" old refused "cannot be checked: this gh is too old" no
+  try "default, gh signed out" signed-out refused "cannot be checked: gh is not signed in" no
   try "default, a token in place of a sign-in" token installed "provenance verified" yes GH_TOKEN=x
-  # --attest: checked, or nothing is installed.
-  try "--attest, no gh" none refused "is required" never -- --attest
-  try "--attest, gh too old" old refused "is required" no -- --attest
-  try "--attest, gh signed out" signed-out refused "is required" no -- --attest
+  # --attest: the default, still taken.
+  try "--attest, no gh" none refused "cannot be checked" never -- --attest
+  try "--attest, gh too old" old refused "cannot be checked" no -- --attest
+  try "--attest, gh signed out" signed-out refused "cannot be checked" no -- --attest
   try "--attest, gh finds no provenance" bad refused "has no signed build provenance" yes -- --attest
   try "--attest, gh verifies" ok installed "provenance verified" yes -- --attest
   # --no-attest: gh is never run.
   try "--no-attest" bad installed "provenance NOT checked: turned off" never -- --no-attest
   # The variable says the same as the options, and an option wins over it.
   try "QLOUDPULSE_ATTEST=0" bad installed "provenance NOT checked: turned off" never QLOUDPULSE_ATTEST=0
-  try "QLOUDPULSE_ATTEST=1, no gh" none refused "is required" never QLOUDPULSE_ATTEST=1
+  try "QLOUDPULSE_ATTEST=1, no gh" none refused "cannot be checked" never QLOUDPULSE_ATTEST=1
+  try "QLOUDPULSE_ATTEST=0, no gh" none installed "provenance NOT checked: turned off" never QLOUDPULSE_ATTEST=0
   try "QLOUDPULSE_ATTEST=1, gh verifies" ok installed "provenance verified" yes QLOUDPULSE_ATTEST=1
   try "QLOUDPULSE_ATTEST=0 and --attest" ok installed "provenance verified" yes QLOUDPULSE_ATTEST=0 -- --attest
   try "QLOUDPULSE_ATTEST=1 and --no-attest" bad installed "provenance NOT checked: turned off" never \

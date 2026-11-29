@@ -1,8 +1,8 @@
 //! Newer releases of a qloudpulse client on GitHub, and `update`, which installs one over the running binary with the
 //! release's own install script. Before the script runs it is checked against the release's `SHA256SUMS`, and its
-//! signed build provenance is checked with `gh` whenever `gh` can do that here ([`Attest`]): the sums come from the
-//! same place as the script, so they catch a damaged download and nothing more. The script then checks the archive
-//! the same way.
+//! signed build provenance is checked with `gh` ([`Attest`]): the sums come from the same place as the script, so they
+//! catch a damaged download and nothing more. Without a `gh` that can check, nothing is installed unless
+//! `--no-attest` says to go ahead on the checksum alone. The script then checks the archive the same way.
 //!
 //! Both clients use this module: `qloudpulse-stack` and `qloudpulse-collect`, each with its own [`Client`]. The newest
 //! release is read from GitHub's list of the repository's releases, as `install.sh` does, and not from GitHub's
@@ -65,13 +65,11 @@ pub const STACK: Client = Client {
 /// file, at the release's tag) before it runs anything it downloaded.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub enum Attest {
-    /// Checked whenever `gh` can check it here, and a check that fails refuses the update. Where `gh` is missing,
-    /// too old or not signed in, the update goes ahead on the checksum alone and says so.
+    /// The default: no update without it, whatever the reason, a `gh` that is missing, too old or not signed in
+    /// included. `--attest` says the same, for scripts written when it was not the default.
     #[default]
-    IfPossible,
-    /// `--attest`: no update without it, whatever the reason.
     Require,
-    /// `--no-attest`: not checked, and `gh` is not run.
+    /// `--no-attest`: not checked, and `gh` is not run. The update goes ahead on the checksum alone and says so.
     Skip,
 }
 
@@ -87,13 +85,11 @@ impl Attest {
             (true, true, _) => bail!("--attest and --no-attest cannot both be given"),
             (true, false, _) => Ok(Attest::Require),
             (false, true, _) => Ok(Attest::Skip),
-            (false, false, None | Some("")) => Ok(Attest::IfPossible),
-            (false, false, Some("1")) => Ok(Attest::Require),
+            (false, false, None | Some("" | "1")) => Ok(Attest::Require),
             (false, false, Some("0")) => Ok(Attest::Skip),
-            (false, false, Some(other)) => bail!(
-                "{ATTEST_ENV} is 1 (require the provenance check) or 0 (skip it), not `{other}`; unset it for the \
-                 default, which checks whenever gh can"
-            ),
+            (false, false, Some(other)) => {
+                bail!("{ATTEST_ENV} is 1 (require the provenance check, the default) or 0 (skip it), not `{other}`")
+            }
         }
     }
 }
@@ -158,8 +154,6 @@ impl Verifier for Gh {
 pub enum Provenance {
     /// `gh` checked it, and it holds.
     Verified,
-    /// Not checked, for this reason: the file matches the release's `SHA256SUMS` and nothing more is known.
-    ChecksumOnly(String),
     /// Not checked, because `--no-attest` (or `QLOUDPULSE_ATTEST=0`) turned it off.
     Skipped,
 }
@@ -171,10 +165,6 @@ impl Provenance {
             Provenance::Verified => {
                 format!("{file} has signed build provenance from github.com/{REPO}'s release workflow at {tag}")
             }
-            Provenance::ChecksumOnly(why) => format!(
-                "provenance NOT checked: {why}. {file} matches the release's SHA256SUMS only, which comes from the \
-                 same place as the download. Install gh and sign in to have it checked, or pass --attest to require it"
-            ),
             Provenance::Skipped => format!(
                 "provenance NOT checked: turned off (--no-attest or {ATTEST_ENV}=0). {file} matches the release's \
                  SHA256SUMS only"
@@ -183,9 +173,8 @@ impl Provenance {
     }
 }
 
-/// Checks `file`'s provenance as `mode` asks. `Err` means nothing may be installed: the check was required and could
-/// not be made, or it was made and did not hold. A tool that can check and says no is a no in every mode but
-/// [`Attest::Skip`], which never asks it.
+/// Checks `file`'s provenance as `mode` asks. `Err` means nothing may be installed: the check could not be made, or it
+/// was made and did not hold. Only [`Attest::Skip`] goes ahead without it, and never asks the tool.
 pub fn check_provenance(
     mode: Attest,
     tool: &dyn Verifier,
@@ -197,10 +186,11 @@ pub fn check_provenance(
         return Ok(Provenance::Skipped);
     }
     if let Some(why) = tool.unusable() {
-        if mode == Attest::Require {
-            bail!("the provenance check is required (--attest or {ATTEST_ENV}=1) and cannot be made: {why}");
-        }
-        return Ok(Provenance::ChecksumOnly(why));
+        bail!(
+            "the release's signed build provenance cannot be checked: {why}. Install gh and sign in (gh auth login) to \
+             have it checked. To update on the release's SHA256SUMS alone, which shows the download is whole but not \
+             who built it, pass --no-attest or set {ATTEST_ENV}=0"
+        );
     }
     let name = file
         .file_name()
@@ -215,9 +205,9 @@ pub fn check_provenance(
 }
 
 /// What `update` tells the install script about provenance, so the script treats the archive as `update` treated the
-/// script. Checked here: the script must check too, and an older release's script only does when told. Not checked
-/// for want of `gh`: nothing, and the script decides for itself. Turned off: the script is told so, if it knows the
-/// option (an older release's script stops at an option it does not know, and does not check unless told).
+/// script. Checked here: the script must check too, and an older release's script only does when told. Turned off:
+/// the script is told so, if it knows the option (an older release's script stops at an option it does not know, and
+/// does not check unless told).
 fn script_option(checked: &Provenance, script: &[u8], windows: bool) -> Option<&'static str> {
     let (attest, no_attest) = if windows {
         ("-Attest", "-NoAttest")
@@ -226,7 +216,6 @@ fn script_option(checked: &Provenance, script: &[u8], windows: bool) -> Option<&
     };
     match checked {
         Provenance::Verified => Some(attest),
-        Provenance::ChecksumOnly(_) => None,
         Provenance::Skipped => {
             let known = no_attest.trim_start_matches('-').as_bytes();
             script.windows(known.len()).any(|w| w == known).then_some(no_attest)
@@ -767,37 +756,36 @@ mod tests {
     }
 
     #[test]
-    fn provenance_is_checked_by_default_when_gh_can() {
+    fn provenance_is_checked_by_default() {
+        assert_eq!(Attest::default(), Attest::Require);
         let holds = Tool::new(None, true);
-        assert_eq!(checked(Attest::IfPossible, &holds).unwrap(), Provenance::Verified);
+        assert_eq!(checked(Attest::default(), &holds).unwrap(), Provenance::Verified);
         assert_eq!(holds.asked.get(), 2, "asked whether it can, then to verify");
-        // A tool that can check and says no is a no, asked for or not.
-        for mode in [Attest::IfPossible, Attest::Require] {
-            let err = checked(mode, &Tool::new(None, false)).unwrap_err();
-            let said = format!("{err:#}");
-            assert!(said.contains("install.sh has no signed build provenance"), "{said}");
-            assert!(said.contains("--no-attest"), "{said}");
-        }
-        assert_eq!(
-            checked(Attest::Require, &Tool::new(None, true)).unwrap(),
-            Provenance::Verified
-        );
+        // A tool that can check and says no is a no.
+        let err = checked(Attest::Require, &Tool::new(None, false)).unwrap_err();
+        let said = format!("{err:#}");
+        assert!(said.contains("install.sh has no signed build provenance"), "{said}");
+        assert!(said.contains("--no-attest"), "{said}");
     }
 
     #[test]
-    fn without_gh_the_default_falls_back_and_required_refuses() {
-        let none = Tool::new(Some("gh is not signed in"), true);
-        assert_eq!(
-            checked(Attest::IfPossible, &none).unwrap(),
-            Provenance::ChecksumOnly("gh is not signed in".into())
-        );
-        assert_eq!(none.asked.get(), 1, "never asked to verify");
-        let err = checked(Attest::Require, &Tool::new(Some("gh is not signed in"), true)).unwrap_err();
-        let said = format!("{err:#}");
-        assert!(
-            said.contains("required") && said.contains("gh is not signed in"),
-            "{said}"
-        );
+    fn without_a_gh_that_can_check_nothing_is_installed() {
+        for why in [
+            "gh is not signed in",
+            "gh (https://cli.github.com) is not installed",
+            "this gh is too old",
+        ] {
+            let tool = Tool::new(Some(why), true);
+            let err = checked(Attest::default(), &tool).unwrap_err();
+            let said = format!("{err:#}");
+            assert!(said.contains("cannot be checked") && said.contains(why), "{said}");
+            // The way out is named, and it is a choice the user makes.
+            assert!(
+                said.contains("--no-attest") && said.contains("QLOUDPULSE_ATTEST=0"),
+                "{said}"
+            );
+            assert_eq!(tool.asked.get(), 1, "never asked to verify");
+        }
     }
 
     #[test]
@@ -816,15 +804,6 @@ mod tests {
             verified.contains("has signed build provenance") && !verified.contains("NOT"),
             "{verified}"
         );
-        let fallback = Provenance::ChecksumOnly("gh is not signed in".into()).said("install.sh", tag);
-        assert!(
-            fallback.starts_with("provenance NOT checked: gh is not signed in."),
-            "{fallback}"
-        );
-        assert!(
-            fallback.contains("SHA256SUMS only") && fallback.contains("--attest"),
-            "{fallback}"
-        );
         let skipped = Provenance::Skipped.said("install.sh", tag);
         assert!(skipped.starts_with("provenance NOT checked: turned off"), "{skipped}");
     }
@@ -836,9 +815,6 @@ mod tests {
         // Checked here: the script checks the archive too, an older release's script included.
         assert_eq!(script_option(&Provenance::Verified, old, false), Some("--attest"));
         assert_eq!(script_option(&Provenance::Verified, new, true), Some("-Attest"));
-        // No gh: the script decides for itself.
-        let fallback = Provenance::ChecksumOnly("gh is not installed".into());
-        assert_eq!(script_option(&fallback, new, false), None);
         // Turned off: only a script that knows the option is given it.
         assert_eq!(script_option(&Provenance::Skipped, new, false), Some("--no-attest"));
         assert_eq!(script_option(&Provenance::Skipped, old, false), None);
@@ -851,8 +827,8 @@ mod tests {
 
     #[test]
     fn a_flag_wins_over_the_variable() {
-        assert_eq!(Attest::choose(false, false, None).unwrap(), Attest::IfPossible);
-        assert_eq!(Attest::choose(false, false, Some("")).unwrap(), Attest::IfPossible);
+        assert_eq!(Attest::choose(false, false, None).unwrap(), Attest::Require);
+        assert_eq!(Attest::choose(false, false, Some("")).unwrap(), Attest::Require);
         assert_eq!(Attest::choose(false, false, Some("1")).unwrap(), Attest::Require);
         assert_eq!(Attest::choose(false, false, Some(" 0 ")).unwrap(), Attest::Skip);
         assert_eq!(Attest::choose(true, false, Some("0")).unwrap(), Attest::Require);
