@@ -86,6 +86,55 @@ pub fn create_parent(config: &Path) -> std::io::Result<()> {
     builder.create(dir)
 }
 
+/// What the client writes into every data folder it creates, as `.gitignore`: the `*` covers the file itself too, so
+/// `git status` shows nothing of the folder.
+pub const DATA_DIR_GITIGNORE: &str = "\
+# Written by qloudpulse-collect. Raw snapshots and bundles hold your account data and do not belong in a git
+# repository, whichever one this folder happens to be in.
+*
+";
+
+/// Creates a folder the client keeps data in (raw snapshots, bundles and their delivery state), with its parents.
+/// Two things make it safe wherever a config puts it:
+///
+/// - It is private to the user: 0700 on Unix, set again on a folder that was already there. On Windows the
+///   profile folder's own ACL is what protects it.
+/// - It ignores itself: a `.gitignore` holding `*`, so a `git add -A` in a repository the folder is in takes
+///   nothing from it. One that is already there, yours or an earlier run's, is left as it is.
+pub fn create_data_dir(dir: &Path) -> std::io::Result<()> {
+    let mut builder = std::fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder.create(dir)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(dir)?.permissions().mode() & 0o777;
+        if mode != 0o700 {
+            std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+        }
+    }
+    let ignore = dir.join(".gitignore");
+    match std::fs::OpenOptions::new().write(true).create_new(true).open(&ignore) {
+        Ok(mut file) => std::io::Write::write_all(&mut file, DATA_DIR_GITIGNORE.as_bytes()),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
+        Err(e) => Err(e),
+    }
+}
+
+/// The git work tree `path` is in, if any: the nearest folder above it that holds a `.git` (a folder, or the file a
+/// linked work tree and a submodule have). Found by looking, without running git, so it does not know what the
+/// repository ignores.
+pub fn git_work_tree(path: &Path) -> Option<PathBuf> {
+    let dir = path
+        .parent()
+        .filter(|d| !d.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let dir = dir.canonicalize().ok()?;
+    dir.ancestors().find(|d| d.join(".git").exists()).map(Path::to_path_buf)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -163,5 +212,97 @@ mod tests {
         }
         create_parent(&config).unwrap();
         create_parent(Path::new(CONFIG_FILE)).unwrap();
+    }
+
+    #[test]
+    fn a_data_dir_is_private_and_ignores_itself() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("state/collect/main/bundles");
+        create_data_dir(&dir).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(dir.join(".gitignore")).unwrap(),
+            DATA_DIR_GITIGNORE
+        );
+        assert!(DATA_DIR_GITIGNORE.lines().any(|l| l == "*"));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode(&dir), 0o700);
+            assert_eq!(
+                mode(&tmp.path().join("state")),
+                0o700,
+                "the parents it made are private too"
+            );
+        }
+    }
+
+    #[test]
+    fn a_data_dir_that_was_there_is_made_private_and_keeps_its_own_gitignore() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("bundles");
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(dir.join(".gitignore"), "*.tgz\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        create_data_dir(&dir).unwrap();
+        create_data_dir(&dir).unwrap();
+        assert_eq!(std::fs::read_to_string(dir.join(".gitignore")).unwrap(), "*.tgz\n");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777, 0o700);
+        }
+    }
+
+    /// With git itself, where there is one: nothing of a data folder shows up as untracked.
+    #[test]
+    fn git_sees_nothing_in_a_data_dir() {
+        let tmp = tempfile::tempdir().unwrap();
+        let git = |args: &[&str]| {
+            std::process::Command::new("git")
+                .args(args)
+                .current_dir(tmp.path())
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .env("GIT_CONFIG_SYSTEM", "/dev/null")
+                .output()
+        };
+        if !git(&["init", "-q"]).is_ok_and(|o| o.status.success()) {
+            return; // no git on this machine
+        }
+        let dir = tmp.path().join("bundles");
+        create_data_dir(&dir).unwrap();
+        std::fs::write(dir.join("qloudpulse-main-2026112107.tgz"), b"x").unwrap();
+        std::fs::write(tmp.path().join("seen.txt"), b"x").unwrap();
+        let status = git(&["status", "--porcelain", "--untracked-files=all"]).unwrap();
+        assert_eq!(String::from_utf8_lossy(&status.stdout), "?? seen.txt\n");
+    }
+
+    #[test]
+    fn the_git_work_tree_a_file_is_in() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let repo = root.join("repo");
+        std::fs::create_dir_all(repo.join("a/b")).unwrap();
+        assert_eq!(git_work_tree(&repo.join("a/b/qloudpulse-collect.key")), None);
+        std::fs::create_dir(repo.join(".git")).unwrap();
+        assert_eq!(
+            git_work_tree(&repo.join("a/b/qloudpulse-collect.key")),
+            Some(repo.clone())
+        );
+        assert_eq!(git_work_tree(&repo.join("qloudpulse-collect.key")), Some(repo.clone()));
+        // A linked work tree and a submodule have a file named .git.
+        let linked = root.join("linked");
+        std::fs::create_dir(&linked).unwrap();
+        std::fs::write(linked.join(".git"), "gitdir: elsewhere\n").unwrap();
+        assert_eq!(git_work_tree(&linked.join("k.key")), Some(linked));
+        assert_eq!(
+            git_work_tree(&root.join("missing/k.key")),
+            None,
+            "a folder that is not there"
+        );
     }
 }

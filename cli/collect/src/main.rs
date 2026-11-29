@@ -355,6 +355,24 @@ fn newest_to_upload(config_path: &Path) -> Result<PathBuf> {
     }
 }
 
+/// Says so when a key or the view token sits inside a git repository: a warning, not a refusal, since a config kept
+/// in a repository with its secrets ignored is a setup that works. Whether the repository ignores the file is not
+/// looked up (that would mean running git), so the line says what to check.
+fn warn_if_in_git(secrets: &[&PathBuf]) {
+    for file in secrets {
+        if let Some(root) = paths::git_work_tree(file) {
+            eprintln!(
+                "qloudpulse-collect: warning: {} is inside the git repository at {}. Whoever has it can undo what it \
+                 protects, so it must never be committed: check that the repository ignores it (`git check-ignore {}`), \
+                 or keep the config in the default directory instead (`init` with no --config).",
+                file.display(),
+                root.display(),
+                file.display()
+            );
+        }
+    }
+}
+
 fn newest_snapshot(config: &Config) -> Result<PathBuf> {
     let raw = config.work_dir.join("raw");
     let mut dirs: Vec<PathBuf> = std::fs::read_dir(&raw)
@@ -400,6 +418,7 @@ fn run(cli: Cli) -> Result<()> {
                     token.key_id()
                 );
             }
+            warn_if_in_git(&[&config.key_file, &config.view_token_file]);
         }
         Command::Collect { daily } => {
             let mut client = client(&config_path)?;
@@ -600,6 +619,7 @@ fn run(cli: Cli) -> Result<()> {
                 rotated.old_fingerprint, rotated.new_fingerprint
             );
             println!("the old key is at {}; back up the new one", rotated.retired.display());
+            warn_if_in_git(&[&config.key_file]);
             match rotated.relink {
                 Some((path, n)) => println!(
                     "{n} pseudonyms relinked in {}: upload it to qloudpulse to join history",
@@ -617,6 +637,7 @@ fn run(cli: Cli) -> Result<()> {
                     "created the view token {}. Back it up: without it nobody can read encrypted values.",
                     path.display()
                 );
+                warn_if_in_git(&[path]);
                 token
             } else {
                 ViewToken::load(path)?

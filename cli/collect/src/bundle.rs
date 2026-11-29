@@ -217,7 +217,11 @@ pub fn pack(
     };
     contents.insert(0, (MANIFEST.to_string(), serde_json::to_vec_pretty(&manifest)?));
 
-    std::fs::create_dir_all(&config.output_dir)?;
+    crate::paths::create_data_dir(&config.output_dir)?;
+    if config.keep_pseudonym_map {
+        // The map goes to work_dir, which a `pack` of a snapshot from elsewhere may not have made yet.
+        crate::paths::create_data_dir(&config.work_dir)?;
+    }
     let path = config
         .output_dir
         .join(file_name(&config.source_id, &snapshot.meta.window));

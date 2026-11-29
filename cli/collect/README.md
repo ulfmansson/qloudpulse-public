@@ -223,6 +223,11 @@ qloudpulse-collect view-token
 
 ## Privacy extras
 
+- **Folders that keep to themselves.** The folders the client creates for raw snapshots and bundles are private to
+  your user (0700, set again on a folder that was already there) and hold a `.gitignore` with `*`, so nothing in them
+  shows up in `git status`, whichever repository a config puts them in. When `init`, `rotate-key` or
+  `view-token --create` writes the key or the view token inside a git repository, it says so: check that the
+  repository ignores the file, since whoever has the key can reverse every pseudonym.
 - **Scan before packing.** What would leave is scanned, after your rules, for AWS keys, private keys, tokens,
   passwords and email addresses. `pack` stops while any is left, naming the kind, the count and a masked sample,
   until a rule redacts it, `[scan] allow` lets it through, or you pass `--allow-findings`. Public IP addresses are
