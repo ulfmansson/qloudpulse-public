@@ -43,11 +43,20 @@ puts the binary in `~/.local/bin`, or on Windows in `%LOCALAPPDATA%\Programs\qlo
 PATH. On a GitHub Actions runner it adds the directory to `$GITHUB_PATH` instead, so the next steps find
 `qloudpulse-stack`. A Windows on ARM machine gets the ARM64 build, even from an x64 PowerShell.
 
+The sums come from the same place as the archive, so they show that the download is whole and nothing more. Who built
+it is the archive's signed build provenance (see [Verify what you run](#verify-what-you-run)), and the script checks
+that too, with the [GitHub CLI](https://cli.github.com), whenever `gh` is installed, recent enough to have
+`gh attestation`, and signed in (in a pipeline, `GH_TOKEN` set for the step is enough). An archive that fails that
+check is not installed. Where `gh` cannot make it, the script installs on the checksum alone and says
+`provenance NOT checked`, with the reason. `--attest` installs nothing unless the check was made and passed;
+`--no-attest` never runs `gh`. The first release, 0.1.0, has no signed provenance: `--no-attest` installs it.
+
 | `install.sh` | `install.ps1` (or its variable, as `iex` takes no options) | |
 |---|---|---|
 | `--dir <dir>` | `-Dir`, `$env:QLOUDPULSE_INSTALL_DIR` | where the binary goes |
 | `--yes` | `-Yes`, `$env:QLOUDPULSE_ASSUME_YES=1` | replace an installed client without asking |
-| `--attest` | `-Attest` | also check its signed build provenance with `gh`, as below |
+| `--attest` | `-Attest`, `$env:QLOUDPULSE_ATTEST=1` | install only if `gh` confirms its signed build provenance |
+| `--no-attest` | `-NoAttest`, `$env:QLOUDPULSE_ATTEST=0` | do not check provenance, and do not run `gh` |
 | `--base <url or dir>` | `-Base`, `$env:QLOUDPULSE_DOWNLOAD_BASE` | a mirror of the release's files |
 | | `-NoModifyPath`, `$env:QLOUDPULSE_NO_MODIFY_PATH` | leave PATH alone |
 
@@ -104,11 +113,15 @@ To install the newest release over the one you run:
 qloudpulse-stack update
 ```
 
-`update` asks GitHub for the newest `qloudpulse-stack` release, downloads that release's `install.sh` (`install.ps1`
-on Windows), checks the script against the release's `SHA256SUMS`, and runs it for the directory the running binary is
-in. The script then checks the archive as it does on a first install. `--check` only says whether a newer release is
-out, `--version <version>` installs that release instead, newer or older, and `--attest` also checks the archive's
-signed provenance with `gh`. In a pipeline, pin the version in the install URL rather than run `update`.
+`update` asks GitHub for the newest `qloudpulse-stack` release and downloads that release's `install.sh`
+(`install.ps1` on Windows) into a new directory that only you can enter. Before it runs the script, it checks it
+against the release's `SHA256SUMS` and, whenever `gh` can, checks its signed build provenance, as the install script
+does for the archive: a script that fails the check is not run, and where `gh` is missing, too old or not signed in,
+`update` goes ahead on the checksum alone and says `provenance NOT checked`. The script then runs for the directory
+the running binary is in, and checks the archive as it does on a first install. `--attest` refuses to update unless
+provenance was checked, `--no-attest` (or `QLOUDPULSE_ATTEST=0`) skips the check, `--check` only says whether a newer
+release is out, and `--version <version>` installs that release instead, newer or older. In a pipeline, pin the
+version in the install URL rather than run `update`.
 
 ## Use
 

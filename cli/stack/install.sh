@@ -1,6 +1,6 @@
 #!/bin/sh
 # Installs the qloudpulse client on Linux or macOS: picks the archive for this machine, checks it against the release's
-# SHA256SUMS, and puts the binary in ~/.local/bin (or --dir).
+# SHA256SUMS and, whenever gh can, its signed build provenance, and puts the binary in ~/.local/bin (or --dir).
 #
 #   curl -fsSL https://github.com/ulfmansson/qloudpulse-public/releases/download/qloudpulse-stack-<version>/install.sh | sh
 #
@@ -21,19 +21,27 @@ FIRST_VERSION=0.4.0
 
 usage() {
   cat <<'EOF'
-Usage: install.sh [--version <version>] [--dir <dir>] [--yes] [--attest] [--base <url or dir>]
+Usage: install.sh [--version <version>] [--dir <dir>] [--yes] [--attest | --no-attest] [--base <url or dir>]
 
   --version  the client version to install (default: the release this script came with; for the copy in the
              repository, the newest release)
   --dir      where the binary goes (default: $QLOUDPULSE_INSTALL_DIR, or ~/.local/bin)
   --yes      replace an installed client with another version without asking (also $QLOUDPULSE_ASSUME_YES=1)
-  --attest   also check the archive's signed build provenance with gh (gh attestation verify); needs gh signed in
+  --attest   install only if gh confirms the archive's signed build provenance (gh attestation verify; needs gh
+             signed in): that this repository's release workflow built it, at the release's tag. Also
+             $QLOUDPULSE_ATTEST=1
+  --no-attest  do not check provenance, and do not run gh (also $QLOUDPULSE_ATTEST=0)
   --base     where the archives and SHA256SUMS are, a URL or a directory (default: $QLOUDPULSE_DOWNLOAD_BASE, or
              the release on GitHub)
 
 When a client is already installed (qloudpulse-stack, or qloudpulse up to 0.3.1), it says which version that is and
 which this would install, and asks before replacing it; one already at that version is left alone. --version, or no
 terminal to ask on (a pipeline), goes ahead without asking.
+
+With neither --attest nor --no-attest, provenance is checked whenever gh can check it (installed, recent enough to
+have "gh attestation", and signed in), and an archive that fails the check is not installed. Where gh cannot, the
+archive is installed on SHA256SUMS alone, and the script says so: the sums come from the same place as the archive,
+so they show the download is whole, not who built it.
 
 With curl ... | sh, pass options after "sh -s --", e.g. curl -fsSL <url> | sh -s -- --dir /usr/local/bin
 EOF
@@ -45,7 +53,14 @@ fail() { say "$*"; exit 1; }
 VERSION=${QLOUDPULSE_VERSION:-}
 DIR=${QLOUDPULSE_INSTALL_DIR:-}
 BASE=${QLOUDPULSE_DOWNLOAD_BASE:-}
-ATTEST=0
+# The provenance check: auto (whenever gh can), require (--attest) or skip (--no-attest). An option wins over the
+# variable.
+case "${QLOUDPULSE_ATTEST:-}" in
+  "") ATTEST=auto ;;
+  1) ATTEST=require ;;
+  0) ATTEST=skip ;;
+  *) fail "QLOUDPULSE_ATTEST is 1 (require the provenance check) or 0 (skip it), not '$QLOUDPULSE_ATTEST'" ;;
+esac
 case "${QLOUDPULSE_ASSUME_YES:-0}" in 0|"") YES=0 ;; *) YES=1 ;; esac
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -53,7 +68,8 @@ while [ $# -gt 0 ]; do
     --dir) [ $# -ge 2 ] || fail "--dir needs a directory"; DIR=$2; shift ;;
     --base) [ $# -ge 2 ] || fail "--base needs a URL or directory"; BASE=$2; shift ;;
     --yes|-y) YES=1 ;;
-    --attest) ATTEST=1 ;;
+    --attest) ATTEST=require ;;
+    --no-attest) ATTEST=skip ;;
     -h|--help) usage; exit 0 ;;
     *) usage >&2; fail "unknown argument: $1" ;;
   esac
@@ -226,11 +242,35 @@ want=$(awk -v f="$ARCHIVE" '$2 == f || $2 == "*" f { print $1 }' "$TMP/SHA256SUM
 got=$(sha256 "$TMP/$ARCHIVE")
 [ "$got" = "$want" ] || fail "$ARCHIVE does not match SHA256SUMS (got $got, want $want); nothing was installed"
 
-if [ $ATTEST -eq 1 ]; then
-  command -v gh >/dev/null 2>&1 || fail "--attest needs gh (https://cli.github.com)"
-  gh attestation verify "$TMP/$ARCHIVE" --repo "$REPO" \
-    --signer-workflow "$REPO/.github/workflows/$WORKFLOW" --source-ref "refs/tags/$TAG" >&2 \
-    || fail "$ARCHIVE has no provenance from $REPO's release workflow at $TAG; nothing was installed"
+# The sums came from the same place as the archive, so they show the download is whole and nothing more. That this
+# repository's release workflow built the archive, at the release's tag, is its signed build provenance, which gh
+# checks. Required (--attest), it is checked or nothing is installed. Otherwise it is checked whenever gh can, and
+# an archive that fails is not installed either; only where gh cannot check does the checksum stand alone.
+gh_cannot() { # why gh cannot check provenance here; nothing when it can
+  if ! command -v gh >/dev/null 2>&1; then
+    echo "gh (https://cli.github.com) is not installed"
+  elif ! gh attestation --help >/dev/null 2>&1; then
+    echo "this gh is too old to have 'gh attestation'"
+  elif [ -z "${GH_TOKEN:-}${GITHUB_TOKEN:-}" ] && ! gh auth status --hostname github.com >/dev/null 2>&1; then
+    echo "gh is not signed in (run: gh auth login)"
+  fi
+}
+if [ "$ATTEST" = skip ]; then
+  say "provenance NOT checked: turned off (--no-attest or QLOUDPULSE_ATTEST=0). $ARCHIVE matches SHA256SUMS only"
+else
+  why=$(gh_cannot)
+  if [ -n "$why" ]; then
+    [ "$ATTEST" != require ] \
+      || fail "the provenance check is required (--attest or QLOUDPULSE_ATTEST=1) and cannot be made: $why; nothing was installed"
+    say "provenance NOT checked: $why. $ARCHIVE matches SHA256SUMS only, which comes from the same place as the" \
+      "download. Install gh and sign in to have it checked, or pass --attest to require it"
+  else
+    gh attestation verify "$TMP/$ARCHIVE" --repo "$REPO" \
+      --signer-workflow "$REPO/.github/workflows/$WORKFLOW" --source-ref "refs/tags/$TAG" >&2 \
+      || fail "$ARCHIVE has no signed build provenance from github.com/$REPO's release workflow at $TAG; nothing was" \
+        "installed (a release from before provenance was signed has none: --no-attest installs it on the checksum alone)"
+    say "provenance verified: github.com/$REPO's release workflow built $ARCHIVE at $TAG"
+  fi
 fi
 
 tar -xzf "$TMP/$ARCHIVE" -C "$TMP" "$BIN" || fail "$ARCHIVE has no $BIN in it"

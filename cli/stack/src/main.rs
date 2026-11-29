@@ -134,8 +134,9 @@ enum Command {
     /// Install the newest release of qloudpulse-stack over this one.
     ///
     /// Asks GitHub for the newest release, then runs that release's own install script (install.sh, or install.ps1 on
-    /// Windows) for the directory this binary is in. The script is checked against the release's SHA256SUMS first, and
-    /// checks the archive against it in turn. A run that prices says when a newer release is out.
+    /// Windows) for the directory this binary is in. The script is checked first: against the release's SHA256SUMS
+    /// and, whenever gh can, its signed build provenance. It checks the archive the same way in turn. A run that
+    /// prices says when a newer release is out.
     Update(UpdateArgs),
 }
 
@@ -143,16 +144,23 @@ enum Command {
 #[derive(clap::Args)]
 struct UpdateArgs {
     /// Say whether a newer release is out, and install nothing.
-    #[arg(long, conflicts_with_all = ["version", "attest"])]
+    #[arg(long, conflicts_with_all = ["version", "attest", "no_attest"])]
     check: bool,
 
     /// Install this release, newer or older, instead of the newest, such as 0.5.0.
     #[arg(long)]
     version: Option<String>,
 
-    /// Also check the archive's signed build provenance with gh (gh attestation verify); needs gh signed in.
-    #[arg(long)]
+    /// Refuse to update unless gh confirms the release's signed build provenance (gh attestation verify; needs gh
+    /// signed in). Without this option it is checked whenever gh can, and a check that fails refuses the update;
+    /// where gh cannot, the update goes ahead on the release's SHA256SUMS alone and says so.
+    #[arg(long, conflicts_with = "no_attest")]
     attest: bool,
+
+    /// Do not check signed build provenance: the release's SHA256SUMS only. Also QLOUDPULSE_ATTEST=0
+    /// (QLOUDPULSE_ATTEST=1 is --attest).
+    #[arg(long)]
+    no_attest: bool,
 }
 
 /// How `login` keeps its token, shown under its help.
@@ -665,11 +673,13 @@ fn main() -> ExitCode {
         Command::Pulumi(PulumiCommand::Up(args)) => pulumi_up(args),
         Command::Login(args) => login_command(args),
         Command::Logout(args) => logout_command(args),
-        Command::Update(args) => update::STACK
-            .update(&update::Options {
-                check: args.check,
-                version: args.version.clone(),
-                attest: args.attest,
+        Command::Update(args) => update::Attest::from_flags(args.attest, args.no_attest)
+            .and_then(|attest| {
+                update::STACK.update(&update::Options {
+                    check: args.check,
+                    version: args.version.clone(),
+                    attest,
+                })
             })
             .map(|()| ExitCode::SUCCESS),
     };

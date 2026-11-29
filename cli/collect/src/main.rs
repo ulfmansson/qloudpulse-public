@@ -149,19 +149,25 @@ enum Command {
     /// Print the compiled-in call plan: every operation the client may call.
     CallPlan,
     /// Install the newest release over this binary, with the release's own install script, checked against the
-    /// release's SHA256SUMS. Asks GitHub, and nothing else. Not in a build without the upload: build the new tag the
-    /// same way instead.
+    /// release's SHA256SUMS and, whenever gh can, its signed build provenance. Asks GitHub, and nothing else. Not in a
+    /// build without the upload: build the new tag the same way instead.
     #[cfg(feature = "upload")]
     Update {
         /// Say whether a newer release is out, and install nothing.
-        #[arg(long, conflicts_with_all = ["version", "attest"])]
+        #[arg(long, conflicts_with_all = ["version", "attest", "no_attest"])]
         check: bool,
         /// Install this release, newer or older, instead of the newest, such as 0.2.0.
         #[arg(long)]
         version: Option<String>,
-        /// Also check the archive's signed build provenance with gh (gh attestation verify); needs gh signed in.
-        #[arg(long)]
+        /// Refuse to update unless gh confirms the release's signed build provenance (gh attestation verify; needs
+        /// gh signed in). Without this option it is checked whenever gh can, and a check that fails refuses the
+        /// update; where gh cannot, the update goes ahead on the release's SHA256SUMS alone and says so.
+        #[arg(long, conflicts_with = "no_attest")]
         attest: bool,
+        /// Do not check signed build provenance: the release's SHA256SUMS only. Also QLOUDPULSE_ATTEST=0
+        /// (QLOUDPULSE_ATTEST=1 is --attest).
+        #[arg(long)]
+        no_attest: bool,
     },
 }
 
@@ -171,6 +177,7 @@ const CLIENT: qloudpulse_stack::update::Client = qloudpulse_stack::update::Clien
     name: "qloudpulse-collect",
     version: env!("CARGO_PKG_VERSION"),
     readme: "cli/collect/README.md",
+    workflow: "cli-collect-release.yml",
 };
 
 /// Whether this run looks for a newer release on GitHub (at most once a day, see `update::daily_notice`): only the
@@ -702,7 +709,13 @@ fn run(cli: Cli) -> Result<()> {
             println!("{}", serde_json::to_string_pretty(CallPlan::embedded())?);
         }
         #[cfg(feature = "upload")]
-        Command::Update { check, version, attest } => {
+        Command::Update {
+            check,
+            version,
+            attest,
+            no_attest,
+        } => {
+            let attest = qloudpulse_stack::update::Attest::from_flags(attest, no_attest)?;
             CLIENT.update(&qloudpulse_stack::update::Options { check, version, attest })?;
         }
     }
