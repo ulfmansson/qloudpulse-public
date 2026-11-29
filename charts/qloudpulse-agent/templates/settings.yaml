@@ -1,3 +1,8 @@
+{{- /* The schema refuses this too. Said again here, in words, and for a render that skips the schema. */ -}}
+{{- $endpoint := required "Set endpoint to the address qloudpulse gives you, ending in /api/v1/write." .Values.endpoint }}
+{{- if not (or (hasPrefix "https://" $endpoint) (and .Values.allowInsecureEndpoint (hasPrefix "http://" $endpoint))) }}
+{{- fail "endpoint has to start with https://: the token is sent with every request, and plain HTTP would send it in clear. (allowInsecureEndpoint=true lets a test on your own machine use http://.)" }}
+{{- end }}
 {{- if not .Values.existingSecret }}
 apiVersion: v1
 kind: Secret
@@ -20,5 +25,5 @@ metadata:
     {{- include "qloudpulse-agent.labels" . | nindent 4 }}
 data:
   QLOUDPULSE_CLUSTER_NAME: {{ required "Set clusterName. On EKS it must be the EKS cluster's own name." .Values.clusterName | quote }}
-  QLOUDPULSE_ENDPOINT: {{ required "Set endpoint to the address qloudpulse gives you, ending in /api/v1/write." .Values.endpoint | quote }}
+  QLOUDPULSE_ENDPOINT: {{ $endpoint | quote }}
   QLOUDPULSE_ENVIRONMENT: {{ .Values.environment | quote }}
