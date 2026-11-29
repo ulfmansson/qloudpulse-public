@@ -1,1 +1,16 @@
+# The repository's root .gitignore has the same lines. They are repeated here so that this folder keeps them when it
+# is copied or checked out on its own.
 /target
+
+# What the CLIs write when run from here: keys, the view token, the config, raw snapshots and bundles.
+*.key
+*.key.retired-*
+*.view-token
+qloudpulse-collect.toml
+qloudpulse-collect-work/
+bundles/
+pseudonyms.tsv
+pseudonym-relink-*.tsv
+qloudpulse-*.tgz
+qloudpulse-*.tgz.jwe
+qloudpulse-*.tgz.partial

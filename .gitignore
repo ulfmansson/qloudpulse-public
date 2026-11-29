@@ -1,0 +1,25 @@
+# What the CLIs write when they are run from a checkout. None of it belongs in a commit: the pseudonym key reverses
+# every pseudonym, the view token reads every encrypted value, and raw snapshots and bundles hold account data.
+# qloudpulse-collect keeps these in ~/.config/qloudpulse and ~/.local/state/qloudpulse unless a config says otherwise;
+# this is for the times one does.
+
+# Keys and tokens: the pseudonym key, a key `rotate-key` retired, the view token, a credentials file kept by hand.
+*.key
+*.key.retired-*
+*.view-token
+/credentials
+
+# The config. It holds no secret, but it names your accounts, roles and buckets.
+qloudpulse-collect.toml
+
+# Raw snapshots, the pseudonym map, and bundles with their delivery state, wherever they are.
+qloudpulse-collect-work/
+bundles/
+pseudonyms.tsv
+pseudonym-relink-*.tsv
+qloudpulse-*.tgz
+qloudpulse-*.tgz.jwe
+qloudpulse-*.tgz.partial
+
+# Build output.
+target/
