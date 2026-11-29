@@ -187,7 +187,7 @@ impl Client {
                         Ok((cur, rows)) => {
                             outcome.cur = Some(cur);
                             self.at(Phase::Reading("the resources on the bill"));
-                            let today = now.to_zoned(jiff::tz::TimeZone::UTC).date().to_string();
+                            let today = now.to_zoned_datetime(jiff::tz::TimeZone::UTC).date().to_string();
                             for account in &accounts {
                                 if let Err(e) = collect::infra::collect(&run, account, &rows, &today) {
                                     failures.push(format!("{} infra: {e:#}", account.id));
