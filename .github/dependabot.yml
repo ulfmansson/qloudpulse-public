@@ -1,0 +1,54 @@
+# Dependabot's pull requests for the two clients' crates and for the actions the workflows use. One pull request a
+# week for each, with everything that has a newer version in it, so a week's updates are read and tested together.
+# The checks decide whether one merges: cargo test, clippy, cargo deny and cargo audit, and the release build.
+#
+# A version has to be a week old before it is proposed: a release that was pushed by someone who should not have
+# been able to is usually found and pulled within days. Actions stay pinned by commit; Dependabot moves the commit
+# and the version in the comment beside it together.
+#
+# Dependabot's pull requests are the one kind .github/workflows/close-outside-pull-requests.yml lets through.
+# Security updates, for a crate with a published advisory, come when "Dependabot security updates" is turned on in
+# the repository's settings. They do not wait for the week or for Monday.
+version: 2
+updates:
+  - package-ecosystem: cargo
+    directory: /cli/collect
+    schedule:
+      interval: weekly
+      day: monday
+    cooldown:
+      default-days: 7
+    open-pull-requests-limit: 3
+    commit-message:
+      prefix: cli/collect
+    groups:
+      collect-crates:
+        patterns: ["*"]
+
+  - package-ecosystem: cargo
+    directory: /cli/stack
+    schedule:
+      interval: weekly
+      day: monday
+    cooldown:
+      default-days: 7
+    open-pull-requests-limit: 3
+    commit-message:
+      prefix: cli/stack
+    groups:
+      stack-crates:
+        patterns: ["*"]
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    cooldown:
+      default-days: 7
+    open-pull-requests-limit: 3
+    commit-message:
+      prefix: ci
+    groups:
+      actions:
+        patterns: ["*"]
