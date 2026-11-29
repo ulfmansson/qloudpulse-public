@@ -27,6 +27,14 @@ labels:
   namespace: []
   # - team
 
+kubelet:
+  # The agent reads CPU and memory use from each node's kubelet, and sends its service account token to do so. It
+  # first checks the kubelet's serving certificate against the cluster CA. Set this to true only on a cluster whose
+  # kubelets have certificates that CA did not sign (self-signed ones are common: see "The kubelet's certificate" in
+  # the README). The agent then cannot tell a kubelet from something answering in its place, and whatever answers
+  # gets the token.
+  insecureSkipVerify: false
+
 # How often to read the cluster. The cost split is built on 30 seconds.
 collectionInterval: 30s
 

@@ -7,3 +7,12 @@ Check that it runs and is sending:
 
 "401" in the log means the token is wrong. "connection refused" or "timeout" means the pod cannot reach
 {{ .Values.endpoint }}, or a node's kubelet on port 10250.
+{{- if .Values.kubelet.insecureSkipVerify }}
+
+kubelet.insecureSkipVerify is on: the agent does not check who answers as a kubelet before it sends its service
+account token. Turn it off once your kubelets have certificates signed by the cluster CA.
+{{- else }}
+
+"x509" or "failed to verify certificate" means a kubelet's certificate is not signed by the cluster CA. The README
+says which clusters that is, and what kubelet.insecureSkipVerify=true costs.
+{{- end }}

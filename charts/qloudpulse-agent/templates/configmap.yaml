@@ -27,6 +27,9 @@ data:
         node_conditions_to_report: []
         allocatable_types_to_report: [cpu, memory]
       # CPU and memory used, from each node's kubelet. No extra_metadata_labels: they would need nodes/proxy.
+      # The kubelet's certificate is checked against the cluster CA (the service account's ca.crt) before the service
+      # account token is sent. `insecure_skip_verify: true` after `endpoint` below, which is the chart's
+      # kubelet.insecureSkipVerify, turns the check off: read "The kubelet's certificate" in the README first.
       receiver_creator:
         watch_observers: [k8s_observer]
         receivers:
@@ -36,7 +39,9 @@ data:
               auth_type: serviceAccount
               collection_interval: {{ .Values.collectionInterval }}
               endpoint: '`joinHostPort(endpoint, kubelet_endpoint_port)`'
+              {{- if .Values.kubelet.insecureSkipVerify }}
               insecure_skip_verify: true
+              {{- end }}
               metric_groups: [pod]
 
     processors:
