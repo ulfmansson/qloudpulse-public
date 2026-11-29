@@ -1,0 +1,24 @@
+#!/bin/sh
+# Refuses a push that would publish an AWS account id, a key or a token: in the branch's name, in a commit message,
+# or in a line any commit adds, including one a later commit removed again. Installed by scripts/install-hooks.sh.
+#
+# git gives the remote's name as $1 and, on standard input, one line per ref:
+#   <local ref> <local sha> <remote ref> <remote sha>
+# Only the commits the remote does not have yet are read: those not reachable from any of its branches as this
+# clone last saw them.
+set -eu
+remote=${1:-origin}
+here=$(cd "$(dirname "$0")" && pwd)
+top=$(git rev-parse --show-toplevel)
+if [ -f "$top/scripts/secret-scan.sh" ]; then scan="$top/scripts/secret-scan.sh"; else scan="$here/secret-scan.sh"; fi
+status=0
+while read -r local_ref local_sha remote_ref remote_sha; do
+  case "$local_sha" in *[!0]*) ;; *) continue ;; esac # all zeros: the ref is being deleted
+  # The name is not repeated in the finding: it is what holds the value.
+  printf '%s\n' "$remote_ref" | sh "$scan" --text "the name of the branch being pushed" || status=1
+  sh "$scan" --commits "$local_sha" --not "--remotes=$remote" || status=1
+done
+if [ "$status" -ne 0 ]; then
+  echo "pre-push: nothing was pushed. See above; \`git push --no-verify\` skips this check and is never the fix." >&2
+fi
+exit "$status"
