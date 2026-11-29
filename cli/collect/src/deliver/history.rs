@@ -77,7 +77,7 @@ pub fn append(output_dir: &Path, entries: impl IntoIterator<Item = Delivered>) -
     let mut all = load(output_dir);
     all.extend(entries);
     let start = all.len().saturating_sub(KEEP);
-    std::fs::create_dir_all(output_dir)?;
+    crate::paths::create_data_dir(output_dir)?;
     let path = output_dir.join(FILE);
     let partial = output_dir.join(format!("{FILE}.partial"));
     let mut file = std::fs::File::create(&partial).with_context(|| format!("writing {}", partial.display()))?;

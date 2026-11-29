@@ -112,6 +112,8 @@ impl Client {
     /// Reads every configured account and region into a raw snapshot.
     pub fn collect(&self, now: Timestamp) -> Result<Snapshot> {
         let (meta, records) = self.collect_in_memory(now)?;
+        crate::paths::create_data_dir(&self.config.work_dir)
+            .with_context(|| format!("creating {}", self.config.work_dir.display()))?;
         let snapshot = Snapshot::write(Snapshot::dir_for(&self.config.work_dir, &meta.window), meta, records)?;
         log::info(
             "collected",

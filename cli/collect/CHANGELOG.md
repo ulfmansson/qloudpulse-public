@@ -25,6 +25,11 @@ has lines.
   `%LOCALAPPDATA%\qloudpulse` on Windows), one directory per `source_id`. Only when the config leaves `work_dir` and
   `output_dir` out: a config that names them, as `init` wrote them before, keeps its files where they are. The starter
   config leaves them out.
+- **The folders for raw snapshots and bundles are private and ignore themselves.** `work_dir` and `output_dir` are
+  created 0700 (and set to 0700 when they were already there), each with a `.gitignore` holding `*`, so a `git add -A`
+  in a repository they happen to be in takes nothing from them. A `.gitignore` already in the folder is left as it is.
+  `init`, `rotate-key` and `view-token --create` warn when the key or the view token they write is inside a git
+  repository.
 - **A delivered bundle is deleted**: once every `[deliver]` target has it, or once `upload` sent a bundle of
   `output_dir`, the bundle and its `.jwe` go. `[run] delete_delivered = false` keeps them until `keep_bundles` pushes
   them out, as before. A bundle outside `output_dir` is never deleted.
