@@ -17,7 +17,7 @@ name = "qloudpulse_collect"
 path = "src/lib.rs"
 
 [dependencies]
-aes-gcm = "0.10"
+aes-gcm = "0.11"
 aes-kw = { version = "0.2", features = ["alloc"] }
 anyhow = "1"
 # No default features: its default HTTPS client is rustls on aws-lc (a C build). The client below uses ring, the
@@ -26,24 +26,24 @@ aws-config = { version = "1", default-features = false, features = ["behavior-ve
 aws-smithy-http-client = { version = "1", features = ["rustls-ring"] }
 aws-credential-types = "1"
 aws-sigv4 = "1"
-jiff = { version = "0.2", features = ["serde"] }
-base64 = "0.22"
+jiff = { version = "1.0", features = ["serde"] }
+base64 = "0.23"
 clap = { version = "4.6", features = ["derive", "env"] }
 flate2 = "1"
 hex = "0.4"
-hmac = "0.12"
+hmac = "0.13"
 http = "1"
 p256 = { version = "0.14", features = ["ecdh"] }
 qloudpulse-stack = { path = "../stack", optional = true }
 quick-xml = "0.42"
-rand = "0.9"
+rand = "0.10"
 regex = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
-sha2 = "0.10"
+sha2 = "0.11"
 tar = "0.4"
 tokio = { version = "1", features = ["rt", "time", "net"] }
-toml = "0.9"
+toml = "1.2"
 ureq = "3.5"
 url = "2"
 axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio", "form", "query"] }
