@@ -69,7 +69,7 @@ fn head(s: &Shared, title: &'static str, active: &'static str, config: Option<&C
         fingerprint,
         config_path: s.config_path.display().to_string(),
         under_run: s.run.is_some(),
-        status: status_of(s),
+        status: status_of(s, config),
         app: config.and_then(Config::app),
         collectors_page: crate::config::COLLECTORS_PAGE,
         csrf: s.csrf.clone(),
@@ -86,8 +86,41 @@ pub struct LastCycle {
     /// RFC 3339, for the page's script, and the same in UTC for a page without it.
     pub at: String,
     pub at_utc: String,
-    pub bundle: String,
+    pub bundle: Option<BundleRef>,
     pub error: String,
+}
+
+/// A cycle's bundle as the status strip and Run history name it. With `[run] delete_delivered` a bundle is deleted
+/// once every target has it, and retention deletes old ones: a link to its page would then lead to "no bundle".
+pub struct BundleRef {
+    pub name: String,
+    /// Still in `output_dir`: the name links to its page.
+    pub exists: bool,
+    /// What became of it when it is gone: `delivered, deleted` (deletion waits for every target), or `deleted` with
+    /// no target configured (retention).
+    pub note: &'static str,
+    /// Gone, and qloudpulse had it: the report site's page that follows it (see [`progress_page`]). Else empty.
+    pub href: String,
+}
+
+/// The bundle `name` of a cycle, as it stands in `config`'s `output_dir`. Without a config nothing can be checked:
+/// it is named without a link.
+fn bundle_ref(config: Option<&Config>, name: &str) -> BundleRef {
+    let exists = config.is_some_and(|c| bundle::exists(&c.output_dir.join(name)));
+    let targets = config.map(crate::deliver::targets).unwrap_or_default();
+    BundleRef {
+        name: name.to_string(),
+        exists,
+        note: if targets.is_empty() {
+            "deleted"
+        } else {
+            "delivered, deleted"
+        },
+        href: match config {
+            Some(c) if !exists && targets.contains(&"qloudpulse") => progress_page(c),
+            _ => String::new(),
+        },
+    }
 }
 
 /// The status strip. It is part of every page, and `/status` answers it alone so the page's script can keep it
@@ -152,7 +185,8 @@ fn cycle_result(c: &Cycle) -> (&'static str, &'static str) {
     }
 }
 
-pub fn status_of(s: &Shared) -> Status {
+/// `config` is the one the pages read, to tell whether the last cycle's bundle is still there.
+pub fn status_of(s: &Shared, config: Option<&Config>) -> Status {
     let mut st = Status {
         class: "idle",
         label: "UI only",
@@ -200,7 +234,7 @@ pub fn status_of(s: &Shared) -> Status {
                 class,
                 at: rfc3339(finished),
                 at_utc: format!("{} UTC", hm(finished)),
-                bundle: c.bundle.clone().unwrap_or_default(),
+                bundle: c.bundle.as_deref().map(|b| bundle_ref(config, b)),
                 error: c.error.clone().unwrap_or_default(),
             })
         });
@@ -224,7 +258,8 @@ pub fn status_of(s: &Shared) -> Status {
 
 /// The status strip alone, for the page's script.
 pub fn status(s: &Shared) -> Response {
-    html(status_of(s))
+    let config = load(s).ok();
+    html(status_of(s, config.as_ref().map(|(c, _)| c)))
 }
 
 #[derive(Template)]
@@ -1767,7 +1802,7 @@ pub struct CycleRow {
     pub class: &'static str,
     /// Under the result: where a running cycle is, or why one collected nothing.
     pub detail: String,
-    pub bundle: String,
+    pub bundle: Option<BundleRef>,
     pub error: String,
     pub pending: Vec<String>,
 }
@@ -1834,7 +1869,7 @@ fn runs_page(s: &Shared) -> Result<Response> {
                             .unwrap_or_default(),
                         result,
                         class,
-                        bundle: c.bundle.clone().unwrap_or_default(),
+                        bundle: c.bundle.as_deref().map(|b| bundle_ref(Some(&config), b)),
                         error: c.error.clone().unwrap_or_default(),
                         pending: c.pending.clone(),
                     }
