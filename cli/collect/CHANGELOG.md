@@ -74,6 +74,11 @@ has lines.
   never runs `gh`. `update` checks the install script's own provenance before running it, and runs it from a new
   directory with a random name that only you can enter (0700), not from a name in the temp directory that could be
   guessed.
+- `aws-smithy-json` 0.62.7, for GHSA-8ffr-xgwf-xj56 (CVE-2026-18140): JSON nested deeply enough could exhaust the
+  stack while an unknown key was skipped. The client parses JSON from AWS's credential endpoints through `aws-config`,
+  so a crash needed an answer from one of them, or from something answering in its place. 0.62.7 needs Rust 1.91.1,
+  so **building the client from source now needs Rust 1.91.1 or later** (it was 1.88), and the release builds use
+  1.91.1. The other AWS crates move to their newest versions for that Rust, none to a new major version.
 - `cookie` 0.18.3, for RUSTSEC-2026-0594 (private cookie nonces could repeat in a process that forks). It comes in
   through `ureq`'s cookie store.
 - **Encrypted values and the view token.** A new action, `encrypt`, for `[tags]` (`encrypt = ["Owner"]`) and
