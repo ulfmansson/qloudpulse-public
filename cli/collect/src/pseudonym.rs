@@ -4,8 +4,8 @@
 use crate::config::Config;
 use crate::view_token::{ValueCipher, ViewToken};
 use anyhow::{Context, Result, bail};
-use hmac::{Hmac, Mac};
-use rand::RngCore;
+use hmac::{Hmac, KeyInit, Mac};
+use rand::Rng;
 use sha2::Sha256;
 use std::collections::BTreeMap;
 use std::path::Path;
