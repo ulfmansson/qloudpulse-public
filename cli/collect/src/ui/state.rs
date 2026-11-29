@@ -5,7 +5,7 @@ use crate::record::Record;
 use crate::run::Phase;
 use crate::snapshot::SnapshotMeta;
 use jiff::Timestamp;
-use rand::RngCore;
+use rand::Rng;
 use std::collections::VecDeque;
 use std::net::SocketAddr;
 use std::path::PathBuf;
