@@ -10,6 +10,19 @@ has lines.
 
 ## [Unreleased]
 
+- **A `qloudpulse-collect.toml` in the working folder is used only when you name it.** This changes what a run from
+  such a folder does. Before, that file was used first; a file planted in a shared folder or a cloned repository could
+  so decide the program `[deliver.command]` runs, where bundles go, what is redacted, the key pseudonyms are made with,
+  the public key bundles are encrypted to and the role assumed. A config does too much for part of it to be trusted,
+  so the rule is one: nothing from the working folder unless named. With no `--config` and no
+  `QLOUDPULSE_COLLECT_CONFIG` the client reads the config directory's file, and if a `qloudpulse-collect.toml` is in
+  the working folder, every command that reads a config stops and says what to do, rather than change config, and with
+  it the key and every pseudonym, without a word. **If you run the client from the folder its config is in**, add
+  `--config ./qloudpulse-collect.toml` or set `QLOUDPULSE_COLLECT_CONFIG=./qloudpulse-collect.toml`: the key and the
+  view token it names stay where they are, so nothing else changes. `call-plan`, `verify`, `login`, `logout` and
+  `update` read no config and are not stopped. With no home directory and no config named, the client asks for
+  `--config` and no longer falls back to the working folder. A run that reads a config now says which file at the
+  start, on stderr (`using config file=…`, one JSON object with `--log-json`).
 - **Delivered bundles stay in the UI after they are deleted.** Before a delivered bundle is deleted
   (`delete_delivered`, or `keep_bundles` retention), a line with its window, record and account counts, targets and
   what each target answered goes to `.delivered-history.jsonl` in `output_dir` (the newest 1000 are kept). Bundles
@@ -18,8 +31,8 @@ has lines.
 - **The config lives in `~/.config/qloudpulse` by default** (`$XDG_CONFIG_HOME/qloudpulse` if set,
   `%APPDATA%\qloudpulse` on Windows), beside the qloudpulse CLI's sign-in: with no `--config` and no
   `QLOUDPULSE_COLLECT_CONFIG`, the client reads `qloudpulse-collect.toml` there, and `init` writes it there with the
-  key and the view token, creating the directory (0700). A `qloudpulse-collect.toml` in the current directory is still
-  used first, so a setup made before keeps its key and its pseudonyms.
+  key and the view token, creating the directory (0700). A `qloudpulse-collect.toml` in the current directory, as
+  setups made before have, keeps its key and its pseudonyms once it is named (see the first entry).
 - **Raw snapshots and bundles go to the state directory**, not beside the config:
   `~/.local/state/qloudpulse/collect/<source_id>/work` and `.../bundles` (`$XDG_STATE_HOME` if set,
   `%LOCALAPPDATA%\qloudpulse` on Windows), one directory per `source_id`. Only when the config leaves `work_dir` and

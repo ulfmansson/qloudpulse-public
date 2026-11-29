@@ -19,10 +19,10 @@ use std::path::{Path, PathBuf};
 #[derive(Parser)]
 #[command(version = env!("QLOUDPULSE_LONG_VERSION"), name = "qloudpulse-collect")]
 struct Cli {
-    /// The config file [default: ./qloudpulse-collect.toml if it exists, else
-    /// $XDG_CONFIG_HOME/qloudpulse/qloudpulse-collect.toml or ~/.config/qloudpulse/qloudpulse-collect.toml,
-    /// %APPDATA%\qloudpulse\qloudpulse-collect.toml on Windows]
-    #[arg(long, global = true, env = "QLOUDPULSE_COLLECT_CONFIG")]
+    /// The config file [default: $XDG_CONFIG_HOME/qloudpulse/qloudpulse-collect.toml or
+    /// ~/.config/qloudpulse/qloudpulse-collect.toml, %APPDATA%\qloudpulse\qloudpulse-collect.toml on Windows]. A
+    /// qloudpulse-collect.toml in the working folder is used only when named here or in the variable.
+    #[arg(long, global = true, env = paths::CONFIG_ENV)]
     config: Option<PathBuf>,
     /// Log one JSON object per line, for unattended runs.
     #[arg(long, global = true)]
@@ -209,7 +209,7 @@ fn checks_for_update(cli: &Cli) -> bool {
 }
 
 /// The config file this run would use, read from the arguments before clap has them: for `--help`.
-fn config_in_args() -> PathBuf {
+fn config_in_args() -> Result<PathBuf, paths::Unnamed> {
     let mut args = std::env::args_os().skip(1);
     while let Some(arg) = args.next() {
         if arg == "--" {
@@ -217,35 +217,82 @@ fn config_in_args() -> PathBuf {
         }
         if arg == "--config" {
             if let Some(path) = args.next() {
-                return path.into();
+                return Ok(path.into());
             }
         } else if let Some(path) = arg.to_str().and_then(|a| a.strip_prefix("--config=")) {
-            return path.into();
+            return Ok(path.into());
         }
     }
-    std::env::var_os("QLOUDPULSE_COLLECT_CONFIG")
-        .filter(|v| !v.is_empty())
-        .map_or_else(paths::default_config, PathBuf::from)
+    config_file(std::env::var_os(paths::CONFIG_ENV).map(PathBuf::from))
+}
+
+/// The config file of this run: the one named by `--config` or the environment (an empty name names none), else
+/// the config directory's. Never the working folder's unless it is the one named: see [`paths`].
+fn config_file(named: Option<PathBuf>) -> Result<PathBuf, paths::Unnamed> {
+    named
+        .filter(|p| !p.as_os_str().is_empty())
+        .map_or_else(paths::default_config, Ok)
+}
+
+/// Whether a command reads the config. One that does not never looks for it, so a `qloudpulse-collect.toml` in
+/// the working folder cannot stop it.
+fn reads_config(command: &Command) -> bool {
+    match command {
+        Command::Verify { .. } | Command::CallPlan => false,
+        #[cfg(feature = "upload")]
+        Command::Login { .. } | Command::Logout { .. } | Command::Update { .. } => false,
+        Command::Init
+        | Command::Collect { .. }
+        | Command::Analyze { .. }
+        | Command::Pack { .. }
+        | Command::Deliver { .. }
+        | Command::Run { .. }
+        | Command::Ui { .. }
+        | Command::RotateKey { .. }
+        | Command::ViewToken { .. }
+        | Command::Policy => true,
+        #[cfg(feature = "upload")]
+        Command::Upload { .. } => true,
+    }
+}
+
+/// Says on stderr, once at the start of a run, which config file it uses, so a run never works from a file other
+/// than the one you think. `analyze`, `policy` and `upload` also run with none.
+fn announce_config(path: &Path) {
+    let file = [("file", path.display().to_string())];
+    if path.is_file() {
+        log::info("using config", &file);
+    } else {
+        log::info("no config file", &file);
+    }
 }
 
 /// Where the client keeps its files with the config it would use, worked out now: shown under `--help`.
-fn files_help(config_path: &Path) -> String {
+fn files_help(config_path: Result<PathBuf, paths::Unnamed>) -> String {
     let mut out = String::from("Files on this machine, with this config:\n");
     let mut line = |what: &str, value: String| {
         let _ = writeln!(out, "  {what:<16}{value}");
     };
-    let config = if config_path.is_file() {
-        line("Config", config_path.display().to_string());
-        Config::load(config_path).map(|(c, _)| c)
-    } else {
-        line(
-            "Config",
-            format!("{} (not there yet: `init` writes it)", config_path.display()),
-        );
-        Config::parse_at(starter().as_bytes(), config_path)
+    let config = match &config_path {
+        Ok(config_path) if config_path.is_file() => {
+            line("Config", config_path.display().to_string());
+            Some(Config::load(config_path).map(|(c, _)| c))
+        }
+        Ok(config_path) => {
+            line(
+                "Config",
+                format!("{} (not there yet: `init` writes it)", config_path.display()),
+            );
+            Some(Config::parse_at(starter().as_bytes(), config_path))
+        }
+        // What a command that reads the config would say, and stop at.
+        Err(refused) => {
+            line("Config", format!("none chosen: {refused}"));
+            None
+        }
     };
     match config {
-        Ok(c) => {
+        Some(Ok(c)) => {
             line("Pseudonym key", c.key_file.display().to_string());
             line("View token", c.view_token_file.display().to_string());
             line("Raw snapshots", c.work_dir.join("raw").display().to_string());
@@ -256,7 +303,8 @@ fn files_help(config_path: &Path) -> String {
             };
             line("Bundles", format!("{} ({kept})", c.output_dir.display()));
         }
-        Err(e) => line("", format!("the rest is unknown: the config does not load ({e:#})")),
+        Some(Err(e)) => line("", format!("the rest is unknown: the config does not load ({e:#})")),
+        None => {}
     }
     #[cfg(feature = "upload")]
     line("Sign-in token", qloudpulse_stack::credentials::where_kept());
@@ -273,7 +321,7 @@ fn main() {
         .any(|a| a == "-h" || a == "--help" || a == "help");
     let mut command = Cli::command();
     if wants_help {
-        command = command.after_help(files_help(&config_in_args()));
+        command = command.after_help(files_help(config_in_args()));
     }
     let cli = Cli::from_arg_matches(&command.get_matches()).unwrap_or_else(|e| e.exit());
     log::use_json(cli.log_json);
@@ -393,7 +441,17 @@ fn newest_snapshot(config: &Config) -> Result<PathBuf> {
 }
 
 fn run(cli: Cli) -> Result<()> {
-    let config_path = cli.config.clone().unwrap_or_else(paths::default_config);
+    // Only for a command that reads it: the others never look, and leave this empty path alone.
+    let config_path = if reads_config(&cli.command) {
+        let path = config_file(cli.config.clone())?;
+        // `init` says itself what it wrote or found.
+        if !matches!(cli.command, Command::Init) {
+            announce_config(&path);
+        }
+        path
+    } else {
+        PathBuf::new()
+    };
     match cli.command {
         Command::Init => {
             if config_path.exists() {

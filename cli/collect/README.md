@@ -88,9 +88,25 @@ qloudpulse-collect init
 `init` writes `qloudpulse-collect.toml`, a pseudonym key, `qloudpulse-collect.key`, and a view token,
 `qloudpulse-collect.view-token` (see [Encrypted values](#encrypted-values-and-the-view-token)), all in
 `~/.config/qloudpulse` (`$XDG_CONFIG_HOME/qloudpulse` if that is set, `%APPDATA%\qloudpulse` on Windows), the directory
-the qloudpulse CLI keeps its sign-in in. `--config <file>` or `QLOUDPULSE_COLLECT_CONFIG` names another config file; a
-`qloudpulse-collect.toml` in the current directory, as earlier releases wrote it, is used before the default. The key
-and the view token sit beside the config file. What the client writes as it runs goes to the state directory, not the
+the qloudpulse CLI keeps its sign-in in. `--config <file>` or `QLOUDPULSE_COLLECT_CONFIG` names another config file,
+and every run that reads a config starts by saying on stderr which file it uses. The key and the view token sit beside
+the config file.
+
+A `qloudpulse-collect.toml` in the working folder is used only when you name it. A config decides the program
+`[deliver.command]` runs, where bundles go, what is redacted and which key makes the pseudonyms, so a file that merely
+happens to be in the folder, in a shared folder or a cloned repository, decides none of it. Earlier releases used such
+a file first. If you rely on that, the client now stops and says so; name the file and nothing else changes, as its key
+and view token stay where they are:
+
+```bash
+qloudpulse-collect --config ./qloudpulse-collect.toml run
+```
+
+Or set `QLOUDPULSE_COLLECT_CONFIG=./qloudpulse-collect.toml` for unattended runs. With such a file in the folder and
+none named, the commands that read a config stop rather than use the default one, which would have another key and so
+other pseudonyms.
+
+What the client writes as it runs goes to the state directory, not the
 config directory: raw snapshots to `~/.local/state/qloudpulse/collect/<source_id>/work`, bundles and their delivery
 state to `.../bundles` (`$XDG_STATE_HOME` if set, `%LOCALAPPDATA%` on Windows), unless the config sets `work_dir` or
 `output_dir`. A bundle is deleted once every `[deliver]` target has it, or once `upload` sent it (`[run]

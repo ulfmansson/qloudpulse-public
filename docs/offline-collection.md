@@ -32,9 +32,11 @@ installed and signed in; `gh` then asks GitHub, and Sigstore's public trust root
   **call-plan manifest** (operations and IAM actions per collector) and a **bundle JSON Schema** (see Ownership).
 - **Unattended is the primary mode**: no prompts, structured logs, non-zero exit on partial failure. `analyze` and
   `ui` are the human-facing commands.
-- **Config is TOML**, path from `--config` (or `QLOUDPULSE_COLLECT_CONFIG`); unnamed, `./qloudpulse-collect.toml` if
-  it exists, else `qloudpulse-collect.toml` in `$XDG_CONFIG_HOME/qloudpulse` or `~/.config/qloudpulse`
-  (`%APPDATA%\qloudpulse` on Windows). Raw snapshots and bundles go to the state directory,
+- **Config is TOML**, path from `--config` (or `QLOUDPULSE_COLLECT_CONFIG`); unnamed, `qloudpulse-collect.toml` in
+  `$XDG_CONFIG_HOME/qloudpulse` or `~/.config/qloudpulse` (`%APPDATA%\qloudpulse` on Windows). A
+  `qloudpulse-collect.toml` in the working folder is used only when named: a config decides what is run
+  (`[deliver.command]`), where bundles go and what is redacted, so a file that happens to be in the folder decides
+  none of it, and with one there and none named the client stops. Each run says which config it uses. Raw snapshots and bundles go to the state directory,
   `~/.local/state/qloudpulse/collect/<source_id>/` (`$XDG_STATE_HOME`, `%LOCALAPPDATA%`), unless the config names
   `work_dir` or `output_dir`; a bundle every target has is deleted. `--help` lists the paths. `init` writes a
   commented starter file. No secrets in it: AWS credentials
