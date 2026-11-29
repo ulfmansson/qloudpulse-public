@@ -42,8 +42,10 @@ remote:
   pre-push hook that run [`scripts/secret-scan.sh`](scripts/secret-scan.sh): an AWS account id, a key or a token in a
   staged line, a commit message, a branch name or any commit about to be pushed stops the commit or the push.
 - A finding is fixed in the commit that added it, by amending or rebasing. A later commit that removes the value does
-  not help, since the push publishes both. `--no-verify` is never the fix. A value that is made up and meant to be
-  here, such as AWS's documentation account ids, goes in [`scripts/secret-scan.allow`](scripts/secret-scan.allow).
+  not help, since the push publishes both. `--no-verify` is never the fix. A token that is made up and meant to be
+  here, such as one a test uses, goes in [`scripts/secret-scan.allow`](scripts/secret-scan.allow). That file is
+  scanned too and cannot allow itself, and it cannot allow an account id at all: the scanner lets through AWS's three
+  documentation ids (`111122223333`, `444455556666`, `123456789012`) and nothing else, so a test uses one of those.
 - The scanner knows account ids, keys and tokens by their shape. Names it cannot know (your real account ids,
   internal host names, customer names) go in `.git/info/secret-scan-deny` in your clone, one regular expression a
   line. That file is never committed, and the hooks refuse what it lists.
