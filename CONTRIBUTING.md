@@ -15,7 +15,7 @@ Tell us what is broken or what you need, and we will fix or build it at our disc
 | Ask for a feature | In qloudpulse, **Suggest a feature** ([app.qloudpulse.com/account/requests](https://app.qloudpulse.com/account/requests)), or [open an issue here](https://github.com/ulfmansson/qloudpulse-public/issues/new/choose) if you are not a customer yet |
 | See what others have asked for, and star it | [qloudpulse.com/requests.html](https://qloudpulse.com/requests.html) |
 | Report a problem with the qloudpulse service itself | In qloudpulse, **Report a problem** |
-| Report a security vulnerability | Mail **support@qloudpulse.com** with "Security" in the subject. Not an issue: issues are public |
+| Report a security vulnerability | Mail **support@qloudpulse.com** with "Security" in the subject. Not an issue: issues are public. [SECURITY.md](SECURITY.md) says what to send and what to expect |
 
 A good report says what you ran, what you expected, and what happened instead, with the version and the relevant log
 lines. Leave out tokens, account ids and anything else you would not post publicly.
