@@ -59,6 +59,10 @@ Replace the two `REPLACE-WITH` values the top of the file names, the cluster's n
 kubectl apply -f qloudpulse-agent.yaml
 ```
 
+Keep the address's `https://`. The Helm chart refuses any other, but nothing checks this file once you edit it, so an
+`http://` typed into it would be applied as it is, and the token, which goes with every request, would travel in
+clear.
+
 ### The token, in a Secret you create
 
 The token is not in the file, so the file can be committed with your other manifests. The pod reads it from a Secret
