@@ -18,8 +18,10 @@ has lines.
   `QLOUDPULSE_COLLECT_CONFIG` the client reads the config directory's file, and if a `qloudpulse-collect.toml` is in
   the working folder, every command that reads a config stops and says what to do, rather than change config, and with
   it the key and every pseudonym, without a word. **If you run the client from the folder its config is in**, add
-  `--config ./qloudpulse-collect.toml` or set `QLOUDPULSE_COLLECT_CONFIG=./qloudpulse-collect.toml`: the key and the
-  view token it names stay where they are, so nothing else changes. `call-plan`, `verify`, `login`, `logout` and
+  `--config "$PWD/qloudpulse-collect.toml"` or set `QLOUDPULSE_COLLECT_CONFIG` to the file's full path: the key and
+  the view token it names stay where they are, so nothing else changes. `QLOUDPULSE_COLLECT_CONFIG` takes a full path
+  only, and the client stops on a relative one: set in a profile, it would take a file of that name from whatever
+  folder a run starts in. `call-plan`, `verify`, `login`, `logout` and
   `update` read no config and are not stopped. With no home directory and no config named, the client asks for
   `--config` and no longer falls back to the working folder. A run that reads a config now says which file at the
   start, on stderr (`using config file=…`, one JSON object with `--log-json`).
