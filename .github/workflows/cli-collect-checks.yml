@@ -20,7 +20,7 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
-  RUSTUP_TOOLCHAIN: "1.88.0" # the client's rust-version, which the release builds use
+  RUSTUP_TOOLCHAIN: "1.91.1" # the client's rust-version, which the release builds use
   CARGO_TERM_COLOR: always
 
 defaults:

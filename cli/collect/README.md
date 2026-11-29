@@ -66,7 +66,7 @@ still taken from scripts written before it was.
 Pass `install.sh` options after `sh -s --`, e.g. `curl -fsSL <url> | sh -s -- --dir /usr/local/bin`. The
 scripts are in `SHA256SUMS` too, and attested with the archives, so you can check one before running it.
 
-Or build it from this directory with Rust 1.88 or later: `cargo build --release --locked`. The binary is
+Or build it from this directory with Rust 1.91.1 or later: `cargo build --release --locked`. The binary is
 `target/release/qloudpulse-collect`. The checksum shows the download is whole; that it was built from this
 repository's source, by its public workflow, is checked as in [Verify what you run](#verify-what-you-run).
 
@@ -489,7 +489,7 @@ It builds the target as the release workflow does and compares the binary with t
 beside it. And a macOS binary is linked by the Mac's own Xcode tools, so it matches only on a Mac with the Xcode of
 GitHub's `macos-15` image.
 
-To build one for yourself instead, with Rust 1.88 or later (`--locked` builds exactly the crate versions, with their
+To build one for yourself instead, with Rust 1.91.1 or later (`--locked` builds exactly the crate versions, with their
 checksums, in the tag's `Cargo.lock`; its `--version` names no commit):
 
 ```bash

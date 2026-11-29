@@ -33,16 +33,16 @@ Usage: cli/collect/release.sh [--targets "<target> ..."] [--out <dir>] [--skip-t
 
 Targets:
   x86_64-unknown-linux-musl  aarch64-unknown-linux-musl   static, built in Docker
-  aarch64-apple-darwin       x86_64-apple-darwin          built here with rustup, Rust 1.88.0 and Apple's cc, never a
+  aarch64-apple-darwin       x86_64-apple-darwin          built here with rustup, Rust 1.91.1 and Apple's cc, never a
                                                           Nix shell's (macOS only)
   x86_64-pc-windows-gnu                                   built in Docker with mingw-w64, CRT linked in
   aarch64-pc-windows-gnullvm                              Windows on ARM, built in Docker with llvm-mingw
 
 Environment:
-  RUST_IMAGE     the image of the Linux builds (default rust:1.88-alpine, the client's rust-version)
-  WINDOWS_IMAGE  the image of the x86_64 Windows build (default rust:1.88-bookworm)
+  RUST_IMAGE     the image of the Linux builds (default rust:1.91.1-alpine, the client's rust-version)
+  WINDOWS_IMAGE  the image of the x86_64 Windows build (default rust:1.91.1-bookworm)
   LLVM_MINGW_IMAGE  the llvm-mingw toolchain of the arm64 Windows build (default mstorsjo/llvm-mingw:20261104)
-  RUSTUP_TOOLCHAIN  the Rust of the macOS builds (default 1.88.0, the Rust of the images)
+  RUSTUP_TOOLCHAIN  the Rust of the macOS builds (default 1.91.1, the Rust of the images)
   REPO         the GitHub repository to release in (default ulfmansson/qloudpulse-public)
 
 The images are pinned by digest as well as tag: a tag can be moved to other contents, a digest cannot. To move to a
@@ -62,11 +62,11 @@ SKIP_TESTS=0
 OUT=""
 COMPARE=""
 REPRODUCE=0
-RUST_IMAGE=${RUST_IMAGE:-rust:1.88-alpine@sha256:9dfaae478ecd298b6b5a039e1f2cc4fc040fc818a2de9aa78fa714dea036574d}
-WINDOWS_IMAGE=${WINDOWS_IMAGE:-rust:1.88-bookworm@sha256:af306cfa71d987911a781c37b59d7d67d934f49684058f96cf72079c3626bfe0}
+RUST_IMAGE=${RUST_IMAGE:-rust:1.91.1-alpine@sha256:45c1c35cd364b8055e9e86f8ecd3e8c874b2dcb658d8a4f94b5d111aa0d651a2}
+WINDOWS_IMAGE=${WINDOWS_IMAGE:-rust:1.91.1-bookworm@sha256:c1e5f19e773b7878c3f7a805dd00a495e747acbdc76fb2337a4ebf0418896b33}
 LLVM_MINGW_IMAGE=${LLVM_MINGW_IMAGE:-mstorsjo/llvm-mingw:20261104@sha256:b2a697af8fc50c5cc56011143453d02168ccfcff635d12ca76a1c363f5f6b0c6}
 # The macOS builds use the Rust of the images, so a release built again on a Mac gives the same bytes.
-MACOS_TOOLCHAIN=${RUSTUP_TOOLCHAIN:-1.88.0}
+MACOS_TOOLCHAIN=${RUSTUP_TOOLCHAIN:-1.91.1}
 # Pinned by version, as the images are by digest: cargo auditable writes the dependency list into each binary, and
 # rust-audit-info reads it back to check that it is there.
 CARGO_AUDITABLE_VERSION=0.7.7
