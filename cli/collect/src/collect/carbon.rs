@@ -23,7 +23,7 @@ pub const EMISSIONS_TYPES: &[&str] = &[
 
 /// The start of the month after `now`'s: AWS answers the months it has published up to there.
 pub fn end_of_history(now: Timestamp) -> String {
-    let first = now.to_zoned(jiff::tz::TimeZone::UTC).date().first_of_month();
+    let first = now.to_zoned_datetime(jiff::tz::TimeZone::UTC).date().first_of_month();
     first
         .checked_add(jiff::Span::new().months(1))
         .expect("in range")
