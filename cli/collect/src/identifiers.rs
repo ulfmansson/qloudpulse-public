@@ -204,13 +204,17 @@ mod tests {
             resources: IdAction::Pseudonymize,
             pseudonyms: &p,
         };
-        let body = "<R><ownerId>111122223333</ownerId><instanceId>i-0123456789abcdef0</instanceId>\
-                    <size>107374182400</size><arn>arn:aws:iam::444455556666:role/x</arn></R>";
+        // 100 GiB in bytes: twelve digits that are no account. Worked out, so the number is not written here.
+        let size = (100u64 << 30).to_string();
+        let body = format!(
+            "<R><ownerId>111122223333</ownerId><instanceId>i-0123456789abcdef0</instanceId>\
+             <size>{size}</size><arn>arn:aws:iam::444455556666:role/x</arn></R>"
+        );
         let mut records = vec![record(
             "111122223333",
             "Action=DescribeInstances&InstanceId.1=i-0123456789abcdef0",
             "/api/v2/clusters/arn%3Aaws%3Akafka%3Aeu-west-1%3A111122223333%3Acluster%2Fc",
-            body,
+            &body,
         )];
         let mut outcome = Outcome {
             cur: None,
@@ -237,7 +241,7 @@ mod tests {
             "account inside an ARN"
         );
         assert!(
-            r.response.body.contains("107374182400"),
+            r.response.body.contains(&size),
             "a 12-digit size that is no account stays"
         );
         assert!(!r.response.body.contains("111122223333"));
