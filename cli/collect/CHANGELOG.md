@@ -10,6 +10,11 @@ has lines.
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-06
+
+- `anyhow` 1.0.105 (was 1.0.104), a patch release of the crate the client's errors are built with. Nothing the
+  client does changes.
+
 ## [0.2.0] - 2026-11-29
 
 - **A cycle's bundle that was delivered and deleted no longer links to a missing page.** The status strip and the
