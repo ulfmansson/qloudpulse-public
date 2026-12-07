@@ -526,8 +526,20 @@ the rest. `pack` refuses to write a bundle that still holds keys, tokens, passwo
 Releases are built on GitHub's runners by [`.github/workflows/cli-collect-release.yml`](../../.github/workflows/cli-collect-release.yml),
 never on a laptop, so that each archive's provenance names a public workflow and commit. To release, raise `version`
 in `Cargo.toml`, and in [CHANGELOG.md](CHANGELOG.md) move the lines under Unreleased into that version's section and
-date it (`## [<version>] - YYYY-MM-DD`). That section becomes the release's notes on GitHub. Merge, and from an
-up-to-date `main`:
+date it (`## [<version>] - YYYY-MM-DD`). That section becomes the release's notes on GitHub. `--bump` does both:
+
+```bash
+cli/collect/release.sh --bump
+```
+
+It asks [Claude Code](https://docs.claude.com/en/docs/claude-code) (`claude -p`, with no tools) whether what changed
+since the last release's tag is breaking, a feature or a fix. Claude reads the lines under Unreleased, the commits and
+the diff of `cli/collect/` and `cli/stack/`. The script works out the version from that answer by semver. Before 1.0
+it follows Cargo's rule: a breaking change raises the minor, anything else the patch. It shows Claude's reason and
+asks, then writes `Cargo.toml`, `Cargo.lock` and the changelog. It commits nothing.
+`--bump-as breaking|feature|fix` skips Claude. It refuses when nothing changed since the tag, when Unreleased is
+empty, or when lines were added to the released version's section after it was tagged. Commit the bump, merge it, and
+from an up-to-date `main`:
 
 ```bash
 cli/collect/release.sh --publish
