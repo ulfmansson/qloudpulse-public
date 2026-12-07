@@ -537,9 +537,10 @@ since the last release's tag is breaking, a feature or a fix. Claude reads the l
 the diff of `cli/collect/` and `cli/stack/`. The script works out the version from that answer by semver. Before 1.0
 it follows Cargo's rule: a breaking change raises the minor, anything else the patch. It shows Claude's reason and
 asks, then writes `Cargo.toml`, `Cargo.lock` and the changelog. It commits nothing.
-`--bump-as breaking|feature|fix` skips Claude. It refuses when nothing changed since the tag, when Unreleased is
-empty, or when lines were added to the released version's section after it was tagged. Commit the bump, merge it, and
-from an up-to-date `main`:
+`--bump-as breaking|feature|fix` skips Claude. It counts from the newest release tag, so a version that was raised and
+dated but never released keeps its number unless the changes ask for more, and its lines join the new ones in one
+dated section. It refuses when nothing changed since the tag, when Unreleased is empty, or when lines were added to
+the released version's section after it was tagged. Commit the bump, merge it, and from an up-to-date `main`:
 
 ```bash
 cli/collect/release.sh --publish
