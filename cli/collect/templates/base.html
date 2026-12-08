@@ -20,6 +20,7 @@
     <div class="chips">
       <span class="chip lock" title="The UI answers only on this address, and only to requests that name it by address.">listening on <b class="mono">{{ head.bind }}</b></span>
       <span class="chip" title="Printed when the UI started. Without it every page answers 401.">session token <b class="mono">…{{ head.token_tail }}</b></span>
+      {% if let Some(c) = head.company %}<span class="chip" title="{{ c.title }}">company <b{% if !c.class.is_empty() %} class="{{ c.class }}"{% endif %}>{{ c.name }}</b>{% if !c.note.is_empty() %} · {{ c.note }}{% endif %}</span>{% endif %}
       <span class="chip" title="source_id in the config: names this client among several a company may run.">source_id <b class="mono">{{ head.source_id }}</b></span>
       <span class="chip" title="Names the pseudonym key without revealing it. A new key changes every pseudonym.">key fingerprint <b class="mono">{{ head.fingerprint }}</b></span>
     </div>

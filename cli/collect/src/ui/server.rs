@@ -700,14 +700,6 @@ mod tests {
     #[test]
     fn a_bundle_qloudpulse_has_links_to_where_it_is_followed() {
         let dir = tempfile::tempdir().unwrap().keep();
-        // The Bundles page says how an upload would sign in: from a file of the test's, never this machine's keychain.
-        // SAFETY: no other test reads QLOUDPULSE_CREDENTIALS_FILE, and each one setting it would set a missing file.
-        unsafe {
-            std::env::set_var(
-                qloudpulse_stack::credentials::FILE_VARIABLE,
-                dir.join("credentials.json"),
-            )
-        };
         let path = dir.join("c.toml");
         let config = format!(
             "{}\n[deliver.qloudpulse]\nendpoint = \"https://api.qloudpulse.com\"\n\n[deliver.command]\nargv = [\"true\"]\n",
@@ -758,6 +750,100 @@ mod tests {
             ),
             "{html}"
         );
+    }
+
+    /// A page of the UI over the starter config with `extra` after it, signed in as `sign_in` says.
+    #[cfg(feature = "upload")]
+    fn page_signed_in(
+        uri: &str,
+        extra: &str,
+        sign_in: fn(&str) -> anyhow::Result<crate::deliver::qloudpulse::SignIn>,
+    ) -> String {
+        let path = tempfile::tempdir().unwrap().keep().join("c.toml");
+        std::fs::write(&path, format!("{}\n{extra}", crate::config::starter())).unwrap();
+        let mut s = Shared::new(path, "127.0.0.1:7781".parse().unwrap(), vec![], None);
+        s.sign_in = sign_in;
+        let s = Arc::new(s);
+        body(call(router(s.clone()), get(uri, "127.0.0.1:7781", Some(&s.token))))
+    }
+
+    #[cfg(feature = "upload")]
+    #[test]
+    fn the_header_names_the_company_the_bundles_go_to() {
+        use crate::deliver::qloudpulse::SignIn;
+        let target = "[deliver.qloudpulse]\nendpoint = \"https://qloudpulse.example.com/api\"\n";
+        let page = page_signed_in("/analyze", target, |endpoint| {
+            assert_eq!(
+                endpoint, "https://qloudpulse.example.com/api",
+                "the target's own endpoint"
+            );
+            Ok(SignIn::Kept {
+                company: "acme".into(),
+                until: Some("17 Feb 2027".into()),
+            })
+        });
+        assert!(page.contains("company <b>acme</b></span>"), "{page}");
+        assert!(page.contains("kept on this machine, until 17 Feb 2027."), "{page}");
+        // Every page has the header.
+        for uri in ["/rules", "/bundles", "/runs"] {
+            let page = page_signed_in(uri, target, |_| {
+                Ok(SignIn::Env {
+                    company: Some("acme".into()),
+                })
+            });
+            assert!(page.contains("company <b>acme</b></span>"), "{uri}: {page}");
+        }
+        let page = page_signed_in("/runs", target, |_| Ok(SignIn::None));
+        assert!(
+            page.contains(r#"company <b class="bad">not signed in</b></span>"#),
+            "{page}"
+        );
+        let page = page_signed_in("/runs", target, |_| Ok(SignIn::Env { company: None }));
+        assert!(page.contains(r#"company <b class="warn">unknown</b></span>"#), "{page}");
+        let page = page_signed_in("/runs", target, |_| Err(anyhow::anyhow!("not https")));
+        assert!(page.contains(r#"company <b class="bad">unknown</b></span>"#), "{page}");
+        assert!(page.contains("not usable: not https"), "{page}");
+
+        // No qloudpulse target: a machine signed in to hosted qloudpulse still names its company, and says that no
+        // bundle goes there.
+        let page = page_signed_in("/runs", "", |endpoint| {
+            assert_eq!(endpoint, crate::config::QLOUDPULSE_ENDPOINT, "where `login` signs in");
+            Ok(SignIn::Kept {
+                company: "acme".into(),
+                until: None,
+            })
+        });
+        assert!(page.contains("company <b>acme</b> · not uploading</span>"), "{page}");
+        let page = page_signed_in("/runs", "", |_| Ok(SignIn::None));
+        assert!(
+            page.contains(r#"company <b class="muted">none</b> · not uploading</span>"#),
+            "{page}"
+        );
+    }
+
+    #[cfg(feature = "upload")]
+    #[test]
+    fn the_bundles_page_says_which_company_an_upload_signs_in_to() {
+        use crate::deliver::qloudpulse::SignIn;
+        let target = "[deliver.qloudpulse]\nendpoint = \"https://api.qloudpulse.com\"\n";
+        let page = page_signed_in("/bundles", target, |_| {
+            Ok(SignIn::Env {
+                company: Some("acme".into()),
+            })
+        });
+        assert!(page.contains("signed in to acme via QLOUDPULSE_TOKEN"), "{page}");
+        let page = page_signed_in("/bundles", target, |_| {
+            Ok(SignIn::Kept {
+                company: "acme".into(),
+                until: Some("17 Feb 2027".into()),
+            })
+        });
+        assert!(
+            page.contains("signed in to acme via `qloudpulse login`, until 17 Feb 2027"),
+            "{page}"
+        );
+        let page = page_signed_in("/bundles", target, |_| Ok(SignIn::None));
+        assert!(page.contains("not signed in: run `qloudpulse-collect login`"), "{page}");
     }
 
     #[test]

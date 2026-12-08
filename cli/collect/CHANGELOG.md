@@ -10,6 +10,13 @@ whose section has no date, or while Unreleased still has lines.
 
 ## [Unreleased]
 
+- **The local UI says which company the client collects for.** A `company` chip in the header, on every page, names
+  the qloudpulse company of the token an upload signs in with: `QLOUDPULSE_TOKEN`'s, else the one `login` kept. It
+  says `not signed in` when `[deliver.qloudpulse]` is set and neither is there; without that target it names the
+  company a `login` kept (or `none`) with `not uploading`, since no bundle goes there. The Bundles page now names the
+  company for a `QLOUDPULSE_TOKEN` too (`signed in to acme via QLOUDPULSE_TOKEN`). Only the company part of the
+  token is read; the token itself is never shown.
+
 ## [0.2.2] - 2026-12-08
 
 - `serde_json` 1.0.157 (was 1.0.154), for RUSTSEC-2026-0649, RUSTSEC-2026-0650 and the advisory on `bool` map keys

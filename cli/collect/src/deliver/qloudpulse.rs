@@ -75,6 +75,68 @@ pub fn token(endpoint: &str) -> Result<String> {
     )
 }
 
+/// How an upload would sign in, and to which company. Never the token.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SignIn {
+    /// `QLOUDPULSE_TOKEN`. `company` is `None` when the value is not shaped like a qloudpulse token, which
+    /// qloudpulse then refuses.
+    Env { company: Option<String> },
+    /// The token `login` kept on this machine, and the day it stops working.
+    Kept { company: String, until: Option<String> },
+    /// Neither: an unattended upload fails until one is there.
+    None,
+}
+
+impl SignIn {
+    /// The company the upload goes to, when it is known.
+    pub fn company(&self) -> Option<&str> {
+        match self {
+            SignIn::Env { company } => company.as_deref(),
+            SignIn::Kept { company, .. } => Some(company),
+            SignIn::None => None,
+        }
+    }
+}
+
+/// The company a qloudpulse token is for: `<company>` of `qpev_<company>.<id>.<secret>`. Nothing of the rest.
+pub fn company_of(token: &str) -> Option<&str> {
+    token::looks_like_token(token)
+        .then(|| token.strip_prefix("qpev_")?.split('.').next())
+        .flatten()
+}
+
+/// How an upload to `endpoint` would sign in, found the way [`token`] finds its token, without asking anything:
+/// `QLOUDPULSE_TOKEN`, else the token `login` kept.
+pub fn signed_in(endpoint: &str) -> Result<SignIn> {
+    let origin = login::origin(endpoint)?;
+    Ok(signed_in_with(std::env::var(TOKEN_ENV).ok(), || {
+        credentials::system().load(&origin, credentials::now())
+    }))
+}
+
+/// [`signed_in`] with the environment's value and the kept token given: `kept` is not called when `env` decides.
+pub fn signed_in_with(env: Option<String>, kept: impl FnOnce() -> Option<credentials::Saved>) -> SignIn {
+    if let Some(env) = env.map(|t| t.trim().to_string()).filter(|t| !t.is_empty()) {
+        return SignIn::Env {
+            company: company_of(&env).map(str::to_string),
+        };
+    }
+    match kept() {
+        Some(saved) => {
+            // A token kept before `login` kept its company still names it.
+            let company = Some(login::plain(&saved.company))
+                .filter(|c| !c.is_empty())
+                .or_else(|| company_of(&saved.token).map(str::to_string))
+                .unwrap_or_default();
+            SignIn::Kept {
+                company,
+                until: saved.expires_at.as_deref().and_then(credentials::day),
+            }
+        }
+        None => SignIn::None,
+    }
+}
+
 /// The page of the qloudpulse behind `endpoint` that follows each uploaded bundle: Settings, AWS, Offline collection,
 /// whose "Bundles arrived" lists the latest uploads by reference with what became of them (checked, replayed,
 /// refused). `https://app.qloudpulse.com/account/aws#aws-offline` for hosted qloudpulse.
@@ -217,6 +279,55 @@ mod tests {
             "http://127.0.0.1:8080/account/aws#aws-offline"
         );
         assert!(progress_page("http://api.example.test").is_err());
+    }
+
+    fn kept(company: &str, token: &str) -> Option<credentials::Saved> {
+        Some(credentials::Saved {
+            token: token.into(),
+            company: company.into(),
+            expires_at: Some("2027-02-17T08:01:00Z".into()),
+        })
+    }
+
+    #[test]
+    fn the_company_is_the_tokens_first_part_and_nothing_else() {
+        assert_eq!(company_of(TOKEN), Some("acme"));
+        assert_eq!(company_of("qpev_acme"), None);
+        assert_eq!(
+            company_of("acme.0a1b2c3d.abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQ"),
+            None
+        );
+        assert_eq!(company_of(""), None);
+    }
+
+    #[test]
+    fn sign_in_names_the_company_as_the_upload_would_find_it() {
+        // The environment wins, trimmed, and the kept token is not even read.
+        let env = signed_in_with(Some(format!(" {TOKEN}\n")), || panic!("the kept token is not read"));
+        assert_eq!(
+            env,
+            SignIn::Env {
+                company: Some("acme".into())
+            }
+        );
+        assert_eq!(
+            signed_in_with(Some("not-a-token".into()), || None),
+            SignIn::Env { company: None }
+        );
+        // A blank variable is no variable.
+        let k = signed_in_with(Some("  ".into()), || kept("Acme Inc", TOKEN));
+        assert_eq!(
+            k,
+            SignIn::Kept {
+                company: "Acme Inc".into(),
+                until: Some("17 Feb 2027".into())
+            }
+        );
+        assert_eq!(k.company(), Some("Acme Inc"));
+        // A token kept without its company: the token's own.
+        assert_eq!(signed_in_with(None, || kept("", TOKEN)).company(), Some("acme"));
+        assert_eq!(signed_in_with(None, || None), SignIn::None);
+        assert_eq!(SignIn::None.company(), None);
     }
 
     #[test]
