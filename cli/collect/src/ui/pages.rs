@@ -31,6 +31,8 @@ pub struct Head {
     pub version: &'static str,
     pub bind: String,
     pub token_tail: String,
+    /// For which qloudpulse company this client collects; `None` in a build without the upload, which has none.
+    pub company: Option<Company>,
     pub source_id: String,
     pub fingerprint: String,
     pub config_path: String,
@@ -65,6 +67,7 @@ fn head(s: &Shared, title: &'static str, active: &'static str, config: Option<&C
         version: VERSION,
         bind: s.bind.to_string(),
         token_tail: s.token[s.token.len() - 4..].to_string(),
+        company: config.and_then(|c| company(s, c)),
         source_id: config.map(|c| c.source_id.clone()).unwrap_or_else(|| "?".into()),
         fingerprint,
         config_path: s.config_path.display().to_string(),
@@ -77,6 +80,100 @@ fn head(s: &Shared, title: &'static str, active: &'static str, config: Option<&C
         refresh: false,
         newer: lock(&s.newer).clone(),
     }
+}
+
+/// The header's company: the qloudpulse company this client collects for, which is the company of the token its
+/// upload signs in with.
+pub struct Company {
+    /// The company, or what stands in for it: `not signed in`, `none`, `unknown`.
+    pub name: String,
+    /// The name's class: empty, `muted`, `warn` or `bad`.
+    pub class: &'static str,
+    /// After the name, when no bundle goes to qloudpulse: `not uploading`.
+    pub note: &'static str,
+    /// Where the name comes from, or what to do when there is none.
+    pub title: String,
+}
+
+/// For which company this client collects: the company of the token an upload to `[deliver.qloudpulse]` would sign
+/// in with. Without that target, the token kept for hosted qloudpulse (where `login` signs in) still names the
+/// company, with `not uploading`, since no bundle goes there.
+#[cfg(feature = "upload")]
+fn company(s: &Shared, config: &Config) -> Option<Company> {
+    use crate::deliver::qloudpulse::SignIn;
+    let target = config.deliver.qloudpulse.as_ref();
+    let endpoint = target.map_or(crate::config::QLOUDPULSE_ENDPOINT, |q| q.endpoint.as_str());
+    let chip = |name: &str, class, note, title: String| Company {
+        name: name.to_string(),
+        class,
+        note,
+        title,
+    };
+    let sign_in = match (s.sign_in)(endpoint) {
+        Ok(sign_in) => sign_in,
+        Err(e) => {
+            return Some(chip(
+                "unknown",
+                "bad",
+                "",
+                format!("The [deliver.qloudpulse] endpoint is not usable: {e:#}"),
+            ));
+        }
+    };
+    let from = match &sign_in {
+        SignIn::Env { .. } => "the token in QLOUDPULSE_TOKEN".to_string(),
+        SignIn::Kept { until, .. } => format!(
+            "the token `login` kept on this machine{}",
+            until.as_ref().map(|d| format!(", until {d}")).unwrap_or_default()
+        ),
+        SignIn::None => String::new(),
+    };
+    Some(match (sign_in.company(), target) {
+        (Some(c), Some(_)) => chip(
+            c,
+            "",
+            "",
+            format!("The qloudpulse company bundles are uploaded to: from {from}."),
+        ),
+        (Some(c), None) => chip(
+            c,
+            "",
+            "not uploading",
+            format!(
+                "Signed in to {c} with {from}, but the config has no [deliver.qloudpulse]: no bundle goes to \
+                 qloudpulse."
+            ),
+        ),
+        (None, _) if matches!(sign_in, SignIn::Env { .. }) => chip(
+            "unknown",
+            "warn",
+            if target.is_some() { "" } else { "not uploading" },
+            "QLOUDPULSE_TOKEN is set, but not shaped like a qloudpulse token (qpev_<company>.<id>.<secret>), so \
+             its company is not known."
+                .into(),
+        ),
+        (None, Some(_)) => chip(
+            "not signed in",
+            "bad",
+            "",
+            "Run `qloudpulse-collect login`, or set QLOUDPULSE_TOKEN: until then the upload to qloudpulse fails \
+             and is retried at each cycle."
+                .into(),
+        ),
+        (None, None) => chip(
+            "none",
+            "muted",
+            "not uploading",
+            "Not signed in to qloudpulse, and the config has no [deliver.qloudpulse]: no bundle goes to a \
+             qloudpulse company."
+                .into(),
+        ),
+    })
+}
+
+#[cfg(not(feature = "upload"))]
+fn company(_: &Shared, _: &Config) -> Option<Company> {
+    None
 }
 
 /// How the last finished cycle went.
@@ -1311,32 +1408,29 @@ pub struct TargetView {
 /// How an upload to `endpoint` would sign in, found the way the upload finds its token: `QLOUDPULSE_TOKEN`, else
 /// the token `login` kept. Says where the token comes from and for which company, never the token.
 #[cfg(feature = "upload")]
-fn sign_in_state(endpoint: &str) -> (String, &'static str) {
-    use qloudpulse_stack::{credentials, login};
-    if std::env::var(crate::deliver::qloudpulse::TOKEN_ENV).is_ok_and(|t| !t.trim().is_empty()) {
-        return ("signed in via QLOUDPULSE_TOKEN".into(), "ok");
-    }
-    let origin = match login::origin(endpoint) {
-        Ok(o) => o,
-        Err(e) => return (format!("the endpoint is not usable: {e:#}"), "bad"),
-    };
-    match credentials::system().load(&origin, credentials::now()) {
-        Some(saved) => {
-            let company = login::plain(&saved.company);
-            let until = saved
-                .expires_at
-                .as_deref()
-                .and_then(credentials::day)
-                .map(|d| format!(", until {d}"))
-                .unwrap_or_default();
-            let to = if company.is_empty() {
-                String::new()
-            } else {
-                format!(" to {company}")
-            };
-            (format!("signed in{to} via `qloudpulse login`{until}"), "ok")
+fn sign_in_state(s: &Shared, endpoint: &str) -> (String, &'static str) {
+    use crate::deliver::qloudpulse::SignIn;
+    let to = |company: &str| {
+        if company.is_empty() {
+            String::new()
+        } else {
+            format!(" to {company}")
         }
-        None => (
+    };
+    match (s.sign_in)(endpoint) {
+        Err(e) => (format!("the endpoint is not usable: {e:#}"), "bad"),
+        Ok(SignIn::Env { company: Some(c) }) => (format!("signed in{} via QLOUDPULSE_TOKEN", to(&c)), "ok"),
+        Ok(SignIn::Env { company: None }) => (
+            "signed in via QLOUDPULSE_TOKEN, which is not shaped like a qloudpulse token \
+             (qpev_<company>.<id>.<secret>), so its company is not known"
+                .into(),
+            "warn",
+        ),
+        Ok(SignIn::Kept { company, until }) => {
+            let until = until.map(|d| format!(", until {d}")).unwrap_or_default();
+            (format!("signed in{} via `qloudpulse login`{until}", to(&company)), "ok")
+        }
+        Ok(SignIn::None) => (
             "not signed in: run `qloudpulse-collect login` (or `qloudpulse login`), or set QLOUDPULSE_TOKEN. Until \
              then the qloudpulse delivery fails and is retried at each cycle."
                 .into(),
@@ -1346,7 +1440,7 @@ fn sign_in_state(endpoint: &str) -> (String, &'static str) {
 }
 
 #[cfg(not(feature = "upload"))]
-fn sign_in_state(_endpoint: &str) -> (String, &'static str) {
+fn sign_in_state(_: &Shared, _endpoint: &str) -> (String, &'static str) {
     (
         "this build has no qloudpulse upload: the delivery fails and is retried".into(),
         "bad",
@@ -1395,7 +1489,7 @@ struct BundlesView {
     delete_delivered: bool,
 }
 
-fn targets(config: &Config) -> Vec<TargetView> {
+fn targets(s: &Shared, config: &Config) -> Vec<TargetView> {
     let d = &config.deliver;
     let mut out = Vec::new();
     if let Some(s3) = &d.s3 {
@@ -1416,7 +1510,7 @@ fn targets(config: &Config) -> Vec<TargetView> {
         });
     }
     if let Some(q) = &d.qloudpulse {
-        let (state, state_class) = sign_in_state(&q.endpoint);
+        let (state, state_class) = sign_in_state(s, &q.endpoint);
         out.push(TargetView {
             name: "qloudpulse",
             detail: q.endpoint.clone(),
@@ -1519,7 +1613,7 @@ fn bundles_page(s: &Shared) -> Result<Response> {
         head: h,
         output_dir: config.output_dir.display().to_string(),
         keep: config.run.keep_bundles,
-        targets: targets(&config),
+        targets: targets(s, &config),
         progress: progress_page(&config),
         rows,
         gone,

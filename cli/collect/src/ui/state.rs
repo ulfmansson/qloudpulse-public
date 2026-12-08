@@ -115,6 +115,11 @@ pub struct Shared {
     pub run: Option<Mutex<RunLog>>,
     /// A newer release of the client, when `ui` found one: shown on every page.
     pub newer: Mutex<Option<String>>,
+    /// How an upload to an endpoint would sign in, for the company the header names: the machine's
+    /// `QLOUDPULSE_TOKEN` and kept token. A unit test is never signed in unless it sets its own, so no test reads
+    /// the keychain of the machine it runs on.
+    #[cfg(feature = "upload")]
+    pub sign_in: fn(&str) -> anyhow::Result<crate::deliver::qloudpulse::SignIn>,
 }
 
 impl Shared {
@@ -130,6 +135,10 @@ impl Shared {
             collector: Mutex::new(()),
             run: run.map(Mutex::new),
             newer: Mutex::new(None),
+            #[cfg(all(feature = "upload", not(test)))]
+            sign_in: crate::deliver::qloudpulse::signed_in,
+            #[cfg(all(feature = "upload", test))]
+            sign_in: |_| Ok(crate::deliver::qloudpulse::SignIn::None),
         }
     }
 

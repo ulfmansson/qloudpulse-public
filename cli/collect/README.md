@@ -331,6 +331,10 @@ qloudpulse-collect run --ui
   waits, the strip shows how the last cycle went, with its bundle, and the next run in UTC and in your browser's
   time, with a countdown. It keeps itself current by asking the UI's own address; **Collect sample now** shows the
   same progress.
+- **The company** in the header is the qloudpulse company bundles are uploaded to: the company of the token an upload
+  signs in with (`QLOUDPULSE_TOKEN`, else the one `login` kept), never the token itself. It says `not signed in`
+  when `[deliver.qloudpulse]` is set and there is no token, and `not uploading` after the name when the config has no
+  `[deliver.qloudpulse]`. A build without the upload shows none.
 - **Links to qloudpulse** in the header open the app and its page of collectors (`/account/aws`) in a new tab. They
   send no referrer, so nothing about this UI reaches qloudpulse, and the page itself still contacts only its own
   address. `app_url` in the config names another app (a self-hosted qloudpulse); `app_url = ""` removes the links.

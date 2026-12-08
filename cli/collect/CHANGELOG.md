@@ -24,6 +24,12 @@ whose section has no date, or while Unreleased still has lines.
 - **A Kubernetes example**, [`kubernetes/qloudpulse-collect.yaml`](kubernetes/qloudpulse-collect.yaml): `run --ui` as a
   Deployment, with the config from a ConfigMap, the key and view token from a Secret, its state on a volume and the
   UI behind `kubectl port-forward`. The README's "In Kubernetes" has the steps.
+- **The local UI says which company the client collects for.** A `company` chip in the header, on every page, names
+  the qloudpulse company of the token an upload signs in with: `QLOUDPULSE_TOKEN`'s, else the one `login` kept. It
+  says `not signed in` when `[deliver.qloudpulse]` is set and neither is there; without that target it names the
+  company a `login` kept (or `none`) with `not uploading`, since no bundle goes there. The Bundles page now names the
+  company for a `QLOUDPULSE_TOKEN` too (`signed in to acme via QLOUDPULSE_TOKEN`). Only the company part of the
+  token is read; the token itself is never shown.
 
 ## [0.2.2] - 2026-12-08
 
