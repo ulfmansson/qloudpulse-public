@@ -536,6 +536,7 @@ fn private_dir(base: &Path, name: &str) -> Result<PathBuf> {
     let mut last = None;
     for _ in 0..8 {
         let dir = base.join(format!("{name}-update-{}", random_name()));
+        #[cfg_attr(not(unix), allow(unused_mut))] // only Unix sets a mode on it
         let mut builder = std::fs::DirBuilder::new();
         #[cfg(unix)]
         std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
