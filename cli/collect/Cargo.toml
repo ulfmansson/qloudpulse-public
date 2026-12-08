@@ -42,7 +42,8 @@ serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 sha2 = "0.11"
 tar = "0.4"
-tokio = { version = "1", features = ["rt", "time", "net"] }
+# signal: SIGTERM and SIGINT stop `run` and `ui` (src/stop.rs); in a container the client is PID 1.
+tokio = { version = "1", features = ["rt", "time", "net", "signal"] }
 toml = "1.2"
 ureq = "3.5"
 url = "2"
