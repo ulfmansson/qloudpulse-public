@@ -25,11 +25,12 @@ Usage: cli/collect/release.sh [--targets "<target> ..."] [--out <dir>] [--skip-t
   --reproduce   --compare with the SHA256SUMS of the published release of this version; HEAD has to be its tag
                 (git switch --detach qloudpulse-collect-<version>), and cli/collect/ unchanged
   --bump        build nothing; raise the version for the next release. Claude Code (claude -p) reads what changed
-                since the tag of the version in Cargo.toml (the lines under Unreleased, the commits and the diff of
-                cli/collect/ and cli/stack/) and says whether it is breaking, a feature or a fix; the script works out
-                the version from that by semver (before 1.0 Cargo's rule: breaking raises the minor, anything else the
-                patch), asks, and writes it into Cargo.toml and Cargo.lock and moves Unreleased into the version's dated
-                section of CHANGELOG.md. Nothing is committed: commit, merge, then --publish
+                since the newest release tag (the lines under Unreleased, the commits and the diff of cli/collect/ and
+                cli/stack/) and says whether it is breaking, a feature or a fix; the script works out the version from
+                that by semver (before 1.0 Cargo's rule: breaking raises the minor, anything else the patch), asks, and
+                writes it into Cargo.toml and Cargo.lock and moves Unreleased into the version's dated section of
+                CHANGELOG.md. A version raised and dated before but never released keeps its number unless the changes
+                ask for more, and its lines join the new ones. Nothing is committed: commit, merge, then --publish
   --bump-as     --bump with the kind of change named here instead of asked of Claude
   --publish     build nothing; check origin/main may be released and push the tag qloudpulse-collect-<version>, which
                 starts the release workflow on GitHub. The workflow builds, attests and publishes
@@ -318,6 +319,24 @@ it from source, and build it without the upload:
 EOF
 }
 
+# --bump: what a release is built from (cli/stack is built in too, its sign-in), and what Claude is told the client is.
+BUMP_PATHS=("$CLI" "$CLI/../stack")
+BUMP_ABOUT="qloudpulse-collect, a command-line client that customers install and run on their own machines: it
+collects cloud cost data with their own credentials into a bundle they inspect, redact and deliver."
+BUMP_INTERFACE="its commands, flags, exit codes and output; the config file qloudpulse-collect.toml and its keys and
+defaults; environment variables; which files it reads and writes, where, and with what permissions; the bundle format
+and what a bundle holds; what is delivered where; the install scripts and the update command; the local UI's pages
+and links."
+
+version_gt() { # a b: whether MAJOR.MINOR.PATCH version a is above b
+  local a1 a2 a3 b1 b2 b3
+  IFS=. read -r a1 a2 a3 <<<"$1"
+  IFS=. read -r b1 b2 b3 <<<"$2"
+  if [ "$a1" -ne "$b1" ]; then [ "$a1" -gt "$b1" ]; return; fi
+  if [ "$a2" -ne "$b2" ]; then [ "$a2" -gt "$b2" ]; return; fi
+  [ "$a3" -gt "$b3" ]
+}
+
 next_version() { # version kind: the version after it by semver. Before 1.0 the minor stands for the major, as Cargo
   # reads it (0.2.x and 0.3.x are not compatible): a breaking change raises the minor, anything else the patch.
   local major minor patch
@@ -330,36 +349,64 @@ next_version() { # version kind: the version after it by semver. Before 1.0 the 
   esac
 }
 
-classify_changes() { # work-dir: asks Claude Code what kind of change everything since $TAG is; prints the kind,
-  # then the reason on one line. Claude gets no tools: it reads only what is piped in, and decides nothing but the
-  # kind. The version is worked out from that here, by next_version.
+merge_entries() { # file...: the entries of changelog sections as one section, the first file's first. Subsections
+  # ("### Added", "### Fixed", ...) of the same name become one, in Keep a Changelog's order; text before the first
+  # subsection comes first.
+  awk '
+    BEGIN {
+      n = split("Added Changed Deprecated Removed Fixed Security", order, " ")
+      for (i = 1; i <= n; i++) rank[order[i]] = i
+    }
+    # Blank lines inside the entries of one file are kept, not those around them or between two files.
+    FNR == 1 { s = ""; had = 0; gap = 0 }
+    /^### / {
+      s = substr($0, 5); had = 0; gap = 0
+      if (!(s in seen)) { seen[s] = 1; names[++m] = s; if (!(s in rank)) rank[s] = 100 + m }
+      next
+    }
+    /^[[:space:]]*$/ { if (had) gap = 1; next }
+    { if (gap) body[s] = body[s] "\n"; gap = 0; had = 1; body[s] = body[s] $0 "\n" }
+    END {
+      for (i = 2; i <= m; i++) for (j = i; j > 1 && rank[names[j]] < rank[names[j - 1]]; j--) {
+        t = names[j]; names[j] = names[j - 1]; names[j - 1] = t
+      }
+      out = body[""]
+      for (i = 1; i <= m; i++) if (body[names[i]] != "") out = out (out != "" ? "\n" : "") "### " names[i] "\n\n" body[names[i]]
+      printf "%s", out
+    }
+  ' "$@"
+}
+
+claude_said() { # answer: what claude -p --output-format json said, or the start of whatever came instead
+  jq -r '.result // empty' <<<"$1" 2>/dev/null | grep . || echo "$1" | head -c 500
+}
+
+classify_changes() { # work-dir: asks Claude Code what kind of change everything since $LAST_TAG is; prints the
+  # kind, then the reason on one line. Claude gets no tools: it reads only what is piped in, and decides nothing but
+  # the kind. The version is worked out from that here, by next_version.
   local work=$1 schema prompt answer kind reason
   command -v claude >/dev/null \
     || fail "--bump asks Claude Code (claude) what kind of change this is; install it, or name the kind with --bump-as breaking|feature|fix"
   command -v jq >/dev/null || fail "--bump needs jq to read Claude's answer"
   {
-    printf '# CHANGELOG.md: the lines under Unreleased, which become the release notes of the next version\n\n'
-    changelog_section Unreleased
-    printf '\n# Commits since %s that change cli/collect/ or cli/stack/\n\n' "$TAG"
-    git -C "$ROOT" log --no-merges --format='- %s%n%w(0,2,2)%b' "$TAG..HEAD" -- "$CLI" "$CLI/../stack"
-    printf '\n# Files changed since %s\n\n' "$TAG"
-    git -C "$ROOT" diff --stat=160 "$TAG..HEAD" -- "$CLI" "$CLI/../stack"
+    printf '# CHANGELOG.md: the lines that become the release notes of the next version\n\n'
+    cat "$work/notes"
+    printf '\n# Commits since %s\n\n' "$LAST_TAG"
+    git -C "$ROOT" log --no-merges --format='- %s%n%w(0,2,2)%b' "$LAST_TAG..HEAD" -- "${BUMP_PATHS[@]}"
+    printf '\n# Files changed since %s\n\n' "$LAST_TAG"
+    git -C "$ROOT" diff --stat=160 "$LAST_TAG..HEAD" -- "${BUMP_PATHS[@]}"
   } >"$work/input"
   # The diff last, cut to a size a prompt takes; the changelog and the commits above say what it is for. From a file,
   # not a pipe into head: head closing the pipe early would fail git diff, and with it the script (pipefail).
-  git -C "$ROOT" diff "$TAG..HEAD" -- "$CLI" "$CLI/../stack" ":(exclude)$CLI/Cargo.lock" >"$work/diff"
-  printf '\n# The diff since %s (at most 200000 bytes of it)\n\n' "$TAG" >>"$work/input"
+  git -C "$ROOT" diff "$LAST_TAG..HEAD" -- "${BUMP_PATHS[@]}" ":(exclude)$CLI/Cargo.lock" >"$work/diff"
+  printf '\n# The diff since %s (at most 200000 bytes of it)\n\n' "$LAST_TAG" >>"$work/input"
   head -c 200000 "$work/diff" >>"$work/input"
   schema='{"type":"object","properties":{"kind":{"type":"string","enum":["breaking","feature","fix"]},"reason":{"type":"string"}},"required":["kind","reason"],"additionalProperties":false}'
-  prompt="You decide the semantic version bump of the next release of qloudpulse-collect, a command-line client that
-customers install and run on their own machines: it collects cloud cost data with their own credentials into a bundle
-they inspect, redact and deliver. The last release is $VERSION (tag $TAG). Stdin holds what changed since: the
-changelog lines that become the release notes, the commits, the files changed and the diff.
+  prompt="You decide the semantic version bump of the next release of $BUMP_ABOUT The last release is $LAST (tag
+$LAST_TAG). Stdin holds what changed since: the changelog lines that become the release notes, the commits, the
+files changed and the diff.
 
-The client's public interface is everything a user, or a script of theirs, relies on: its commands, flags, exit codes
-and output; the config file qloudpulse-collect.toml and its keys and defaults; environment variables; which files it
-reads and writes, where, and with what permissions; the bundle format and what a bundle holds; what is delivered
-where; the install scripts and the update command; the local UI's pages and links.
+The client's public interface is everything a user, or a script or pipeline of theirs, relies on: $BUMP_INTERFACE
 
 Answer with the most significant kind among all the changes:
 - breaking: someone who upgrades has to change something (their config, a flag, a script, where they keep a file),
@@ -371,12 +418,12 @@ sentences that name the change that decided the kind."
   # In the work directory, so no project's CLAUDE.md or settings come with it; no tools, no MCP servers, no session.
   answer=$(cd "$work" && claude -p --tools "" --strict-mcp-config --no-session-persistence \
     ${BUMP_MODEL:+--model "$BUMP_MODEL"} --output-format json --json-schema "$schema" "$prompt" <"$work/input") \
-    || fail "claude -p failed: $(echo "$answer" | head -c 500)"
+    || fail "claude -p failed: $(claude_said "$answer")"
   kind=$(jq -r '.structured_output.kind // empty' <<<"$answer" 2>/dev/null || true)
   reason=$(jq -r '.structured_output.reason // empty' <<<"$answer" 2>/dev/null || true)
   case "$kind" in
     breaking | feature | fix) ;;
-    *) fail "Claude named no kind of change; name it with --bump-as breaking|feature|fix. It answered: $(echo "$answer" | head -c 500)" ;;
+    *) fail "Claude named no kind of change; name it with --bump-as breaking|feature|fix. It answered: $(claude_said "$answer")" ;;
   esac
   printf '%s\n%s\n' "$kind" "$(echo "$reason" | tr '\n' ' ')"
 }
@@ -387,66 +434,113 @@ replace_file() { # file new-contents-file: in place, so the file keeps its mode
 }
 
 if [ $BUMP -eq 1 ]; then
-  # The version in Cargo.toml has to be released already, and found here by its tag: the tag is where "what changed"
-  # starts from.
-  git -C "$ROOT" rev-parse -q --verify "refs/tags/$TAG^{commit}" >/dev/null \
-    || fail "no tag $TAG here: if $VERSION is not released yet, publish it as it is ($0 --publish); else fetch the tags (git fetch --tags origin)"
+  PREFIX=${TAG%"$VERSION"}
+  CRATE=$(sed -n 's/^name = "\(.*\)"$/\1/p' "$CLI/Cargo.toml" | head -1)
+  # Changes count from the newest release tag HEAD has. The version in Cargo.toml is that release's, or one raised
+  # and dated since that was never published (PENDING): its section and Unreleased then go out together as the next.
+  LAST_TAG=$(git -C "$ROOT" describe --tags --abbrev=0 --match "$PREFIX[0-9]*" HEAD 2>/dev/null) \
+    || fail "no ${PREFIX}<version> tag here to count the changes from; fetch the tags (git fetch --tags origin)"
+  LAST=${LAST_TAG#"$PREFIX"}
+  PENDING=""
+  if [ "$LAST" != "$VERSION" ]; then
+    version_gt "$VERSION" "$LAST" || fail "Cargo.toml has $VERSION, not above the newest release tag here, $LAST_TAG"
+    # Released, with its tag not fetched here: counting from the older tag would put released lines in the next notes.
+    if git -C "$ROOT" ls-remote --exit-code --tags origin "refs/tags/$TAG" >/dev/null 2>&1; then
+      fail "$TAG is on origin but not here; fetch the tags first (git fetch --tags origin)"
+    fi
+    PENDING=$VERSION
+  fi
   [ -z "$(git -C "$ROOT" status --porcelain -- "$CLI/Cargo.toml" "$CLI/Cargo.lock" "$CHANGELOG")" ] \
     || fail "Cargo.toml, Cargo.lock or CHANGELOG.md in $CLI have changes; commit or undo them first, --bump writes all three"
-  if [ "$(git -C "$ROOT" rev-list --count "$TAG..HEAD" -- "$CLI" "$CLI/../stack")" -eq 0 ]; then
-    echo "Nothing in cli/collect/ or cli/stack/ changed since $TAG: nothing to release."
+  if [ "$(git -C "$ROOT" rev-list --count "$LAST_TAG..HEAD" -- "${BUMP_PATHS[@]}")" -eq 0 ]; then
+    echo "Nothing the release is built from changed since $LAST_TAG: nothing to release."
     exit 0
   fi
-  # Lines added to the released section after it was tagged would be left out of the next release's notes.
-  work=$(mktemp -d "${TMPDIR:-/tmp}/qloudpulse-collect-bump.XXXXXX")
+  work=$(mktemp -d "${TMPDIR:-/tmp}/$CRATE-bump.XXXXXX")
   trap 'rm -rf "$work"' EXIT
-  git -C "$CLI" show "$TAG:./CHANGELOG.md" >"$work/CHANGELOG.released.md"
-  [ "$(changelog_section "$VERSION" "$work/CHANGELOG.released.md")" = "$(changelog_section "$VERSION")" ] \
-    || fail "CHANGELOG.md's $VERSION section changed since $TAG was tagged; what is new goes under Unreleased: move it there first"
-  case "$(changelog_section Unreleased)" in
+  # Lines added to the released section after it was tagged would be left out of the next release's notes.
+  git -C "$CLI" show "$LAST_TAG:./CHANGELOG.md" >"$work/CHANGELOG.released.md"
+  [ "$(changelog_section "$LAST" "$work/CHANGELOG.released.md")" = "$(changelog_section "$LAST")" ] \
+    || fail "CHANGELOG.md's $LAST section changed since $LAST_TAG was tagged; what is new goes under Unreleased: move it there first"
+  changelog_section Unreleased >"$work/unreleased"
+  case "$(cat "$work/unreleased")" in
     *"- "*) ;;
-    *) fail "CHANGELOG.md has nothing under Unreleased, which would be the release's notes; add a line for each change since $TAG first" ;;
+    *)
+      [ -z "$PENDING" ] \
+        || fail "$PENDING is dated, not released, and nothing is under Unreleased: publish it as it is ($0 --publish)"
+      fail "CHANGELOG.md has nothing under Unreleased, which would be the release's notes; add a line for each change since $LAST_TAG first"
+      ;;
   esac
+  : >"$work/pending"
+  if [ -n "$PENDING" ]; then
+    next=$(awk '$0 == "## [Unreleased]" { on = 1; next } on && /^## / { print; exit }' "$CHANGELOG")
+    case "$next" in
+      "## [$PENDING]"*) ;;
+      *) fail "CHANGELOG.md's section after Unreleased is not $PENDING's (it is '$next'); put $PENDING's section there first" ;;
+    esac
+    changelog_section "$PENDING" >"$work/pending"
+  fi
+  merge_entries "$work/unreleased" "$work/pending" >"$work/notes"
 
   if [ -n "$BUMP_AS" ]; then
     KIND=$BUMP_AS
     REASON="named with --bump-as"
   else
-    say "Asking Claude what kind of change $TAG..HEAD is"
+    say "Asking Claude what kind of change $LAST_TAG..HEAD is"
     { read -r KIND; read -r REASON; } < <(classify_changes "$work")
     [ -n "$KIND" ] || exit 1
   fi
-  NEW=$(next_version "$VERSION" "$KIND")
+  NEW=$(next_version "$LAST" "$KIND")
+  # A version raised by hand before stays, unless the changes since ask for more.
+  if [ -n "$PENDING" ] && ! version_gt "$NEW" "$PENDING"; then NEW=$PENDING; fi
   TODAY=$(date +%Y-%m-%d)
-  printf '\n%s: %s\n\nRaise qloudpulse-collect %s to %s, and date CHANGELOG.md'"'"'s Unreleased lines as [%s] - %s? [y/N] ' \
-    "$KIND" "$REASON" "$VERSION" "$NEW" "$NEW" "$TODAY"
+  printf '\n%s: %s\n\n' "$KIND" "$REASON"
+  [ -z "$PENDING" ] \
+    || printf '%s is in Cargo.toml and dated in CHANGELOG.md, but was never released (no tag %s): the release after %s is %s.\n' \
+      "$PENDING" "$TAG" "$LAST" "$NEW"
+  printf 'Make it %s %s: the lines under Unreleased%s become [%s] - %s? [y/N] ' \
+    "$CRATE" "$NEW" "${PENDING:+ and under $PENDING}" "$NEW" "$TODAY"
   read -r answer || answer=""
   [ "$answer" = y ] || [ "$answer" = Y ] || fail "nothing changed"
 
-  awk -v old="$VERSION" -v new="$NEW" '
-    !done && $0 == "version = \"" old "\"" { $0 = "version = \"" new "\""; done = 1 }
-    { print }
-  ' "$CLI/Cargo.toml" >"$work/Cargo.toml"
-  replace_file "$CLI/Cargo.toml" "$work/Cargo.toml"
-  # Only this crate's own entry in Cargo.lock: the version line right after its name.
-  awk -v old="$VERSION" -v new="$NEW" '
-    own { if ($0 == "version = \"" old "\"") $0 = "version = \"" new "\""; own = 0 }
-    $0 == "name = \"qloudpulse-collect\"" { own = 1 }
-    { print }
-  ' "$CLI/Cargo.lock" >"$work/Cargo.lock"
-  replace_file "$CLI/Cargo.lock" "$work/Cargo.lock"
-  awk -v new="$NEW" -v day="$TODAY" '
-    $0 == "## [Unreleased]" { print; print ""; print "## [" new "] - " day; next }
-    { print }
-  ' "$CHANGELOG" >"$work/CHANGELOG.md"
+  if [ "$NEW" != "$VERSION" ]; then
+    awk -v old="$VERSION" -v new="$NEW" '
+      !done && $0 == "version = \"" old "\"" { $0 = "version = \"" new "\""; done = 1 }
+      { print }
+    ' "$CLI/Cargo.toml" >"$work/Cargo.toml"
+    replace_file "$CLI/Cargo.toml" "$work/Cargo.toml"
+    # Only this crate's own entry in Cargo.lock: the version line right after its name.
+    awk -v name="$CRATE" -v old="$VERSION" -v new="$NEW" '
+      own { if ($0 == "version = \"" old "\"") $0 = "version = \"" new "\""; own = 0 }
+      $0 == "name = \"" name "\"" { own = 1 }
+      { print }
+    ' "$CLI/Cargo.lock" >"$work/Cargo.lock"
+    replace_file "$CLI/Cargo.lock" "$work/Cargo.lock"
+  fi
+  # Unreleased stays, empty; the new section follows it with the entries, and PENDING's old section goes.
+  {
+    awk '{ print } $0 == "## [Unreleased]" { exit }' "$CHANGELOG"
+    printf '\n## [%s] - %s\n\n' "$NEW" "$TODAY"
+    cat "$work/notes"
+    echo
+    awk -v skip="$PENDING" '
+      state == 2 { print; next }
+      state == 0 { if ($0 == "## [Unreleased]") state = 1; next }
+      state == 1 && (/^## / || /^\[[^]]*\]: /) {
+        if (skip != "" && index($0, "## [" skip "]") == 1) { state = 3; next }
+        state = 2; print; next
+      }
+      state == 3 && (/^## / || /^\[[^]]*\]: /) { state = 2; print; next }
+    ' "$CHANGELOG"
+  } >"$work/CHANGELOG.md"
   replace_file "$CHANGELOG" "$work/CHANGELOG.md"
 
   grep -qxF "version = \"$NEW\"" "$CLI/Cargo.toml" || fail "Cargo.toml was not changed to $NEW"
-  grep -A1 -xF 'name = "qloudpulse-collect"' "$CLI/Cargo.lock" | grep -qxF "version = \"$NEW\"" \
+  grep -A1 -xF "name = \"$CRATE\"" "$CLI/Cargo.lock" | grep -qxF "version = \"$NEW\"" \
     || fail "Cargo.lock was not changed to $NEW"
   VERSION=$NEW
   check_changelog
-  printf '\nRaised to %s in Cargo.toml, Cargo.lock and CHANGELOG.md; nothing is committed:\n\n' "$NEW"
+  printf '\n%s is %s in Cargo.toml, Cargo.lock and CHANGELOG.md; nothing is committed:\n\n' "$CRATE" "$NEW"
   git -C "$ROOT" --no-pager diff --stat -- "$CLI/Cargo.toml" "$CLI/Cargo.lock" "$CHANGELOG"
   printf '\nCommit it, merge it into main, and from an up-to-date main:\n  %s --publish\n' "$0"
   exit 0
