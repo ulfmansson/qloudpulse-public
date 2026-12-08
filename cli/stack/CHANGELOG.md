@@ -20,6 +20,9 @@ whose section has no date, or while Unreleased still has lines.
 - `cookie` 0.18.3, for RUSTSEC-2026-0594 (private cookie nonces could repeat in a process that forks). It comes in
   through `ureq`'s cookie store.
 - `url` 2.5.9, for RUSTSEC-2026-0592.
+- `serde_json` 1.0.157 (was 1.0.154), for RUSTSEC-2026-0649, RUSTSEC-2026-0650 and the advisory on `bool` map keys
+  published with them on 2026-12-06. The first two need serde_json's `raw_value` feature, which the CLI does not turn
+  on, and it has no map keyed by `bool`; nothing the CLI does changes.
 - **Signed build provenance is required, in the install scripts and in `update`: nothing is installed without it.**
   `gh` has to confirm that this repository's release workflow built the archive (or, for `update`, the install
   script), at the release's tag: `gh` installed, recent enough to have `gh attestation`, and signed in or given

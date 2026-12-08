@@ -10,6 +10,10 @@ whose section has no date, or while Unreleased still has lines.
 
 ## [Unreleased]
 
+- `serde_json` 1.0.157 (was 1.0.154), for RUSTSEC-2026-0649, RUSTSEC-2026-0650 and the advisory on `bool` map keys
+  published with them on 2026-12-06. The first two need serde_json's `raw_value` feature, which the client does not
+  turn on, and it has no map keyed by `bool`; nothing the client does changes.
+
 ## [0.2.1] - 2026-12-06
 
 - `anyhow` 1.0.105 (was 1.0.104), a patch release of the crate the client's errors are built with. Nothing the
