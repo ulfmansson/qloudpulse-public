@@ -524,35 +524,36 @@ the rest. `pack` refuses to write a bundle that still holds keys, tokens, passwo
 ## Releasing
 
 Releases are built on GitHub's runners by [`.github/workflows/cli-collect-release.yml`](../../.github/workflows/cli-collect-release.yml),
-never on a laptop, so that each archive's provenance names a public workflow and commit. To release, raise `version`
-in `Cargo.toml`, and in [CHANGELOG.md](CHANGELOG.md) move the lines under Unreleased into that version's section and
-date it (`## [<version>] - YYYY-MM-DD`). That section becomes the release's notes on GitHub. `--bump` does both:
-
-```bash
-cli/collect/release.sh --bump
-```
-
-It asks [Claude Code](https://docs.claude.com/en/docs/claude-code) (`claude -p`, with no tools) whether what changed
-since the last release's tag is breaking, a feature or a fix. Claude reads the lines under Unreleased, the commits and
-the diff of `cli/collect/` and `cli/stack/`. The script works out the version from that answer by semver. Before 1.0
-it follows Cargo's rule: a breaking change raises the minor, anything else the patch. It shows Claude's reason and
-asks, then writes `Cargo.toml`, `Cargo.lock` and the changelog. It commits nothing.
-`--bump-as breaking|feature|fix` skips Claude. It counts from the newest release tag, so a version that was raised and
-dated but never released keeps its number unless the changes ask for more, and its lines join the new ones in one
-dated section. It refuses when nothing changed since the tag, when Unreleased is empty, or when lines were added to
-the released version's section after it was tagged. Commit the bump, merge it, and from an up-to-date `main`:
+never on a laptop, so that each archive's provenance names a public workflow and commit. To release, from an
+up-to-date `main`:
 
 ```bash
 cli/collect/release.sh --publish
 ```
 
-That builds nothing. It checks that `HEAD` is `origin/main`, that the changelog has the version's section, dated,
-and nothing left under Unreleased, and that the version is not released yet. Then it
-pushes the tag `qloudpulse-collect-<version>`. The tag starts the workflow, which checks the same again, runs
-`cargo test --locked`, builds every target with `release.sh`, runs the two Windows `.exe` files on Windows x86_64 and
-Windows on ARM, builds every target a second time on another runner and checks that the binaries are the same, writes
-the SBOM and `SHA256SUMS`, signs provenance for every archive and binary, and publishes the release. Watch
-it with `gh run list -R ulfmansson/qloudpulse-public --workflow cli-collect-release.yml`.
+When the version in `Cargo.toml` is released already, or [CHANGELOG.md](CHANGELOG.md) has lines under Unreleased,
+`--publish` raises the version first. It asks [Claude Code](https://docs.claude.com/en/docs/claude-code) (`claude -p`,
+with no tools) whether what changed in `cli/collect/` and `cli/stack/` since the last release's tag is breaking, a
+feature or a fix. Claude reads the lines under Unreleased, the commits and the diff. The script works out the version
+from that answer by semver. Before 1.0 it follows Cargo's rule: a breaking change raises the minor, anything else the
+patch. It shows Claude's reason and asks once. On yes it writes the version into `Cargo.toml` and `Cargo.lock`, moves
+the lines under Unreleased into the version's dated section of the changelog, and commits that to `main` as
+`cli/collect: release <version>`. Then it pushes `main` and the tag together, so either both land or neither does. The
+changelog section becomes the release's notes on GitHub. `--bump-as breaking|feature|fix` names the kind instead of
+asking Claude.
+
+A version that was raised and dated but never released keeps its number unless the changes ask for more, and its lines
+join the new ones in one section. `--publish` refuses when lines were added to the released version's section after it
+was tagged: they go under Unreleased. To put the new version through a pull request instead, `--bump` writes the same
+three files and commits nothing; merge it, then `--publish` tags it as it is.
+
+`--publish` builds nothing. After any raise, it checks that `HEAD` is `origin/main`, that the changelog has the
+version's section, dated, and nothing left under Unreleased, and that the version is not released yet. Then it pushes
+the tag `qloudpulse-collect-<version>`. The tag starts the workflow, which checks the same again, runs `cargo test
+--locked`, builds every target with `release.sh`, runs the two Windows `.exe` files on Windows x86_64 and Windows on
+ARM, builds every target a second time on another runner and checks that the binaries are the same, writes the SBOM and
+`SHA256SUMS`, signs provenance for every archive and binary, and publishes the release. Watch it with `gh run list -R
+ulfmansson/qloudpulse-public --workflow cli-collect-release.yml`.
 
 The workflow also builds every target, without signing or publishing, on each pull request that changes `cli/collect/` or `cli/stack/`.
 Every action in it is pinned by commit, and every build image (in `release.sh`) by digest.

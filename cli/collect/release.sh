@@ -30,10 +30,14 @@ Usage: cli/collect/release.sh [--targets "<target> ..."] [--out <dir>] [--skip-t
                 that by semver (before 1.0 Cargo's rule: breaking raises the minor, anything else the patch), asks, and
                 writes it into Cargo.toml and Cargo.lock and moves Unreleased into the version's dated section of
                 CHANGELOG.md. A version raised and dated before but never released keeps its number unless the changes
-                ask for more, and its lines join the new ones. Nothing is committed: commit, merge, then --publish
-  --bump-as     --bump with the kind of change named here instead of asked of Claude
+                ask for more, and its lines join the new ones. Nothing is committed. --publish does all this itself; --bump is
+                for raising the version in a pull request instead
+  --bump-as     the kind of change, breaking, feature or fix, instead of asking Claude (alone, it is --bump)
   --publish     build nothing; check origin/main may be released and push the tag qloudpulse-collect-<version>, which
-                starts the release workflow on GitHub. The workflow builds, attests and publishes
+                starts the release workflow on GitHub. The workflow builds, attests and publishes. When the version
+                is released already, or CHANGELOG.md has lines under Unreleased, it first raises the version as
+                --bump does and commits that to main as "cli/collect: release <version>"; main and the tag are then
+                pushed together, or neither
   --finish      write SHA256SUMS and notes.md for the archives already in <dir> (the release workflow, once every
                 target is built)
   --check-changelog
@@ -90,7 +94,7 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --publish) PUBLISH=1 ;;
     --bump) BUMP=1 ;;
-    --bump-as) BUMP=1; BUMP_AS=${2:?--bump-as needs breaking, feature or fix}; shift ;;
+    --bump-as) BUMP_AS=${2:?--bump-as needs breaking, feature or fix}; shift ;;
     --finish) FINISH=${2:?--finish needs a directory}; shift ;;
     --skip-tests) SKIP_TESTS=1 ;;
     --check-changelog) CHECK_CHANGELOG=1 ;;
@@ -142,8 +146,10 @@ if [ $PUBLISH -eq 1 ] || [ $BUMP -eq 1 ]; then
   [ "$TARGETS" = "$ALL_TARGETS" ] && [ -z "$OUT" ] && [ $SKIP_TESTS -eq 0 ] && [ -z "$COMPARE" ] && [ $REPRODUCE -eq 0 ] \
     || fail "--publish and --bump build nothing, so they take no --targets, --out, --skip-tests, --compare or --reproduce"
   [ $PUBLISH -eq 0 ] || [ $BUMP -eq 0 ] \
-    || fail "--bump and --publish are two steps: --bump, commit and merge the new version, then --publish from main"
+    || fail "--publish raises the version itself when it has to; --bump is for raising it in a pull request instead"
 fi
+# --bump-as alone is --bump; with --publish it names the kind of change the release asks Claude about.
+[ -z "$BUMP_AS" ] || [ $PUBLISH -eq 1 ] || BUMP=1
 case "$BUMP_AS" in
   "" | breaking | feature | fix) ;;
   *) fail "--bump-as takes breaking, feature or fix, not $BUMP_AS" ;;
@@ -433,7 +439,16 @@ replace_file() { # file new-contents-file: in place, so the file keeps its mode
   rm -f "$2"
 }
 
-if [ $BUMP -eq 1 ]; then
+dated() { # version: whether CHANGELOG.md has its section with a date
+  grep -Eq "^## \[${1//./\\.}\] - [0-9]{4}-[0-9]{2}-[0-9]{2}\$" "$CHANGELOG"
+}
+
+unreleased_lines() { # whether CHANGELOG.md has lines under Unreleased. Not a pipe into grep -q: see check_binary.
+  case "$(changelog_section Unreleased)" in *"- "*) return 0 ;; *) return 1 ;; esac
+}
+
+bump_plan() { # works out the next version and writes nothing: sets LAST_TAG, LAST, PENDING, KIND, REASON, NEW and
+  # TODAY, with the next release's notes in $work/notes. Asks Claude unless --bump-as named the kind.
   PREFIX=${TAG%"$VERSION"}
   CRATE=$(sed -n 's/^name = "\(.*\)"$/\1/p' "$CLI/Cargo.toml" | head -1)
   # Changes count from the newest release tag HEAD has. The version in Cargo.toml is that release's, or one raised
@@ -451,7 +466,7 @@ if [ $BUMP -eq 1 ]; then
     PENDING=$VERSION
   fi
   [ -z "$(git -C "$ROOT" status --porcelain -- "$CLI/Cargo.toml" "$CLI/Cargo.lock" "$CHANGELOG")" ] \
-    || fail "Cargo.toml, Cargo.lock or CHANGELOG.md in $CLI have changes; commit or undo them first, --bump writes all three"
+    || fail "Cargo.toml, Cargo.lock or CHANGELOG.md in $CLI have changes; commit or undo them first, the new version is written into all three"
   if [ "$(git -C "$ROOT" rev-list --count "$LAST_TAG..HEAD" -- "${BUMP_PATHS[@]}")" -eq 0 ]; then
     echo "Nothing the release is built from changed since $LAST_TAG: nothing to release."
     exit 0
@@ -462,15 +477,15 @@ if [ $BUMP -eq 1 ]; then
   git -C "$CLI" show "$LAST_TAG:./CHANGELOG.md" >"$work/CHANGELOG.released.md"
   [ "$(changelog_section "$LAST" "$work/CHANGELOG.released.md")" = "$(changelog_section "$LAST")" ] \
     || fail "CHANGELOG.md's $LAST section changed since $LAST_TAG was tagged; what is new goes under Unreleased: move it there first"
-  changelog_section Unreleased >"$work/unreleased"
-  case "$(cat "$work/unreleased")" in
-    *"- "*) ;;
-    *)
-      [ -z "$PENDING" ] \
-        || fail "$PENDING is dated, not released, and nothing is under Unreleased: publish it as it is ($0 --publish)"
+  if ! unreleased_lines; then
+    # A pending version whose section is not dated yet ("## [<version>] - Unreleased") is released by dating it.
+    if [ -z "$PENDING" ]; then
       fail "CHANGELOG.md has nothing under Unreleased, which would be the release's notes; add a line for each change since $LAST_TAG first"
-      ;;
-  esac
+    elif dated "$PENDING"; then
+      fail "$PENDING is dated, not released, and nothing is under Unreleased: publish it as it is ($0 --publish)"
+    fi
+  fi
+  changelog_section Unreleased >"$work/unreleased"
   : >"$work/pending"
   if [ -n "$PENDING" ]; then
     next=$(awk '$0 == "## [Unreleased]" { on = 1; next } on && /^## / { print; exit }' "$CHANGELOG")
@@ -481,6 +496,10 @@ if [ $BUMP -eq 1 ]; then
     changelog_section "$PENDING" >"$work/pending"
   fi
   merge_entries "$work/unreleased" "$work/pending" >"$work/notes"
+  case "$(cat "$work/notes")" in
+    *"- "*) ;;
+    *) fail "CHANGELOG.md has no lines for the next release, under Unreleased${PENDING:+ or $PENDING}" ;;
+  esac
 
   if [ -n "$BUMP_AS" ]; then
     KIND=$BUMP_AS
@@ -496,13 +515,11 @@ if [ $BUMP -eq 1 ]; then
   TODAY=$(date +%Y-%m-%d)
   printf '\n%s: %s\n\n' "$KIND" "$REASON"
   [ -z "$PENDING" ] \
-    || printf '%s is in Cargo.toml and dated in CHANGELOG.md, but was never released (no tag %s): the release after %s is %s.\n' \
+    || printf '%s is in Cargo.toml and CHANGELOG.md, but was never released (no tag %s): the release after %s is %s.\n' \
       "$PENDING" "$TAG" "$LAST" "$NEW"
-  printf 'Make it %s %s: the lines under Unreleased%s become [%s] - %s? [y/N] ' \
-    "$CRATE" "$NEW" "${PENDING:+ and under $PENDING}" "$NEW" "$TODAY"
-  read -r answer || answer=""
-  [ "$answer" = y ] || [ "$answer" = Y ] || fail "nothing changed"
+}
 
+bump_write() { # writes NEW into Cargo.toml and Cargo.lock, and the notes into CHANGELOG.md as NEW's dated section
   if [ "$NEW" != "$VERSION" ]; then
     awk -v old="$VERSION" -v new="$NEW" '
       !done && $0 == "version = \"" old "\"" { $0 = "version = \"" new "\""; done = 1 }
@@ -539,7 +556,17 @@ if [ $BUMP -eq 1 ]; then
   grep -A1 -xF "name = \"$CRATE\"" "$CLI/Cargo.lock" | grep -qxF "version = \"$NEW\"" \
     || fail "Cargo.lock was not changed to $NEW"
   VERSION=$NEW
+  TAG=$PREFIX$NEW
   check_changelog
+}
+
+if [ $BUMP -eq 1 ]; then
+  bump_plan
+  printf 'Make it %s %s: the lines under Unreleased%s become [%s] - %s? [y/N] ' \
+    "$CRATE" "$NEW" "${PENDING:+ and under $PENDING}" "$NEW" "$TODAY"
+  read -r answer || answer=""
+  [ "$answer" = y ] || [ "$answer" = Y ] || fail "nothing changed"
+  bump_write
   printf '\n%s is %s in Cargo.toml, Cargo.lock and CHANGELOG.md; nothing is committed:\n\n' "$CRATE" "$NEW"
   git -C "$ROOT" --no-pager diff --stat -- "$CLI/Cargo.toml" "$CLI/Cargo.lock" "$CHANGELOG"
   printf '\nCommit it, merge it into main, and from an up-to-date main:\n  %s --publish\n' "$0"
@@ -573,23 +600,53 @@ if [ $PUBLISH -eq 1 ]; then
   # the tagged commit and attests what it built. A binary from this machine could not be told from one built anywhere
   # else, so none is uploaded from it.
   command -v gh >/dev/null || fail "--publish needs gh"
-  check_changelog
   # Unlike qloudpulse-stack there is no endpoint to ask first: the client reads nothing from qloudpulse, and its
   # upload is the customer's choice.
-  git -C "$ROOT" fetch -q origin main
+  git -C "$ROOT" fetch -q --tags origin main
   [ "$COMMIT" = "$(git -C "$ROOT" rev-parse origin/main)" ] \
     || fail "HEAD is not origin/main; release only what main has (git switch main && git pull)"
+  # The version needs raising when it is released already, and its section writing when there are lines under
+  # Unreleased or it has no date: then the release commits that to main first (bump_plan, bump_write), as
+  # "cli/<client>: release <version>", and pushes the commit and its tag together.
+  BUMPED=""
   if gh release view "$TAG" -R "$REPO" >/dev/null 2>&1; then
-    fail "$TAG is already released in $REPO; raise the version first ($0 --bump), merge it, then publish"
-  fi
-  if git -C "$ROOT" ls-remote --exit-code --tags origin "refs/tags/$TAG" >/dev/null; then
+    BUMPED=1
+  elif git -C "$ROOT" ls-remote --exit-code --tags origin "refs/tags/$TAG" >/dev/null; then
     fail "the tag $TAG is already on origin; its workflow run is the release (gh run list -R $REPO --workflow $WORKFLOW)"
+  elif unreleased_lines || ! dated "$VERSION"; then
+    BUMPED=1
   fi
-  printf 'Tag %s as %s and push it, so the release workflow builds and publishes it? [y/N] ' "$COMMIT" "$TAG"
-  read -r answer
-  [ "$answer" = y ] || [ "$answer" = Y ] || fail "not tagged"
+  if [ -n "$BUMPED" ]; then
+    bump_plan
+    SUBJECT="cli/$(basename "$CLI"): release $NEW"
+    printf 'Release %s %s: commit "%s" on main, with the lines under Unreleased%s as [%s] - %s, push it and
+the tag %s%s, so the release workflow builds and publishes it? [y/N] ' \
+      "$CRATE" "$NEW" "$SUBJECT" "${PENDING:+ and under $PENDING}" "$NEW" "$TODAY" "$PREFIX" "$NEW"
+  else
+    check_changelog
+    printf 'Tag %s as %s and push it, so the release workflow builds and publishes it? [y/N] ' "$COMMIT" "$TAG"
+  fi
+  read -r answer || answer=""
+  [ "$answer" = y ] || [ "$answer" = Y ] || fail "nothing changed, nothing tagged"
+  if [ -n "$BUMPED" ]; then
+    bump_write
+    MAIN=$COMMIT
+    git -C "$ROOT" commit -q -m "$SUBJECT" -m "$KIND: $REASON" -- "$CLI/Cargo.toml" "$CLI/Cargo.lock" "$CHANGELOG"
+    COMMIT=$(git -C "$ROOT" rev-parse HEAD)
+  fi
   git -C "$ROOT" tag -a "$TAG" -m "qloudpulse-collect $VERSION" "$COMMIT"
-  git -C "$ROOT" push origin "refs/tags/$TAG"
+  if [ -n "$BUMPED" ]; then
+    # Both or neither: a tag on origin whose commit main does not have would be a release of nothing main holds.
+    if ! git -C "$ROOT" push --atomic origin "$COMMIT:refs/heads/main" "refs/tags/$TAG"; then
+      git -C "$ROOT" tag -d "$TAG" >/dev/null
+      # --keep leaves any other change in the checkout as it is, and refuses rather than lose one.
+      git -C "$ROOT" reset -q --keep "$MAIN" \
+        || fail "the push was refused, so nothing is released. $COMMIT ($SUBJECT) is still here: git reset --keep $MAIN"
+      fail "the push was refused, so nothing is released, and \"$SUBJECT\" is undone. If main moved, pull and run --publish again"
+    fi
+  else
+    git -C "$ROOT" push origin "refs/tags/$TAG"
+  fi
   printf '\nPushed %s. The release workflow builds, attests and publishes it:\n' "$TAG"
   printf '  gh run list -R %s --workflow %s --branch %s\n' "$REPO" "$WORKFLOW" "$TAG"
   exit 0

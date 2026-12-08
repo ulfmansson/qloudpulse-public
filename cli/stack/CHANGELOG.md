@@ -5,7 +5,7 @@ and versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html). 
 section here.
 
 A pull request that changes what the client does adds a line under Unreleased. A release moves those lines into its
-version's section and dates it (`release.sh --bump` does that, and picks the version): `release.sh` refuses a version
+version's section and dates it (`release.sh --publish` does that, and picks the version): `release.sh` refuses a version
 whose section has no date, or while Unreleased still has lines.
 
 ## [Unreleased]
