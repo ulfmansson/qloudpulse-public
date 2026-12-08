@@ -355,7 +355,7 @@ check_binary() { # target binary
     aarch64-apple-darwin) echo "$info" | grep -q 'Mach-O 64-bit.*arm64' || fail "$t: not an arm64 Mach-O: $info" ;;
     x86_64-apple-darwin) echo "$info" | grep -q 'Mach-O 64-bit.*x86_64' || fail "$t: not an x86_64 Mach-O: $info" ;;
     x86_64-pc-windows-gnu) echo "$info" | grep -q 'PE32+ executable.*x86-64' || fail "$t: not an x86-64 PE: $info" ;;
-    aarch64-pc-windows-gnullvm) echo "$info" | grep -q 'PE32+ executable.*Aarch64' || fail "$t: not an arm64 PE: $info" ;;
+    aarch64-pc-windows-gnullvm) echo "$info" | grep -Eq 'PE32\+ executable.*(Aarch64|ARM64)' || fail "$t: not an arm64 PE: $info" ;;
   esac
   case "$t" in
     *-linux-musl) echo "$info" | grep -q 'statically linked\|static-pie linked' || fail "$t: not static: $info" ;;
