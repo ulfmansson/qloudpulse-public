@@ -1,0 +1,24 @@
+{{- if and .Values.persistence.enabled (not .Values.persistence.existingClaim) }}
+# Raw snapshots, bundles until every delivery target has them, the delivery state and history, and which hour was
+# packed last, so a restarted pod neither reads an hour twice nor forgets a bundle it still owes.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ include "qloudpulse-collect.claimName" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "qloudpulse-collect.labels" . | nindent 4 }}
+  {{- if .Values.persistence.keep }}
+  annotations:
+    # helm uninstall leaves it, and with it any bundle not yet delivered.
+    helm.sh/resource-policy: keep
+  {{- end }}
+spec:
+  accessModes: [ReadWriteOnce]
+  {{- with .Values.persistence.storageClassName }}
+  storageClassName: {{ . | quote }}
+  {{- end }}
+  resources:
+    requests:
+      storage: {{ .Values.persistence.size }}
+{{- end }}

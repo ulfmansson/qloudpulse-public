@@ -1,0 +1,120 @@
+{{- include "qloudpulse-collect.validate" . }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ .Release.Name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "qloudpulse-collect.labels" . | nindent 4 }}
+spec:
+  # One pod, never two at once: two would read the same hours twice, and the volume takes one writer.
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      {{- include "qloudpulse-collect.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "qloudpulse-collect.selectorLabels" . | nindent 8 }}
+      {{- if or .Values.config .Values.podAnnotations }}
+      annotations:
+        {{- if .Values.config }}
+        checksum/config: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
+        {{- end }}
+        {{- with .Values.podAnnotations }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      {{- end }}
+    spec:
+      serviceAccountName: {{ include "qloudpulse-collect.serviceAccountName" . }}
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: {{ .Values.terminationGracePeriodSeconds }}
+      {{- with .Values.priorityClassName }}
+      priorityClassName: {{ . }}
+      {{- end }}
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.podSecurityContext }}
+      securityContext:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: collect
+          image: {{ include "qloudpulse-collect.image" . | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          {{- if .Values.ui.enabled }}
+          # The hourly loop, and the UI on 127.0.0.1:7781 inside the pod: `kubectl port-forward` reaches it and
+          # nothing else does. It prints its address with a token, new each time the pod starts, to the log.
+          {{- end }}
+          args:
+            - run
+            {{- if .Values.ui.enabled }}
+            - --ui
+            {{- end }}
+            {{- range .Values.extraArgs }}
+            - {{ . | quote }}
+            {{- end }}
+          env:
+            - name: QLOUDPULSE_COLLECT_CONFIG
+              value: /etc/qloudpulse/qloudpulse-collect.toml
+            - name: XDG_STATE_HOME
+              value: /var/lib
+            - name: QLOUDPULSE_NO_UPDATE_CHECK
+              value: "1"
+            - name: QLOUDPULSE_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "qloudpulse-collect.uploadSecretName" . }}
+                  key: token
+                  optional: true
+            {{- with .Values.extraEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+          volumeMounts:
+            - name: config
+              mountPath: /etc/qloudpulse
+              readOnly: true
+            - name: state
+              mountPath: /var/lib/qloudpulse
+      volumes:
+        # The config with the key and the view token beside it, where the config looks for them. Read-only: the UI's
+        # rules editor offers the file to download, to put back into the ConfigMap, instead of saving it.
+        - name: config
+          projected:
+            defaultMode: 0440
+            sources:
+              - configMap:
+                  name: {{ include "qloudpulse-collect.configMapName" . }}
+              - secret:
+                  name: {{ include "qloudpulse-collect.secretName" . }}
+        - name: state
+          {{- if .Values.persistence.enabled }}
+          persistentVolumeClaim:
+            claimName: {{ include "qloudpulse-collect.claimName" . }}
+          {{- else }}
+          # No volume: a restarted pod reads its hours again and forgets the bundles it still owes.
+          emptyDir: {}
+          {{- end }}
+      {{- with .Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}

@@ -1,0 +1,23 @@
+qloudpulse-collect is starting in namespace {{ .Release.Namespace }}.
+
+Check that it runs:
+
+  kubectl -n {{ .Release.Namespace }} get pods -l app.kubernetes.io/instance={{ .Release.Name }}
+  kubectl -n {{ .Release.Namespace }} logs deploy/{{ .Release.Name }} --tail=20
+
+The pod waits, in ContainerCreating, until what it reads is there: the ConfigMap {{ include "qloudpulse-collect.configMapName" . }} with
+qloudpulse-collect.toml and the Secret {{ include "qloudpulse-collect.secretName" . }} with qloudpulse-collect.key and
+qloudpulse-collect.view-token. `kubectl -n {{ .Release.Namespace }} describe pod` names the one that is missing.
+{{- if .Values.ui.enabled }}
+
+The UI is on 127.0.0.1 in the pod. Its address, with a token that is new each time the pod starts, is in the log:
+
+  kubectl -n {{ .Release.Namespace }} logs deploy/{{ .Release.Name }} | grep 'token='
+  kubectl -n {{ .Release.Namespace }} port-forward deploy/{{ .Release.Name }} 8080:7781
+
+Then open that address with your local port: http://localhost:8080/?token=…
+{{- end }}
+{{- if not .Values.persistence.enabled }}
+
+WARNING: persistence is off. A restarted pod reads its hours again and forgets every bundle it has not delivered.
+{{- end }}

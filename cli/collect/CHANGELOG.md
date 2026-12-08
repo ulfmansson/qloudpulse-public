@@ -10,6 +10,14 @@ whose section has no date, or while Unreleased still has lines.
 
 ## [Unreleased]
 
+- **A Helm chart**, [`charts/qloudpulse-collect`](../../charts/qloudpulse-collect), released on its own as
+  `qloudpulse-collect-chart-<version>` with signed provenance, each release pinning one client version's image by
+  digest. It installs what the Kubernetes example did, with values for the IRSA role, the config given to Helm or in a
+  ConfigMap of your own, the volume, the NetworkPolicy and more `run` arguments. The plain YAML is now what the chart
+  renders, [`manifests/qloudpulse-collect.yaml`](../../manifests/qloudpulse-collect.yaml), in place of
+  `kubernetes/qloudpulse-collect.yaml`. [In Kubernetes](../../docs/collect.md#in-kubernetes) has both. Nothing the
+  client does changes.
+
 ## [0.2.4] - 2026-12-10
 
 - **The log always says which signal stopped `run` or `ui`.** The `stopping: … signal=SIGTERM` line was written after
@@ -24,7 +32,7 @@ whose section has no date, or while Unreleased still has lines.
   `linux/amd64` and `linux/arm64`. It is distroless `static` with the release's own Linux binary in it, run as user
   65532, and its provenance is signed as the archives' is (`gh attestation verify oci://…`). [`Dockerfile`](Dockerfile)
   builds the same image around a binary of your own.
-- **A Kubernetes example**, [`kubernetes/qloudpulse-collect.yaml`](kubernetes/qloudpulse-collect.yaml): `run --ui` as a
+- **A Kubernetes example**, [`kubernetes/qloudpulse-collect.yaml`](https://github.com/ulfmansson/qloudpulse-public/blob/qloudpulse-collect-0.2.3/cli/collect/kubernetes/qloudpulse-collect.yaml): `run --ui` as a
   Deployment, with the config from a ConfigMap, the key and view token from a Secret, its state on a volume and the
   UI behind `kubectl port-forward`. The README's "In Kubernetes" has the steps.
 - **The local UI says which company the client collects for.** A `company` chip in the header, on every page, names
