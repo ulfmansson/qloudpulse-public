@@ -379,11 +379,11 @@ its archive, run as user 65532. Put it in the manifest by digest, which this sho
 docker buildx imagetools inspect public.ecr.aws/qloudpulse/qloudpulse-collect:<version>
 ```
 
-Its provenance is signed as the archives' is, so you can check it was built by the release workflow from the
-release's tag:
+Its provenance is signed as the archives' is, by the workflow that publishes it, which takes only binaries whose
+provenance says the release workflow built them at the release's tag:
 
 ```bash
-gh attestation verify oci://public.ecr.aws/qloudpulse/qloudpulse-collect:<version> --repo ulfmansson/qloudpulse-public --signer-workflow ulfmansson/qloudpulse-public/.github/workflows/cli-collect-release.yml
+gh attestation verify oci://public.ecr.aws/qloudpulse/qloudpulse-collect:<version> --repo ulfmansson/qloudpulse-public --signer-workflow ulfmansson/qloudpulse-public/.github/workflows/cli-collect-image.yml
 ```
 
 To build an image yourself, for a registry of your own: [`Dockerfile`](Dockerfile) puts the binary it finds in a
@@ -641,10 +641,18 @@ version's section, dated, and nothing left under Unreleased, and that the versio
 the tag `qloudpulse-collect-<version>`. The tag starts the workflow, which checks the same again, runs `cargo test
 --locked`, builds every target with `release.sh`, runs the two Windows `.exe` files on Windows x86_64 and Windows on
 ARM, builds every target a second time on another runner and checks that the binaries are the same, writes the SBOM and
-`SHA256SUMS`, signs provenance for every archive and binary, and publishes the release. Then it pushes the image of
-the two Linux binaries to `public.ecr.aws/qloudpulse/qloudpulse-collect:<version>` and signs its provenance. It signs
-in to AWS with the run's own OIDC token, as the role the secret `ECR_PUBLIC_ROLE_ARN` names; without that secret the
-release is published without an image, and the run says so. Watch it with `gh run list -R
+`SHA256SUMS`, signs provenance for every archive and binary, and publishes the release. Then
+[`.github/workflows/cli-collect-image.yml`](../../.github/workflows/cli-collect-image.yml) pushes the image of the
+release's two Linux binaries to `public.ecr.aws/qloudpulse/qloudpulse-collect:<version>` and signs its provenance. It
+signs in to AWS with the run's own OIDC token, in the GitHub environment `ecr-public`, as the role that environment's
+secret `ECR_PUBLIC_ROLE_ARN` names. Without that secret the release is published without an image, and the run says
+so. To publish the image of a release that has none, once the secret is there:
+
+```bash
+gh workflow run cli-collect-image.yml -R ulfmansson/qloudpulse-public -f version=<version>
+```
+
+A version's image is pushed once and never replaced. Watch it with `gh run list -R
 ulfmansson/qloudpulse-public --workflow cli-collect-release.yml`.
 
 The workflow also builds every target, without signing or publishing, on each pull request that changes `cli/collect/` or `cli/stack/`.
