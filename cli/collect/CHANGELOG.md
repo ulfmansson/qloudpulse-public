@@ -13,6 +13,9 @@ whose section has no date, or while Unreleased still has lines.
 - `serde_json` 1.0.157 (was 1.0.154), for RUSTSEC-2026-0649, RUSTSEC-2026-0650 and the advisory on `bool` map keys
   published with them on 2026-12-06. The first two need serde_json's `raw_value` feature, which the client does not
   turn on, and it has no map keyed by `bool`; nothing the client does changes.
+- `pin-project-lite` 0.2.19 (was 0.2.18, which was yanked). Its macro, used by the client's async crates, now
+  rejects code that could break the guarantees of pinning; those crates still build, so nothing the client does
+  changes.
 
 ## [0.2.1] - 2026-12-06
 
