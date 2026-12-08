@@ -662,6 +662,7 @@ fn run(cli: Cli, config_from_env: bool) -> Result<()> {
         } => {
             anyhow::ensure!(!once, "--ui runs the loop; leave out --once");
             let options = qloudpulse_collect::ui::Options::new(ui_bind, ui_allow_host)?;
+            qloudpulse_collect::stop::listen()?;
             qloudpulse_collect::ui::run_with_ui(config_path, every, options)?;
         }
         Command::Ui { ui_bind, ui_allow_host } => {
@@ -671,6 +672,7 @@ fn run(cli: Cli, config_from_env: bool) -> Result<()> {
             #[cfg(not(feature = "upload"))]
             let newer: Option<fn() -> Option<String>> = None;
             let options = qloudpulse_collect::ui::Options::new(ui_bind, ui_allow_host)?;
+            qloudpulse_collect::stop::listen()?;
             qloudpulse_collect::ui::serve(config_path, options, newer)?;
         }
         Command::Run { once, every, .. } => {
@@ -683,7 +685,8 @@ fn run(cli: Cli, config_from_env: bool) -> Result<()> {
                 let path = client.cycle(jiff::Timestamp::now())?;
                 println!("{}", path.display());
             } else {
-                client.run_forever();
+                qloudpulse_collect::stop::listen()?;
+                client.run_until_stopped();
             }
         }
         Command::RotateKey { force } => {

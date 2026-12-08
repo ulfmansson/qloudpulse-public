@@ -1,0 +1,179 @@
+# qloudpulse-collect in Kubernetes: the hourly collection (`run`) and its UI in one pod. cli/collect/README.md, "In
+# Kubernetes", has the steps around this file.
+#
+# Before you apply it:
+#
+#   REPLACE-WITH-IMAGE     the release's image by version and digest,
+#                          public.ecr.aws/qloudpulse/qloudpulse-collect:<version>@sha256:<digest> (`docker buildx
+#                          imagetools inspect` on the version shows the digest), or one you built and pushed
+#   REPLACE-WITH-ROLE-ARN  on EKS with IRSA, the role the client reads through, with the policy that
+#                          `qloudpulse-collect policy` prints. With EKS Pod Identity, delete the annotation and
+#                          associate the role with the service account qloudpulse-collect instead.
+#
+# and create, in the namespace qloudpulse, what the pod reads (the README has the commands):
+#
+#   ConfigMap qloudpulse-collect          qloudpulse-collect.toml, and anything it names beside it
+#   Secret    qloudpulse-collect          qloudpulse-collect.key and qloudpulse-collect.view-token, from `init`
+#   Secret    qloudpulse-collect-upload   token: only for [deliver.qloudpulse]; the pod starts without it
+#
+# Then run: kubectl apply -f qloudpulse-collect.yaml
+#
+# The namespace is not in this file, so `kubectl delete -f` on it never deletes the namespace, which the cluster
+# agent may share.
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: qloudpulse-collect
+  namespace: qloudpulse
+  labels:
+    app.kubernetes.io/name: qloudpulse-collect
+  annotations:
+    eks.amazonaws.com/role-arn: REPLACE-WITH-ROLE-ARN
+# The client never calls the Kubernetes API, so the pod gets no token for it. IRSA and EKS Pod Identity mount
+# tokens of their own.
+automountServiceAccountToken: false
+---
+# Raw snapshots, bundles until every delivery target has them, the delivery state and history, and which hour was
+# packed last, so a restarted pod neither reads an hour twice nor forgets a bundle it still owes.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: qloudpulse-collect
+  namespace: qloudpulse
+  labels:
+    app.kubernetes.io/name: qloudpulse-collect
+spec:
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests:
+      storage: 1Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: qloudpulse-collect
+  namespace: qloudpulse
+  labels:
+    app.kubernetes.io/name: qloudpulse-collect
+spec:
+  # One pod, never two at once: two would read the same hours twice, and the volume takes one writer.
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: qloudpulse-collect
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: qloudpulse-collect
+    spec:
+      serviceAccountName: qloudpulse-collect
+      automountServiceAccountToken: false
+      # SIGTERM stops the client at once while it waits for its next cycle. A cycle that is running finishes
+      # first, so its bundle is packed and delivered: this is how long that may take before Kubernetes kills it.
+      terminationGracePeriodSeconds: 300
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        # The volumes' files get this group, so the client reads its key and writes its state.
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: collect
+          image: REPLACE-WITH-IMAGE
+          imagePullPolicy: IfNotPresent
+          # The hourly loop, and the UI on 127.0.0.1:7781 inside the pod: `kubectl port-forward` reaches it and
+          # nothing else does. It prints its address with a token, new each time the pod starts, to the log.
+          args: [run, --ui]
+          env:
+            - name: QLOUDPULSE_COLLECT_CONFIG
+              value: /etc/qloudpulse/qloudpulse-collect.toml
+            - name: XDG_STATE_HOME
+              value: /var/lib
+            - name: QLOUDPULSE_NO_UPDATE_CHECK
+              value: "1"
+            - name: QLOUDPULSE_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: qloudpulse-collect-upload
+                  key: token
+                  optional: true
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          # A cycle holds what it read in memory while it packs. Raise the limit for many accounts and regions.
+          resources:
+            requests:
+              cpu: 50m
+              memory: 128Mi
+            limits:
+              memory: 1Gi
+          volumeMounts:
+            - name: config
+              mountPath: /etc/qloudpulse
+              readOnly: true
+            - name: state
+              mountPath: /var/lib/qloudpulse
+      volumes:
+        # The config with the key and the view token beside it, where the config looks for them. Read-only: the
+        # UI's rules editor offers the file to download, to put back into the ConfigMap, instead of saving it.
+        - name: config
+          projected:
+            defaultMode: 0440
+            sources:
+              - configMap:
+                  name: qloudpulse-collect
+              - secret:
+                  name: qloudpulse-collect
+        - name: state
+          persistentVolumeClaim:
+            claimName: qloudpulse-collect
+---
+# What the pod may connect to: DNS and HTTPS, for AWS's APIs, your S3 bucket and, if it uploads,
+# api.qloudpulse.com. Narrow the HTTPS rule to those addresses, a VPC endpoint or a proxy if your cluster can.
+# Nothing may connect to the pod; `kubectl port-forward` goes through the kubelet, which a NetworkPolicy does not
+# stop. It has an effect only where the cluster's network plugin enforces NetworkPolicies.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: qloudpulse-collect
+  namespace: qloudpulse
+  labels:
+    app.kubernetes.io/name: qloudpulse-collect
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: qloudpulse-collect
+  policyTypes: [Ingress, Egress]
+  ingress: []
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    - ports:
+        - protocol: TCP
+          port: 443
+    # The EKS Pod Identity agent on the node, if the pod gets its credentials that way.
+    - to:
+        - ipBlock:
+            cidr: 169.254.170.23/32
+        - ipBlock:
+            cidr: fd00:ec2::23/128
+      ports:
+        - protocol: TCP
+          port: 80

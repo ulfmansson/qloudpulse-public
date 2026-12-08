@@ -359,8 +359,90 @@ qloudpulse-collect run --ui
 
 ### In Kubernetes
 
-Run it as a Deployment with `run --every 1h --ui` (a CronJob with `run --once` exits before you could look), and
-reach it through the API server, which needs no Service and leaves the default `127.0.0.1` address as it is:
+Run it as a Deployment with `run --ui` (a CronJob with `run --once` exits before you could look).
+[`kubernetes/qloudpulse-collect.yaml`](kubernetes/qloudpulse-collect.yaml) is one to start from:
+
+- one pod, never two, which would read the same hours twice;
+- the config from a ConfigMap and the key and view token from a Secret, mounted together, read-only, at
+  `/etc/qloudpulse`;
+- its state on a 1 GiB volume at `/var/lib/qloudpulse`, so a restarted pod neither reads an hour twice nor forgets a
+  bundle it still owes;
+- no Kubernetes API token, which the client never needs, and a read-only root file system;
+- a NetworkPolicy that lets out DNS and HTTPS only.
+
+**1. The image.** Each release, from the first after 0.2.2, publishes one for `linux/amd64` and `linux/arm64`:
+`public.ecr.aws/qloudpulse/qloudpulse-collect:<version>`. It is distroless `static`, which holds the CA
+certificates AWS's sign-in needs and nothing else, with the release's own Linux binary in it, the same bytes as in
+its archive, run as user 65532. Put it in the manifest by digest, which this shows:
+
+```bash
+docker buildx imagetools inspect public.ecr.aws/qloudpulse/qloudpulse-collect:<version>
+```
+
+Its provenance is signed as the archives' is, by the workflow that publishes it, which takes only binaries whose
+provenance says the release workflow built them at the release's tag:
+
+```bash
+gh attestation verify oci://public.ecr.aws/qloudpulse/qloudpulse-collect:<version> --repo ulfmansson/qloudpulse-public --signer-workflow ulfmansson/qloudpulse-public/.github/workflows/cli-collect-image.yml
+```
+
+To build an image yourself, for a registry of your own: [`Dockerfile`](Dockerfile) puts the binary it finds in a
+folder named for the architecture into the same image. From a release's archive, checked as in
+[Verify what you run](#verify-what-you-run):
+
+```bash
+mkdir -p image/amd64 && tar -xzf qloudpulse-collect-<version>-x86_64-unknown-linux-musl.tar.gz -C image/amd64
+```
+
+```bash
+docker build --platform linux/amd64 -f cli/collect/Dockerfile -t registry.example.com/qloudpulse-collect:<version> image
+```
+
+For arm64 nodes, the `aarch64-unknown-linux-musl` archive goes in `image/arm64`, with `--platform linux/arm64`.
+
+**2. The config, the key and the view token.** Run `init` and set the config up as on any machine, rules included,
+then put the files in the cluster. Leave `work_dir` and `output_dir` out of the config: the pod keeps both in its
+state directory, as the mount at `/etc/qloudpulse` is read-only. Create the namespace unless the cluster agent did:
+
+```bash
+kubectl create namespace qloudpulse
+```
+
+```bash
+kubectl -n qloudpulse create configmap qloudpulse-collect --from-file="$HOME/.config/qloudpulse/qloudpulse-collect.toml"
+```
+
+```bash
+kubectl -n qloudpulse create secret generic qloudpulse-collect --from-file="$HOME/.config/qloudpulse/qloudpulse-collect.key" --from-file="$HOME/.config/qloudpulse/qloudpulse-collect.view-token"
+```
+
+A file the config names beside itself, such as `[encrypt] public_key_file`, goes into the ConfigMap too, with one
+more `--from-file`. For `[deliver.qloudpulse]`, put a token from Your tokens in a Secret of its own; nothing is
+shown as you paste it:
+
+```bash
+read -rs QLOUDPULSE_TOKEN
+```
+
+```bash
+printf %s "$QLOUDPULSE_TOKEN" | kubectl -n qloudpulse create secret generic qloudpulse-collect-upload --from-file=token=/dev/stdin
+```
+
+```bash
+unset QLOUDPULSE_TOKEN
+```
+
+**3. AWS credentials** come from the standard chain, as on any machine. On EKS, give the service account
+`qloudpulse-collect` a role with the policy `qloudpulse-collect policy` prints: with IRSA (the annotation in the file)
+or with EKS Pod Identity. Roles named in `[[accounts]]` are assumed from it.
+
+**4. Apply.** Replace the two `REPLACE-WITH` values the top of the file names, the image and the role, then:
+
+```bash
+kubectl apply -f cli/collect/kubernetes/qloudpulse-collect.yaml
+```
+
+**5. The UI** stays on `127.0.0.1` in the pod. Reach it through the API server, which needs no Service:
 
 ```bash
 kubectl -n qloudpulse logs deploy/qloudpulse-collect | grep 'token='
@@ -371,14 +453,21 @@ kubectl -n qloudpulse port-forward deploy/qloudpulse-collect 8080:7781
 ```
 
 Then open the printed address with your local port, `http://localhost:8080/?token=…`. The token is new each time the
-pod starts.
+pod starts. Whoever may read the pod's log and port-forward to it in the namespace can open the UI.
 
+- **Stopping.** SIGTERM, which Kubernetes sends when it deletes or replaces the pod, stops `run` at once while it waits
+  for its next cycle. A cycle that is running finishes first, so its bundle is packed and delivered. The example gives
+  it `terminationGracePeriodSeconds: 300` for that.
 - **A Service or an Ingress**: start with `--ui-bind 0.0.0.0:7781 --ui-allow-host collect.example.com` (one
   `--ui-allow-host` per name the browser will use, such as the Ingress host or `qloudpulse-collect.qloudpulse.svc`).
   Put TLS in front of it: the token and the session cookie travel in every request.
 - **The rules editor on a ConfigMap**: the mount is read-only, so the editor offers the file to download or copy. Put
   it back into the ConfigMap; under `run`, the next cycle after Kubernetes refreshes the mount uses it (a `subPath`
-  mount never refreshes: restart the pod).
+  mount never refreshes: restart the pod):
+
+```bash
+kubectl -n qloudpulse create configmap qloudpulse-collect --from-file=qloudpulse-collect.toml --dry-run=client -o yaml | kubectl apply -f -
+```
 
 ## Delivery
 
@@ -552,7 +641,18 @@ version's section, dated, and nothing left under Unreleased, and that the versio
 the tag `qloudpulse-collect-<version>`. The tag starts the workflow, which checks the same again, runs `cargo test
 --locked`, builds every target with `release.sh`, runs the two Windows `.exe` files on Windows x86_64 and Windows on
 ARM, builds every target a second time on another runner and checks that the binaries are the same, writes the SBOM and
-`SHA256SUMS`, signs provenance for every archive and binary, and publishes the release. Watch it with `gh run list -R
+`SHA256SUMS`, signs provenance for every archive and binary, and publishes the release. Then
+[`.github/workflows/cli-collect-image.yml`](../../.github/workflows/cli-collect-image.yml) pushes the image of the
+release's two Linux binaries to `public.ecr.aws/qloudpulse/qloudpulse-collect:<version>` and signs its provenance. It
+signs in to AWS with the run's own OIDC token, in the GitHub environment `ecr-public`, as the role that environment's
+secret `ECR_PUBLIC_ROLE_ARN` names. Without that secret the release is published without an image, and the run says
+so. To publish the image of a release that has none, once the secret is there:
+
+```bash
+gh workflow run cli-collect-image.yml -R ulfmansson/qloudpulse-public -f version=<version>
+```
+
+A version's image is pushed once and never replaced. Watch it with `gh run list -R
 ulfmansson/qloudpulse-public --workflow cli-collect-release.yml`.
 
 The workflow also builds every target, without signing or publishing, on each pull request that changes `cli/collect/` or `cli/stack/`.

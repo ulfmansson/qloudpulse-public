@@ -10,6 +10,19 @@ whose section has no date, or while Unreleased still has lines.
 
 ## [Unreleased]
 
+- **`run` and `ui` stop on SIGTERM and SIGINT (Ctrl-C).** In a container the client is PID 1, and Linux gives PID 1
+  no signal it has no handler for, so `docker stop` and a pod's deletion waited out their grace period and then
+  killed the client. Now, while `run` waits for its next cycle, it stops at once and exits 0. While a cycle runs,
+  the cycle finishes first, so its bundle is packed and delivered, and `run` stops after it. A second signal stops it
+  at once. `ui` stops at once. `run --once` and the other commands are as before.
+- **A container image, published with each release:** `public.ecr.aws/qloudpulse/qloudpulse-collect:<version>`, for
+  `linux/amd64` and `linux/arm64`. It is distroless `static` with the release's own Linux binary in it, run as user
+  65532, and its provenance is signed as the archives' is (`gh attestation verify oci://…`). [`Dockerfile`](Dockerfile)
+  builds the same image around a binary of your own.
+- **A Kubernetes example**, [`kubernetes/qloudpulse-collect.yaml`](kubernetes/qloudpulse-collect.yaml): `run --ui` as a
+  Deployment, with the config from a ConfigMap, the key and view token from a Secret, its state on a volume and the
+  UI behind `kubectl port-forward`. The README's "In Kubernetes" has the steps.
+
 ## [0.2.2] - 2026-12-08
 
 - `serde_json` 1.0.157 (was 1.0.154), for RUSTSEC-2026-0649, RUSTSEC-2026-0650 and the advisory on `bool` map keys

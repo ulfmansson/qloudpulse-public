@@ -224,7 +224,8 @@ retry and then deleted. What stays is the data in the reports, not the files.
   per-service AWS SDK crates. Credentials come from the standard AWS chain (environment, profiles, SSO, instance and
   container roles, web identity).
 - Releases use the CLI's pipeline: static musl/macOS/Windows binaries, `SHA256SUMS`, GitHub attestations, a
-  version-pinned `install.sh`, plus a distroless container image on ghcr, also attested. Tags are
+  version-pinned `install.sh`, plus a distroless container image of the Linux binaries on Amazon ECR Public
+  (`public.ecr.aws/qloudpulse/qloudpulse-collect`), also attested. Tags are
   `qloudpulse-collect-X.Y.Z`.
 
 ## Order of work

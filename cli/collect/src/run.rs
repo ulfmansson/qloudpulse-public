@@ -363,16 +363,19 @@ impl Client {
         Ok(Turn::AlreadyCollected(path))
     }
 
-    /// Runs a cycle when `run` starts, then one at each aligned time, forever. A failed cycle is logged and the loop
-    /// goes on.
-    pub fn run_forever(&self) -> ! {
+    /// Runs a cycle when `run` starts, then one at each aligned time, until [`crate::stop::STOP`] is asked: at once
+    /// while it waits, after the running cycle otherwise. A failed cycle is logged and the loop goes on.
+    pub fn run_until_stopped(&self) {
+        let stop = &crate::stop::STOP;
         let mut last = None;
-        loop {
+        while stop.asked().is_none() {
             let now = Timestamp::now();
             let next = due(now, last, self.config.run.every_hours, self.config.run.minute);
             if next > now {
                 log::info("waiting", &[("next", next.to_string())]);
-                std::thread::sleep(std::time::Duration::try_from(next.duration_since(now)).unwrap_or_default());
+                if stop.sleep(std::time::Duration::try_from(next.duration_since(now)).unwrap_or_default()) {
+                    break;
+                }
             }
             let started = Timestamp::now();
             last = Some(started);
@@ -380,6 +383,7 @@ impl Client {
                 log::warn("cycle failed", &[("error", format!("{e:#}"))]);
             }
         }
+        log::info("stopped", &[]);
     }
 }
 
