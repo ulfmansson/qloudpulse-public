@@ -6,6 +6,8 @@
 #     --source-ref refs/tags/qloudpulse-collect-<version>
 #
 # which proves the archive was made by this workflow, from this repository, at that tag: not on someone's laptop.
+# Once the release is out, .github/workflows/cli-collect-image.yml publishes its container image,
+# public.ecr.aws/qloudpulse/qloudpulse-collect:<version>, around its two Linux binaries.
 #
 # The tag is pushed by `cli/collect/release.sh --publish`, which checks first that the commit is origin/main. The same
 # targets are built on a pull request that changes the client, so a release never finds the build broken; nothing
@@ -16,7 +18,7 @@ on:
   push:
     tags: ["qloudpulse-collect-[0-9]+.[0-9]+.[0-9]+"]
   pull_request:
-    paths: ["cli/collect/**", "cli/stack/**", ".github/workflows/cli-collect-release.yml"]
+    paths: ["cli/collect/**", "cli/stack/**", ".github/workflows/cli-collect-release.yml", "scripts/check-collect-image.sh"]
   workflow_dispatch:
 
 # Nothing by default; each job asks for what it needs.
@@ -237,6 +239,33 @@ jobs:
           TARGET: ${{ matrix.target }}
         run: cli/collect/release.sh --skip-tests --targets "$TARGET" --out "$RUNNER_TEMP/again" --compare "$RUNNER_TEMP/first/SHA256SUMS"
 
+  image:
+    # The container image around the Linux x86-64 binary this run built, and the Kubernetes example beside it:
+    # scripts/check-collect-image.sh, the same as on a laptop. Nothing is pushed here; Publish image does that.
+    name: Container image
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: cli-collect-x86_64-unknown-linux-musl
+          path: ${{ runner.temp }}/dist
+      - name: Install Helm and kubeconform
+        run: sh scripts/ci-tools.sh
+      - name: Build the image, run it, check the example
+        env:
+          KUBECONFORM: required
+          DOCKER: required
+        run: |
+          tar -xzf "$RUNNER_TEMP"/dist/qloudpulse-collect-*-x86_64-unknown-linux-musl.tar.gz -C "$RUNNER_TEMP" qloudpulse-collect
+          sh scripts/check-collect-image.sh --binary "$RUNNER_TEMP/qloudpulse-collect"
+
   sbom:
     name: SBOM
     runs-on: ubuntu-24.04
@@ -280,7 +309,7 @@ jobs:
     # writes to the repository.
     name: Attest
     if: startsWith(github.ref, 'refs/tags/qloudpulse-collect-')
-    needs: [build, windows, reproduce, sbom]
+    needs: [build, windows, reproduce, sbom, image]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -355,3 +384,17 @@ jobs:
             dist/qloudpulse-collect-*.tar.gz dist/qloudpulse-collect-*.zip dist/qloudpulse-collect-*.cdx.json \
             dist/qloudpulse-collect-*.provenance.sigstore.json dist/install.sh dist/install.ps1 dist/SHA256SUMS
           echo "Released $TAG." >>"$GITHUB_STEP_SUMMARY"
+
+  publish-image:
+    # The release's image on Amazon ECR Public: .github/workflows/cli-collect-image.yml, from the files just
+    # published. It runs by hand too, for a release whose image is missing.
+    name: Image
+    if: startsWith(github.ref, 'refs/tags/qloudpulse-collect-')
+    needs: release
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    uses: ./.github/workflows/cli-collect-image.yml
+    with:
+      version: ${{ github.ref_name }}

@@ -61,8 +61,8 @@ pub fn start(config_path: PathBuf, options: Options, run: Option<RunLog>) -> Res
     Ok(shared)
 }
 
-/// `qloudpulse-collect ui`: the UI alone, until the process is stopped. `newer`, when given, says whether a newer
-/// release is out; it runs beside the server, and what it says goes to stderr and to a line on every page.
+/// `qloudpulse-collect ui`: the UI alone, until [`crate::stop::STOP`] is asked. `newer`, when given, says whether a
+/// newer release is out; it runs beside the server, and what it says goes to stderr and to a line on every page.
 pub fn serve<F>(config_path: PathBuf, options: Options, newer: Option<F>) -> Result<()>
 where
     F: FnOnce() -> Option<String> + Send + 'static,
@@ -76,9 +76,9 @@ where
             }
         });
     }
-    loop {
-        std::thread::park();
-    }
+    crate::stop::STOP.wait();
+    log::info("stopped", &[]);
+    Ok(())
 }
 
 /// The client `run` and the sample use: a fresh read of the config, so a saved rule applies from the next cycle.
@@ -99,8 +99,9 @@ pub fn client(config_path: &Path, every: Option<u32>) -> Result<Client> {
 }
 
 /// `run --ui`: the UI, and the loop of `run` beside it: a cycle at the start, then one at each aligned time
-/// ([`due`]). Each cycle reads the config again, so what the
-/// rules editor saves applies from the next one; a config that no longer loads keeps the last good one running.
+/// ([`due`]), until [`crate::stop::STOP`] is asked (at once while it waits, after the running cycle otherwise). Each
+/// cycle reads the config again, so what the rules editor saves applies from the next one; a config that no longer
+/// loads keeps the last good one running.
 pub fn run_with_ui(config_path: PathBuf, every: Option<u32>, options: Options) -> Result<()> {
     let mut current = client(&config_path, every)?;
     current.pseudonyms()?;
@@ -115,8 +116,9 @@ pub fn run_with_ui(config_path: PathBuf, every: Option<u32>, options: Options) -
         }),
     )?;
     let run = shared.run.as_ref().expect("run --ui keeps a run log");
+    let stop = &crate::stop::STOP;
     let mut last = None;
-    loop {
+    while stop.asked().is_none() {
         let now = Timestamp::now();
         let next = due(now, last, current.config.run.every_hours, current.config.run.minute);
         if next > now {
@@ -126,7 +128,9 @@ pub fn run_with_ui(config_path: PathBuf, every: Option<u32>, options: Options) -
                 log_.every_hours = current.config.run.every_hours;
             }
             log::info("waiting", &[("next", next.to_string())]);
-            std::thread::sleep(std::time::Duration::try_from(next.duration_since(now)).unwrap_or_default());
+            if stop.sleep(std::time::Duration::try_from(next.duration_since(now)).unwrap_or_default()) {
+                break;
+            }
         }
         match client(&config_path, every) {
             Ok(c) => current = c,
@@ -183,6 +187,8 @@ pub fn run_with_ui(config_path: PathBuf, every: Option<u32>, options: Options) -
             c.pending = pending;
         }
     }
+    log::info("stopped", &[]);
+    Ok(())
 }
 
 /// `bundle: target` for every delivery still owed.
