@@ -375,19 +375,19 @@ Run it as a Deployment with `run --ui` (a CronJob with `run --once` exits before
 - a NetworkPolicy that lets out DNS and HTTPS only.
 
 **1. The image.** Each release, from the first after 0.2.2, publishes one for `linux/amd64` and `linux/arm64`:
-`public.ecr.aws/qloudpulse/qloudpulse-collect:<version>`. It is distroless `static`, which holds the CA
+`public.ecr.aws/m6u7u4v9/qloudpulse-collect:<version>`. It is distroless `static`, which holds the CA
 certificates AWS's sign-in needs and nothing else, with the release's own Linux binary in it, the same bytes as in
 its archive, run as user 65532. Put it in the manifest by digest, which this shows:
 
 ```bash
-docker buildx imagetools inspect public.ecr.aws/qloudpulse/qloudpulse-collect:<version>
+docker buildx imagetools inspect public.ecr.aws/m6u7u4v9/qloudpulse-collect:<version>
 ```
 
 Its provenance is signed as the archives' is, by the workflow that publishes it, which takes only binaries whose
 provenance says the release workflow built them at the release's tag:
 
 ```bash
-gh attestation verify oci://public.ecr.aws/qloudpulse/qloudpulse-collect:<version> --repo ulfmansson/qloudpulse-public --signer-workflow ulfmansson/qloudpulse-public/.github/workflows/cli-collect-image.yml
+gh attestation verify oci://public.ecr.aws/m6u7u4v9/qloudpulse-collect:<version> --repo ulfmansson/qloudpulse-public --signer-workflow ulfmansson/qloudpulse-public/.github/workflows/cli-collect-image.yml
 ```
 
 To build an image yourself, for a registry of your own: [`Dockerfile`](Dockerfile) puts the binary it finds in a
@@ -647,7 +647,7 @@ the tag `qloudpulse-collect-<version>`. The tag starts the workflow, which check
 ARM, builds every target a second time on another runner and checks that the binaries are the same, writes the SBOM and
 `SHA256SUMS`, signs provenance for every archive and binary, and publishes the release. Then
 [`.github/workflows/cli-collect-image.yml`](../../.github/workflows/cli-collect-image.yml) pushes the image of the
-release's two Linux binaries to `public.ecr.aws/qloudpulse/qloudpulse-collect:<version>` and signs its provenance. It
+release's two Linux binaries to `public.ecr.aws/m6u7u4v9/qloudpulse-collect:<version>` and signs its provenance. It
 signs in to AWS with the run's own OIDC token, in the GitHub environment `ecr-public`, as the role that environment's
 secret `ECR_PUBLIC_ROLE_ARN` names. Without that secret the release is published without an image, and the run says
 so. To publish the image of a release that has none, once the secret is there:

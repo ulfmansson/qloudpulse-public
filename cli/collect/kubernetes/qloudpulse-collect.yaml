@@ -4,7 +4,7 @@
 # Before you apply it:
 #
 #   REPLACE-WITH-IMAGE     the release's image by version and digest,
-#                          public.ecr.aws/qloudpulse/qloudpulse-collect:<version>@sha256:<digest> (`docker buildx
+#                          public.ecr.aws/m6u7u4v9/qloudpulse-collect:<version>@sha256:<digest> (`docker buildx
 #                          imagetools inspect` on the version shows the digest), or one you built and pushed
 #   REPLACE-WITH-ROLE-ARN  on EKS with IRSA, the role the client reads through, with the policy that
 #                          `qloudpulse-collect policy` prints. With EKS Pod Identity, delete the annotation and
