@@ -443,3 +443,7 @@ jobs:
     uses: ./.github/workflows/cli-collect-image.yml
     with:
       version: ${{ github.ref_name }}
+    # A called workflow sees only the secrets its caller passes, even those of the environment its own job runs in:
+    # without this, ECR_PUBLIC_ROLE_ARN of ecr-public reads as empty there, and 0.2.4's image was not published
+    # (https://github.com/actions/runner/issues/4453). It is this repository's own workflow, at the same commit.
+    secrets: inherit

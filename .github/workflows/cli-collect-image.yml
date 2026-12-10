@@ -18,7 +18,10 @@
 # repo:ulfmansson/qloudpulse-public:environment:ecr-public (audience sts.amazonaws.com), the same from a release's
 # tag and from a run by hand, and may push to the repository qloudpulse-collect and nothing else. Limit the
 # environment's deployment branches and tags to main and qloudpulse-collect-*. Without the secret the image is not
-# published, with a warning, and a release stands. Every action is pinned by commit, BuildKit by digest.
+# published, with a warning, and a release stands. Called from the release workflow, the job sees the environment's
+# secret only because that caller passes `secrets: inherit`: a called workflow gets no secret its caller does not pass,
+# its own environment's included (https://github.com/actions/runner/issues/4453). A run by hand needs no such thing.
+# Every action is pinned by commit, BuildKit by digest.
 name: CLI image
 
 on:
@@ -70,7 +73,7 @@ jobs:
             || { echo "::error::'$VERSION_INPUT' is not a release: give 0.2.3 or qloudpulse-collect-0.2.3"; exit 1; }
           echo "VERSION=$version" >>"$GITHUB_ENV"
           if [ -z "$ROLE_ARN" ]; then
-            echo "::warning::$REPOSITORY:$version was not published: the environment ecr-public has no secret ECR_PUBLIC_ROLE_ARN (see .github/workflows/cli-collect-image.yml)"
+            echo "::warning::$REPOSITORY:$version was not published: this job has no secret ECR_PUBLIC_ROLE_ARN. Either the environment ecr-public lacks it, or the calling workflow did not pass it with secrets: inherit (see .github/workflows/cli-collect-image.yml)"
             echo "publish=false" >>"$GITHUB_OUTPUT"
           else
             echo "publish=true" >>"$GITHUB_OUTPUT"
