@@ -3,9 +3,85 @@
 What you install to use qloudpulse from your own systems:
 
 - **The cluster agent** connects a Kubernetes cluster, as a Helm chart or as plain YAML. Both install the same thing.
-  The rest of this page is about it.
-- **The CLI** (`qloudpulse-stack estimate`) prices an infrastructure change in CI before it is applied. See
-  [`cli/stack/README.md`](cli/stack/README.md).
+  Most of this page is about it, from [The cluster agent](#the-cluster-agent) on.
+- **`qloudpulse-stack`** prices an infrastructure change before it is applied, in CI or on your own machine. See
+  [below](#qloudpulse-stack) and [`cli/stack/README.md`](cli/stack/README.md).
+- **`qloudpulse-collect`** reads your AWS accounts with your own credentials and writes a bundle you can open and check
+  before qloudpulse gets it. See [below](#qloudpulse-collect) and [`cli/collect/README.md`](cli/collect/README.md).
+
+The two clients are single binaries for Linux, macOS and Windows, each released under tags of its own
+(`qloudpulse-stack-<version>`, `qloudpulse-collect-<version>`) with an install script. Their READMEs give the install
+command of the current release and how to check what you install.
+
+## qloudpulse-stack
+
+`qloudpulse-stack estimate` prices a Pulumi preview at your company's own rates and prints a comment for the pull
+request. Terraform and OpenTofu plans come next.
+
+```bash
+pulumi preview --json --show-sames -s payments-prod | qloudpulse-stack estimate > comment.md
+```
+
+`qloudpulse-stack pulumi preview` and `qloudpulse-stack pulumi up` run Pulumi for you and print the cost of the change
+on the way, so every preview and update on your own machine shows it:
+
+```bash
+qloudpulse-stack pulumi up -s payments-prod
+```
+
+It sends qloudpulse only the attributes that set each resource's price. Names, tags, config and secrets stay with you:
+[What it sends](cli/stack/README.md#what-it-sends) lists exactly what goes, and `--dry-run` prints the request without
+sending it. It signs in with `QLOUDPULSE_TOKEN`, a token you make under Your tokens in qloudpulse, or on your own
+machine with `qloudpulse-stack login`. [Install](cli/stack/README.md#install) and
+[Verify what you run](cli/stack/README.md#verify-what-you-run) are in its README.
+
+## qloudpulse-collect
+
+For when you will not give qloudpulse a role in your AWS accounts, or want to see every byte that leaves them.
+`qloudpulse-collect` reads the accounts with your own credentials, records what qloudpulse's collectors would read,
+applies your redaction rules, and writes a `.tgz` bundle. Nothing reaches qloudpulse until you deliver it: to your own
+S3 bucket, to a command of yours, or uploaded to qloudpulse.
+
+```bash
+qloudpulse-collect init
+```
+
+```bash
+qloudpulse-collect policy > policy.json
+```
+
+```bash
+qloudpulse-collect collect
+```
+
+```bash
+qloudpulse-collect analyze
+```
+
+```bash
+qloudpulse-collect pack
+```
+
+```bash
+qloudpulse-collect run
+```
+
+- `init` writes a config, a pseudonym key and a view token to `~/.config/qloudpulse`. Back the key and the view token
+  up: losing the key changes every pseudonym, and without the view token nobody can read encrypted values again.
+- `policy` prints the read-only IAM policy of the role it reads through. The client refuses any AWS call that is not
+  in its compiled-in call plan.
+- `collect` writes a raw snapshot, which stays on your machine, and `analyze` lists every tag key with what your rules
+  do to it (`analyze --draft-rules` prints rules to start from).
+- `pack` applies the rules and writes the bundle. `analyze <bundle>` shows exactly what leaves, and `verify <bundle>`
+  checks every file in it against its manifest. A bundle is plain text, so `tar -xzf` and `jq` work on it.
+- `run` does all of this at 5 past every hour and delivers each bundle to the targets under `[deliver]` in the config.
+  `run --ui`, or `ui` alone, serves a page on `127.0.0.1:7781` that shows what it is doing.
+
+It also runs in Kubernetes, from an image on Amazon ECR Public: see
+[In Kubernetes](cli/collect/README.md#in-kubernetes). A build without the `upload` feature has no qloudpulse code and
+no qloudpulse host in it at all. [Install](cli/collect/README.md#install) and
+[Verify what you run](cli/collect/README.md#verify-what-you-run) are in its README, and the design and its reasons in
+[`docs/offline-collection.md`](docs/offline-collection.md).
 
 ## The cluster agent
 
