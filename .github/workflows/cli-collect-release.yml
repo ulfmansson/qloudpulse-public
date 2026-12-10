@@ -7,7 +7,7 @@
 #
 # which proves the archive was made by this workflow, from this repository, at that tag: not on someone's laptop.
 # Once the release is out, .github/workflows/cli-collect-image.yml publishes its container image,
-# public.ecr.aws/qloudpulse/qloudpulse-collect:<version>, around its two Linux binaries.
+# public.ecr.aws/m6u7u4v9/qloudpulse-collect:<version>, around its two Linux binaries.
 #
 # The tag is pushed by `cli/collect/release.sh --publish`, which checks first that the commit is origin/main. The same
 # targets are built on a pull request that changes the client, so a release never finds the build broken; nothing

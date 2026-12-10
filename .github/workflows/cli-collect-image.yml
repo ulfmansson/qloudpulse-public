@@ -1,4 +1,4 @@
-# Publishes a qloudpulse-collect release's container image, public.ecr.aws/qloudpulse/qloudpulse-collect:<version>,
+# Publishes a qloudpulse-collect release's container image, public.ecr.aws/m6u7u4v9/qloudpulse-collect:<version>,
 # for linux/amd64 and linux/arm64: distroless (cli/collect/Dockerfile) around the release's own Linux binaries. The
 # CLI release workflow calls it once the release is out; run it by hand for a release whose image is missing, as
 # when the role was not set up yet or the push failed:
@@ -9,7 +9,7 @@
 # workflow built them at the release's tag. A version's image is pushed once and never replaced, and its index is
 # attested by digest. A user checks it with
 #
-#   gh attestation verify oci://public.ecr.aws/qloudpulse/qloudpulse-collect:<version> --repo ulfmansson/qloudpulse-public \
+#   gh attestation verify oci://public.ecr.aws/m6u7u4v9/qloudpulse-collect:<version> --repo ulfmansson/qloudpulse-public \
 #     --signer-workflow ulfmansson/qloudpulse-public/.github/workflows/cli-collect-image.yml
 #
 # It signs in to AWS with the run's OIDC token, so no AWS key is kept anywhere. The job runs in the environment
@@ -60,7 +60,10 @@ jobs:
       id-token: write
       attestations: write
     env:
-      REPOSITORY: public.ecr.aws/qloudpulse/qloudpulse-collect
+      # The registry's default alias, m6u7u4v9: its custom alias qloudpulse was requested on 2026-12-10 and is not
+      # granted yet. Once it is, the address here and in the README, the Kubernetes example and
+      # docs/offline-collection.md goes back to public.ecr.aws/qloudpulse/qloudpulse-collect.
+      REPOSITORY: public.ecr.aws/m6u7u4v9/qloudpulse-collect
       ROLE_ARN: ${{ secrets.ECR_PUBLIC_ROLE_ARN }}
       VERSION_INPUT: ${{ inputs.version }}
       GH_TOKEN: ${{ github.token }}
