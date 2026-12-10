@@ -10,12 +10,11 @@ whose section has no date, or while Unreleased still has lines.
 
 ## [Unreleased]
 
+## [0.2.4] - 2026-12-10
+
 - **The log always says which signal stopped `run` or `ui`.** The `stopping: … signal=SIGTERM` line was written after
   the stop was asked, so when nothing was running the client could end before writing it: about one stop in eight.
   It is now written first.
-
-## [0.2.3] - 2026-12-08
-
 - **`run` and `ui` stop on SIGTERM and SIGINT (Ctrl-C).** In a container the client is PID 1, and Linux gives PID 1
   no signal it has no handler for, so `docker stop` and a pod's deletion waited out their grace period and then
   killed the client. Now, while `run` waits for its next cycle, it stops at once and exits 0. While a cycle runs,
