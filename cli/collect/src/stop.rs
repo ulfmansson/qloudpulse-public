@@ -37,8 +37,15 @@ impl Stop {
 
     /// Asks the loop to stop. True the first time, false when a stop was asked already.
     pub fn ask(&self, by: &'static str) -> bool {
+        self.ask_with(by, |_| ())
+    }
+
+    /// [`Stop::ask`], with `say(first)` run before anything waiting on the stop wakes. What it logs is written before
+    /// the loop can end, and with it the process: logged after the ask, the line why it stopped was sometimes lost.
+    pub fn ask_with(&self, by: &'static str, say: impl FnOnce(bool)) -> bool {
         let mut asked = self.lock();
         let first = asked.is_none();
+        say(first);
         if first {
             *asked = Some(by);
         }
@@ -137,12 +144,15 @@ fn signals(ready: std::sync::mpsc::Sender<std::io::Result<()>>) {
                 }
             })
             .await;
-            if STOP.ask(name) {
-                crate::log::info(
-                    "stopping: at once if waiting, else when the running cycle ends; a second signal stops at once",
-                    &[("signal", name.to_string())],
-                );
-            } else {
+            let first = STOP.ask_with(name, |first| {
+                if first {
+                    crate::log::info(
+                        "stopping: at once if waiting, else when the running cycle ends; a second signal stops at once",
+                        &[("signal", name.to_string())],
+                    );
+                }
+            });
+            if !first {
                 crate::log::warn("stopped at once: a second signal", &[("signal", name.to_string())]);
                 std::process::exit(status);
             }
@@ -182,10 +192,37 @@ mod tests {
     }
 
     #[test]
+    fn what_the_asker_says_comes_before_a_waiter_wakes() {
+        // The UI's `wait` returns as soon as it is woken, and the process ends with it; a slow `say` stands for the
+        // log line. Whenever the waiter gets to wait, before or during the ask, it wakes only after the line.
+        let stop = Arc::new(Stop::new());
+        let order = Arc::new(Mutex::new(Vec::new()));
+        let waiter = {
+            let (stop, order) = (stop.clone(), order.clone());
+            std::thread::spawn(move || {
+                stop.wait();
+                order.lock().unwrap().push("woke");
+            })
+        };
+        std::thread::sleep(Duration::from_millis(20));
+        assert!(stop.ask_with("SIGTERM", |first| {
+            assert!(first, "the first ask is told it is the first");
+            std::thread::sleep(Duration::from_millis(50));
+            order.lock().unwrap().push("said");
+        }));
+        waiter.join().unwrap();
+        assert_eq!(*order.lock().unwrap(), ["said", "woke"]);
+    }
+
+    #[test]
     fn once_asked_it_stays_asked() {
         let stop = Stop::new();
         assert!(stop.ask("SIGINT"));
         assert!(!stop.ask("SIGTERM"), "a second ask is not the first");
+        assert!(
+            !stop.ask_with("SIGTERM", |first| assert!(!first, "a second ask is told so")),
+            "nor is a third"
+        );
         assert_eq!(stop.asked(), Some("SIGINT"), "the first signal is the one kept");
         assert!(
             stop.sleep(Duration::from_secs(60)),

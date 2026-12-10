@@ -10,6 +10,10 @@ whose section has no date, or while Unreleased still has lines.
 
 ## [Unreleased]
 
+- **The log always says which signal stopped `run` or `ui`.** The `stopping: … signal=SIGTERM` line was written after
+  the stop was asked, so when nothing was running the client could end before writing it: about one stop in eight.
+  It is now written first.
+
 ## [0.2.3] - 2026-12-08
 
 - **`run` and `ui` stop on SIGTERM and SIGINT (Ctrl-C).** In a container the client is PID 1, and Linux gives PID 1
