@@ -30,14 +30,17 @@ Usage: cli/collect/release.sh [--targets "<target> ..."] [--out <dir>] [--skip-t
                 that by semver (before 1.0 Cargo's rule: breaking raises the minor, anything else the patch), asks, and
                 writes it into Cargo.toml and Cargo.lock and moves Unreleased into the version's dated section of
                 CHANGELOG.md. A version raised and dated before but never released keeps its number unless the changes
-                ask for more, and its lines join the new ones. Nothing is committed. --publish does all this itself; --bump is
-                for raising the version in a pull request instead
+                ask for more, and its lines join the new ones. So do a spent version's, one whose tag was pushed but
+                whose release run ended without a release (gh says which): a tag is never moved, so the new version
+                goes above every tag. Nothing is committed. --publish does all this itself; --bump is for raising the
+                version in a pull request instead
   --bump-as     the kind of change, breaking, feature or fix, instead of asking Claude (alone, it is --bump)
   --publish     build nothing; check origin/main may be released and push the tag qloudpulse-collect-<version>, which
                 starts the release workflow on GitHub. The workflow builds, attests and publishes. When the version
-                is released already, or CHANGELOG.md has lines under Unreleased, it first raises the version as
-                --bump does and commits that to main as "cli/collect: release <version>"; main and the tag are then
-                pushed together, or neither
+                is released already or spent, or CHANGELOG.md has lines under Unreleased, it first raises the version
+                as --bump does and commits that to main as "cli/collect: release <version>"; main and the tag are then
+                pushed together, or neither. While the tag's release run is queued or going, it refuses: that run is
+                the release
   --finish      write SHA256SUMS and notes.md for the archives already in <dir> (the release workflow, once every
                 target is built)
   --check-changelog
@@ -447,22 +450,68 @@ unreleased_lines() { # whether CHANGELOG.md has lines under Unreleased. Not a pi
   case "$(changelog_section Unreleased)" in *"- "*) return 0 ;; *) return 1 ;; esac
 }
 
-bump_plan() { # works out the next version and writes nothing: sets LAST_TAG, LAST, PENDING, KIND, REASON, NEW and
-  # TODAY, with the next release's notes in $work/notes. Asks Claude unless --bump-as named the kind.
+released() { # tag: whether GitHub has its release. Only gh's "release not found" says no: a network or sign-in error
+  # stops here, rather than pass for a tag that was never released.
+  local said
+  said=$(gh release view "$1" -R "$REPO" --json tagName 2>&1) && return 0
+  case "$said" in *"release not found"*) return 1 ;; esac
+  fail "gh cannot tell whether $1 was released: $said"
+}
+
+# A tag on origin with no release: while its workflow run is queued or going, that run is the release. Once every run
+# of it has ended, none in success, the version is spent. It cannot be tagged again, since a tag is never moved, and it
+# was never released, so its lines go out with the next version, as those of a version raised but never released do.
+check_spent() { # tag: checks that the tag, with no release, is spent; fails while it may not be, or gh cannot tell
+  local runs
+  runs=$(gh run list -R "$REPO" --workflow "$WORKFLOW" --branch "$1" --json status,conclusion --jq '
+    if length == 0 then "none"
+    elif any(.[]; .status != "completed") then "running"
+    elif any(.[]; .conclusion == "success") then "succeeded"
+    else "ended" end' 2>&1) || fail "gh cannot tell whether the release run of $1 ended: $runs"
+  case "$runs" in
+    ended) ;;
+    running) fail "the tag $1 is already on origin; its workflow run is the release (gh run list -R $REPO --workflow $WORKFLOW --branch $1)" ;;
+    none) fail "the tag $1 has no release and no workflow run yet; once pushed, its run is the release (gh run list -R $REPO --workflow $WORKFLOW --branch $1)" ;;
+    succeeded) fail "the workflow run of $1 succeeded, yet GitHub has no release of it; find out why before releasing again (gh run list -R $REPO --workflow $WORKFLOW --branch $1)" ;;
+    *) fail "gh cannot tell whether the release run of $1 ended: $runs" ;;
+  esac
+}
+
+bump_plan() { # works out the next version and writes nothing: sets LAST_TAG, LAST, PENDING, PENDING_SPENT, SPENT,
+  # KIND, REASON, NEW and TODAY, with the next release's notes in $work/notes. Asks Claude unless --bump-as named the kind.
+  local exclude t v top
   PREFIX=${TAG%"$VERSION"}
   CRATE=$(sed -n 's/^name = "\(.*\)"$/\1/p' "$CLI/Cargo.toml" | head -1)
-  # Changes count from the newest release tag HEAD has. The version in Cargo.toml is that release's, or one raised
-  # and dated since that was never published (PENDING): its section and Unreleased then go out together as the next.
-  LAST_TAG=$(git -C "$ROOT" describe --tags --abbrev=0 --match "$PREFIX[0-9]*" HEAD 2>/dev/null) \
-    || fail "no ${PREFIX}<version> tag here to count the changes from; fetch the tags (git fetch --tags origin)"
+  command -v gh >/dev/null || fail "raising the version needs gh, to tell a tag that was released from a spent one"
+  # Changes count from the newest release tag HEAD has, one with a release on GitHub: a spent tag (check_spent) is
+  # passed over, as what it tagged was never released. The version in Cargo.toml is that release's, or one raised and
+  # dated since that was never published (PENDING), spent or not: its section and Unreleased then go out together as
+  # the next.
+  SPENT=""
+  exclude=""
+  while :; do
+    # shellcheck disable=SC2086 # one "--exclude <tag>" per spent tag; a tag has no spaces
+    LAST_TAG=$(git -C "$ROOT" describe --tags --abbrev=0 --match "$PREFIX[0-9]*" $exclude HEAD 2>/dev/null) \
+      || fail "no ${PREFIX}<version> tag with a release here to count the changes from; fetch the tags (git fetch --tags origin)"
+    if released "$LAST_TAG"; then break; fi
+    check_spent "$LAST_TAG"
+    SPENT="$SPENT ${LAST_TAG#"$PREFIX"}"
+    exclude="$exclude --exclude $LAST_TAG"
+  done
   LAST=${LAST_TAG#"$PREFIX"}
   PENDING=""
+  PENDING_SPENT=""
   if [ "$LAST" != "$VERSION" ]; then
     version_gt "$VERSION" "$LAST" || fail "Cargo.toml has $VERSION, not above the newest release tag here, $LAST_TAG"
-    # Released, with its tag not fetched here: counting from the older tag would put released lines in the next notes.
-    if git -C "$ROOT" ls-remote --exit-code --tags origin "refs/tags/$TAG" >/dev/null 2>&1; then
-      fail "$TAG is on origin but not here; fetch the tags first (git fetch --tags origin)"
-    fi
+    case " $SPENT " in
+      *" $VERSION "*) PENDING_SPENT=1 ;;
+      *)
+        # Released, with its tag not fetched here: counting from the older tag would put released lines in the next notes.
+        if git -C "$ROOT" ls-remote --exit-code --tags origin "refs/tags/$TAG" >/dev/null 2>&1; then
+          fail "$TAG is on origin but not here; fetch the tags first (git fetch --tags origin)"
+        fi
+        ;;
+    esac
     PENDING=$VERSION
   fi
   [ -z "$(git -C "$ROOT" status --porcelain -- "$CLI/Cargo.toml" "$CLI/Cargo.lock" "$CHANGELOG")" ] \
@@ -478,10 +527,11 @@ bump_plan() { # works out the next version and writes nothing: sets LAST_TAG, LA
   [ "$(changelog_section "$LAST" "$work/CHANGELOG.released.md")" = "$(changelog_section "$LAST")" ] \
     || fail "CHANGELOG.md's $LAST section changed since $LAST_TAG was tagged; what is new goes under Unreleased: move it there first"
   if ! unreleased_lines; then
-    # A pending version whose section is not dated yet ("## [<version>] - Unreleased") is released by dating it.
+    # A pending version whose section is not dated yet ("## [<version>] - Unreleased") is released by dating it. A
+    # spent one goes out as the next version with nothing new: it cannot be published as it is.
     if [ -z "$PENDING" ]; then
       fail "CHANGELOG.md has nothing under Unreleased, which would be the release's notes; add a line for each change since $LAST_TAG first"
-    elif dated "$PENDING"; then
+    elif [ -z "$PENDING_SPENT" ] && dated "$PENDING"; then
       fail "$PENDING is dated, not released, and nothing is under Unreleased: publish it as it is ($0 --publish)"
     fi
   fi
@@ -512,9 +562,24 @@ bump_plan() { # works out the next version and writes nothing: sets LAST_TAG, LA
   NEW=$(next_version "$LAST" "$KIND")
   # A version raised by hand before stays, unless the changes since ask for more.
   if [ -n "$PENDING" ] && ! version_gt "$NEW" "$PENDING"; then NEW=$PENDING; fi
+  # A spent version cannot be tagged again, nor can any other that has a tag: the new version goes above every tag of
+  # this client, here or on origin, by a patch where the kind of change did not take it there. A spent version's
+  # changes and lines go out under it all the same.
+  top=$LAST
+  for t in $(git -C "$ROOT" tag -l "$PREFIX*"
+    git -C "$ROOT" ls-remote --tags --refs origin "refs/tags/$PREFIX*" 2>/dev/null | sed 's|.*refs/tags/||' || true); do
+    v=${t#"$PREFIX"}
+    [[ "$v" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || continue
+    if version_gt "$v" "$top"; then top=$v; fi
+  done
+  if ! version_gt "$NEW" "$top"; then NEW=$(next_version "$top" fix); fi
   TODAY=$(date +%Y-%m-%d)
   printf '\n%s: %s\n\n' "$KIND" "$REASON"
-  [ -z "$PENDING" ] \
+  for v in $SPENT; do
+    printf '%s was tagged (%s), but its release run ended without a release, and a tag is never moved: what it tagged goes out as %s, the release after %s.\n' \
+      "$v" "$PREFIX$v" "$NEW" "$LAST"
+  done
+  [ -z "$PENDING" ] || [ -n "$PENDING_SPENT" ] \
     || printf '%s is in Cargo.toml and CHANGELOG.md, but was never released (no tag %s): the release after %s is %s.\n' \
       "$PENDING" "$TAG" "$LAST" "$NEW"
 }
@@ -605,14 +670,16 @@ if [ $PUBLISH -eq 1 ]; then
   git -C "$ROOT" fetch -q --tags origin main
   [ "$COMMIT" = "$(git -C "$ROOT" rev-parse origin/main)" ] \
     || fail "HEAD is not origin/main; release only what main has (git switch main && git pull)"
-  # The version needs raising when it is released already, and its section writing when there are lines under
-  # Unreleased or it has no date: then the release commits that to main first (bump_plan, bump_write), as
+  # The version needs raising when it is released already or spent, and its section writing when there are lines
+  # under Unreleased or it has no date: then the release commits that to main first (bump_plan, bump_write), as
   # "cli/<client>: release <version>", and pushes the commit and its tag together.
   BUMPED=""
-  if gh release view "$TAG" -R "$REPO" >/dev/null 2>&1; then
+  if released "$TAG"; then
     BUMPED=1
   elif git -C "$ROOT" ls-remote --exit-code --tags origin "refs/tags/$TAG" >/dev/null; then
-    fail "the tag $TAG is already on origin; its workflow run is the release (gh run list -R $REPO --workflow $WORKFLOW)"
+    # Refused while its run may still be the release; once that ended without one, the next version takes its lines.
+    check_spent "$TAG"
+    BUMPED=1
   elif unreleased_lines || ! dated "$VERSION"; then
     BUMPED=1
   fi
