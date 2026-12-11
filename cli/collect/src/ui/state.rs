@@ -46,6 +46,9 @@ pub struct Cycle {
     pub error: Option<String>,
     /// Targets still missing a bundle after the cycle's deliveries: retried at the next cycle.
     pub pending: Vec<String>,
+    /// With `[organization]`: the accounts it listed whose role could not be assumed, as one line. Empty when every
+    /// account was read.
+    pub no_role: String,
 }
 
 /// The `run` loop around the UI, when there is one (`run --ui`).

@@ -10,6 +10,27 @@ whose section has no date, or while Unreleased still has lines.
 
 ## [Unreleased]
 
+- **A whole AWS Organization, set up by one stack in its management account.** `[organization] role_arn` names the
+  hub role the stack makes; each run lists the organization's active accounts with `organizations:ListAccounts`,
+  reads the management account through the hub and every other account through its own `qloudpulse-collect` role,
+  assumed from the hub's session. An account that joins is read from the next run, with no config change. One whose
+  role cannot be assumed is named in the status strip, the log and the manifest's new `organization`, and does not
+  stop the run. `exclude = [...]` leaves accounts out, and `[[accounts]]` still works beside it. `init --organization
+  <arn>` writes the section. `[cur]` with no `role_arn` reads the bill through the hub when it names the management
+  account.
+- **`qloudpulse-collect template organization`** prints that stack's CloudFormation template from the compiled-in call
+  plan: the hub role, and a service-managed StackSet that makes the read-only role, trusted only by the hub, in every
+  account of the targeted OUs. Each release attaches it as `qloudpulse-collect-organization.yaml`, listed in
+  `SHA256SUMS` and attested with the binaries. "A whole AWS Organization" in
+  [docs/collect.md](../../docs/collect.md#a-whole-aws-organization) has the one CloudShell paste.
+- **Each release attaches its IAM policy, `qloudpulse-collect-policy.json`:** the bytes `qloudpulse-collect policy`
+  prints with no config, printed by the release's own binary, listed in `SHA256SUMS` and attested with the binaries.
+  A script that makes the role in one account can download it and check it against one sum, instead of asking for a
+  `policy.json` made by hand.
+- **The call plan gains `organizations:ListAccounts`, and nothing else**, so `policy` prints it. Its answer goes in the
+  bundle (`calls/aws-organization.ndjson`) without each account's email address, whatever the config says, and
+  without account names when account IDs are pseudonymized.
+
 ## [0.2.4] - 2026-12-10
 
 - **The log always says which signal stopped `run` or `ui`.** The `stopping: … signal=SIGTERM` line was written after

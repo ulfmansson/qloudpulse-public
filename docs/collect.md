@@ -144,6 +144,59 @@ endpoints, transit gateways and hosted zones. Every action in it comes from the 
 plan (`qloudpulse-collect call-plan`, source [`call-plan.json`](../cli/collect/call-plan.json)). The client refuses any operation
 that is not in the call plan, before it builds the request.
 
+## A whole AWS Organization
+
+For a company whose accounts are in an AWS Organization, one stack in the management account gives the client every
+account, now and as accounts join, and the client lists them itself each run. Paste this in
+[CloudShell](https://console.aws.amazon.com/cloudshell/), signed in to the management account as an administrator,
+with `RUNNER` set to who runs the client: a role ARN (an instance or pod role, CI), or an account ID, which leaves the
+choice to that account's own IAM policies.
+
+```bash
+RUNNER=arn:aws:iam::123456789012:role/qloudpulse-collect-runner; aws cloudformation activate-organizations-access && curl -fsSLO https://github.com/qloudpulse/qloudpulse-public/releases/download/qloudpulse-collect-0.2.5/qloudpulse-collect-organization.yaml && aws cloudformation deploy --stack-name qloudpulse-collect --template-file qloudpulse-collect-organization.yaml --capabilities CAPABILITY_NAMED_IAM --parameter-overrides RunnerPrincipal="$RUNNER" TargetOUs="$(aws organizations list-roots --query 'Roots[0].Id' --output text)"
+```
+
+It turns on trusted access for StackSets and deploys the stack `qloudpulse-collect` from the template the release
+attaches. The stack makes:
+- **the hub role `qloudpulse-collect`** in the management account, trusted by `RUNNER`. It reads that account, lists
+  the organization's accounts, and assumes `qloudpulse-collect` in them, in this organization only
+  (`aws:ResourceOrgID`);
+- **the stack set `qloudpulse-collect`**, service-managed with automatic deployment, which makes the same read-only role,
+  trusted only by the hub, in every account of `TargetOUs` (the organization's root above, or a comma-separated list
+  of OUs). An account that joins gets it; one that leaves loses it. StackSets never deploy to the management account,
+  which is why the hub is made there directly.
+
+Both roles allow what `qloudpulse-collect policy` prints, and nothing else: the release's own binary printed the
+template from its compiled-in call plan (`qloudpulse-collect template organization` prints the same), the release
+lists it in `SHA256SUMS`, and its provenance is signed with the binaries'. Read it before you deploy it. The client
+writes nothing to AWS: the roles and the stack set are CloudFormation's, deployed with your rights.
+
+Then one line of config, which the stack's outputs also print:
+
+```bash
+qloudpulse-collect init --organization arn:aws:iam::111122223333:role/qloudpulse-collect
+```
+
+```toml
+[organization]
+role_arn = "arn:aws:iam::111122223333:role/qloudpulse-collect"
+exclude = []        # accounts not to read
+```
+
+Each run then assumes the hub, pages through `organizations:ListAccounts` (active accounts only), reads the management
+account through the hub, and every other account through its own `qloudpulse-collect` role, assumed from the hub's
+session. An account it cannot assume (outside `TargetOUs`, or its stack instance failed) is named in the status strip,
+the log and the manifest's `organization`, and the run goes on without it. `[[accounts]]` still works beside it: those
+accounts are read through their own roles.
+
+What `ListAccounts` answers goes in the bundle, with one fixed rule your config cannot change: each account's email
+address is dropped, since it is often a person's. Account names are kept while `[identifiers] account_ids = "keep"`,
+and dropped when account IDs are pseudonymized, since a name would give the account away.
+
+`[cur]` naming the management account with no `role_arn` reads the bill through the hub. The hub allows the Athena
+calls; Glue `GetDatabase` and `GetTable` on the table and the CUR bucket's grants are still yours to add, as in
+[The bill](#the-bill).
+
 ## Look before anything leaves
 
 ```bash
@@ -645,7 +698,10 @@ version's section, dated, and nothing left under Unreleased, and that the versio
 the tag `qloudpulse-collect-<version>`. The tag starts the workflow, which checks the same again, runs `cargo test
 --locked`, builds every target with `release.sh`, runs the two Windows `.exe` files on Windows x86_64 and Windows on
 ARM, builds every target a second time on another runner and checks that the binaries are the same, writes the SBOM and
-`SHA256SUMS`, signs provenance for every archive and binary, and publishes the release. Then
+`SHA256SUMS`, signs provenance for every archive and binary, and publishes the release. The release's own Linux binary
+also prints the two files that make roles, attached beside the archives, in `SHA256SUMS` and under the same provenance:
+`qloudpulse-collect-organization.yaml` (`template organization`) and `qloudpulse-collect-policy.json`, the exact bytes
+`qloudpulse-collect policy` prints with no config, so one SHA-256 matches both. Then
 [`.github/workflows/cli-collect-image.yml`](../.github/workflows/cli-collect-image.yml) pushes the image of the
 release's two Linux binaries to `public.ecr.aws/m6u7u4v9/qloudpulse-collect:<version>` and signs its provenance. It
 signs in to AWS with the run's own OIDC token, in the GitHub environment `ecr-public`, as the role that environment's

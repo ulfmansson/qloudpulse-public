@@ -185,6 +185,8 @@ pub struct LastCycle {
     pub at_utc: String,
     pub bundle: Option<BundleRef>,
     pub error: String,
+    /// Accounts of the organization whose role could not be assumed; empty when none.
+    pub no_role: String,
 }
 
 /// A cycle's bundle as the status strip and Run history name it. With `[run] delete_delivered` a bundle is deleted
@@ -333,6 +335,7 @@ pub fn status_of(s: &Shared, config: Option<&Config>) -> Status {
                 at_utc: format!("{} UTC", hm(finished)),
                 bundle: c.bundle.as_deref().map(|b| bundle_ref(config, b)),
                 error: c.error.clone().unwrap_or_default(),
+                no_role: c.no_role.clone(),
             })
         });
         if let Some(c) = r.cycles.front() {
@@ -818,13 +821,17 @@ fn sample_status(s: &Shared) -> (&'static str, String, String) {
         } => (
             "ready",
             format!(
-                "In memory since {} ({}), {origin}: {} records from {} accounts in {} regions. Held in memory only; \
-                 gone when the UI stops or you press Forget.",
+                "In memory since {} ({}), {origin}: {} records from {} accounts in {} regions.{} Held in memory \
+                 only; gone when the UI stops or you press Forget.",
                 when(*at),
                 ago(*at),
                 num(records.len()),
                 meta.outcome.accounts.len(),
-                meta.outcome.regions.len()
+                meta.outcome.regions.len(),
+                match meta.outcome.organization.as_ref().map(|o| o.no_role_line()) {
+                    Some(line) if !line.is_empty() => format!(" Not read: {line}."),
+                    _ => String::new(),
+                }
             ),
         ),
         Sample::Failed { at, error } => ("failed", format!("The sample at {} failed: {error}", when(*at))),

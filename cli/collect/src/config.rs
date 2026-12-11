@@ -19,9 +19,13 @@ pub struct Config {
     /// Regions to read. Absent: every region enabled in the account.
     #[serde(default)]
     pub regions: Option<Vec<String>>,
-    /// Accounts to read, each through a role. Empty: the credentials' own account.
+    /// Accounts to read, each through a role. Empty, with no `[organization]`: the credentials' own account.
     #[serde(default)]
     pub accounts: Vec<AccountConfig>,
+    /// A whole AWS Organization, read through the hub role its management account's stack made (`template
+    /// organization`). Beside `accounts`, those are read through their own roles.
+    #[serde(default)]
+    pub organization: Option<OrganizationConfig>,
     #[serde(default = "default_key_file")]
     pub key_file: PathBuf,
     /// The view token behind the `encrypt` action (`qp_…`). You enter it in qloudpulse to read encrypted values in
@@ -76,6 +80,48 @@ pub struct AccountConfig {
     pub role_arn: String,
     #[serde(default)]
     pub external_id: Option<String>,
+}
+
+/// The role each member account's stack instance makes, trusted only by the hub. The hub has the same name.
+pub const ORGANIZATION_ROLE: &str = "qloudpulse-collect";
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct OrganizationConfig {
+    /// The hub: `arn:aws:iam::<management account>:role/qloudpulse-collect`, as the stack's output prints it.
+    pub role_arn: String,
+    /// Accounts of the organization not to read.
+    #[serde(default)]
+    pub exclude: Vec<String>,
+}
+
+impl OrganizationConfig {
+    /// The management account: the hub role's own.
+    pub fn management_account(&self) -> &str {
+        self.role_arn.split(':').nth(4).unwrap_or_default()
+    }
+
+    /// The role to assume in member account `id`, in the hub's partition.
+    pub fn member_role(&self, id: &str) -> String {
+        let partition = self.role_arn.split(':').nth(1).unwrap_or("aws");
+        format!("arn:{partition}:iam::{id}:role/{ORGANIZATION_ROLE}")
+    }
+}
+
+/// Whether `arn` is an IAM role's ARN: `arn:<partition>:iam::<12 digits>:role/<name>`.
+pub fn is_role_arn(arn: &str) -> bool {
+    let parts: Vec<&str> = arn.splitn(6, ':').collect();
+    parts.len() == 6
+        && parts[0] == "arn"
+        && parts[1].starts_with("aws")
+        && parts[2] == "iam"
+        && parts[3].is_empty()
+        && is_account_id(parts[4])
+        && parts[5].strip_prefix("role/").is_some_and(|n| !n.is_empty())
+}
+
+pub fn is_account_id(id: &str) -> bool {
+    id.len() == 12 && id.bytes().all(|b| b.is_ascii_digit())
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
@@ -467,6 +513,17 @@ impl Config {
         {
             bail!("[cur] needs a 12-digit account and periods_back from 1 to 3");
         }
+        if let Some(o) = &self.organization {
+            if !is_role_arn(&o.role_arn) {
+                bail!(
+                    "[organization] role_arn must be the hub role's ARN, arn:aws:iam::<management account>:role/{ORGANIZATION_ROLE}, \
+                     as the stack's output prints it"
+                );
+            }
+            if let Some(bad) = o.exclude.iter().find(|a| !is_account_id(a)) {
+                bail!("[organization] exclude lists {bad:?}, not a 12-digit account ID");
+            }
+        }
         if let Some(e) = &self.environment {
             crate::derive::Deriver::new(e).context("an [environment] rule pattern")?;
         }
@@ -602,10 +659,18 @@ home_region = "eu-west-1"
 # Regions to read. Leave it out to read every region enabled in the account.
 # regions = ["eu-west-1", "us-east-1"]
 
-# Accounts to read through a role you created in each. Leave them out to read the credentials' own account.
+# Accounts to read through a role you created in each. Leave them and [organization] out to read the credentials'
+# own account.
 # [[accounts]]
 # id = "111122223333"
 # role_arn = "arn:aws:iam::111122223333:role/qloudpulse-collect"
+
+# A whole AWS Organization: every active account it lists, each through the qloudpulse-collect role the stack in the
+# management account made (`qloudpulse-collect template organization`; its output prints this line). An account that
+# joins is read from the next run. Works alone or beside [[accounts]].
+# [organization]
+# role_arn = "arn:aws:iam::111122223333:role/qloudpulse-collect"
+# exclude = []        # accounts not to read, e.g. ["444455556666"]
 
 key_file = "qloudpulse-collect.key"      # created by `init`; back it up: losing it changes every pseudonym
 # The view token (qp_…) behind the encrypt action, created by `init`. Enter it in qloudpulse to read encrypted values
@@ -735,6 +800,25 @@ pub fn starter() -> String {
     STARTER_TEMPLATE.replace("{qloudpulse}", upload).replace("{app}", app)
 }
 
+/// `text`, a config, with `[organization] role_arn` set to `arn`, its comments and everything else kept: what
+/// `init --organization` writes. Refuses an ARN that is not a role's, or a result that would not load.
+pub fn with_organization(text: &str, arn: &str) -> Result<String> {
+    if !is_role_arn(arn) {
+        bail!("--organization takes the hub role's ARN, arn:aws:iam::<management account>:role/{ORGANIZATION_ROLE}");
+    }
+    let mut doc: toml_edit::DocumentMut = text.parse().context("reading the config")?;
+    let table = doc
+        .entry("organization")
+        .or_insert_with(|| toml_edit::Item::Table(toml_edit::Table::new()))
+        .as_table_mut()
+        .context("organization in the config is not a table")?;
+    table["role_arn"] = toml_edit::value(arn);
+    let out = doc.to_string();
+    let config: Config = toml::from_str(&out).context("the config with [organization]")?;
+    config.check()?;
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -751,6 +835,46 @@ mod tests {
         assert_eq!(config.tag_action("Team"), TagAction::Keep);
         assert_eq!(config.tag_action("Owner"), TagAction::Drop);
         assert!(config.feature_impact().is_empty());
+    }
+
+    #[test]
+    fn organization_is_checked_and_init_writes_it() {
+        let arn = "arn:aws:iam::111122223333:role/qloudpulse-collect";
+        let config = parse(&format!("source_id = \"a\"\n[organization]\nrole_arn = \"{arn}\"\n")).unwrap();
+        let org = config.organization.as_ref().unwrap();
+        assert_eq!(org.management_account(), "111122223333");
+        assert_eq!(
+            org.member_role("444455556666"),
+            "arn:aws:iam::444455556666:role/qloudpulse-collect"
+        );
+        assert!(org.exclude.is_empty());
+        for bad in [
+            "[organization]\nrole_arn = \"qloudpulse-collect\"",
+            "[organization]\nrole_arn = \"arn:aws:iam::1111:role/x\"",
+            "[organization]\nrole_arn = \"arn:aws:iam::111122223333:role/x\"\nexclude = [\"abc\"]",
+        ] {
+            assert!(parse(&format!("source_id = \"a\"\n{bad}")).is_err(), "{bad}");
+        }
+        // Beside [[accounts]].
+        parse(&format!(
+            "source_id = \"a\"\n[[accounts]]\nid = \"444455556666\"\nrole_arn = \"arn:aws:iam::444455556666:role/r\"\n\
+             [organization]\nrole_arn = \"{arn}\"\nexclude = [\"777788889999\"]\n"
+        ))
+        .unwrap();
+
+        let written = with_organization(&starter(), arn).unwrap();
+        let config = parse(&written).unwrap();
+        assert_eq!(config.organization.unwrap().role_arn, arn);
+        assert!(written.contains("# [organization]"), "the starter's comments are kept");
+        // A config that has one already: the ARN is replaced, exclude kept.
+        let again = with_organization(
+            "source_id = \"a\"\n[organization]\nrole_arn = \"arn:aws:iam::999999999999:role/qloudpulse-collect\"\nexclude = [\"444455556666\"]\n",
+            arn,
+        )
+        .unwrap();
+        let org = parse(&again).unwrap().organization.unwrap();
+        assert_eq!((org.role_arn.as_str(), org.exclude.len()), (arn, 1));
+        assert!(with_organization(&starter(), "111122223333").is_err());
     }
 
     #[test]

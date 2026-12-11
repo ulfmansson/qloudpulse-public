@@ -217,13 +217,57 @@ write_installers() { # dir: install.sh and install.ps1 with this version written
   chmod 755 "$1/install.sh"
 }
 
-write_sums() { # dir: the archives, the binary in each and the install scripts, so the provenance attested for
+write_assets() { # dir [required]: qloudpulse-collect-organization.yaml, the stack for a whole AWS Organization, and
+  # qloudpulse-collect-policy.json, the read-only IAM policy, both printed by this release's own binary for this
+  # machine from its compiled-in call plan (`template organization`, and `policy` with no config), so the roles they
+  # make allow exactly what that binary calls. The policy is the bytes `policy` prints, so one sum matches both: the
+  # qloudpulse web app pins it per release for its CloudShell script. Before write_sums, which lists them, so the
+  # provenance attested for SHA256SUMS covers them too. A local build of other targets only skips them, unless they
+  # are required.
+  local dir=$1 required=${2:-} host tmp
+  case "$(uname -s)-$(uname -m)" in
+    Linux-x86_64) host=x86_64-unknown-linux-musl ;;
+    Linux-aarch64 | Linux-arm64) host=aarch64-unknown-linux-musl ;;
+    Darwin-arm64) host=aarch64-apple-darwin ;;
+    Darwin-x86_64) host=x86_64-apple-darwin ;;
+    *) host= ;;
+  esac
+  if [ -z "$host" ] || [ ! -f "$dir/qloudpulse-collect-$VERSION-$host.tar.gz" ]; then
+    [ -z "$required" ] || fail "no archive of this release runs on $(uname -sm), to print the template and the policy"
+    echo "  (no qloudpulse-collect-organization.yaml or qloudpulse-collect-policy.json: no archive here runs on $(uname -sm))"
+    return 0
+  fi
+  tmp=$(mktemp -d "$dir/.assets.XXXXXX")
+  tar -xzf "$dir/qloudpulse-collect-$VERSION-$host.tar.gz" -C "$tmp"
+  "$tmp/qloudpulse-collect" template organization >"$dir/qloudpulse-collect-organization.yaml"
+  # No config, whatever this machine has: a config's [cur] or [deliver.s3] would add statements of its own. stderr
+  # goes to a file, so the client never asks GitHub for a newer release (it does only at a terminal).
+  env -u QLOUDPULSE_COLLECT_CONFIG "$tmp/qloudpulse-collect" --config "$tmp/no-config.toml" policy \
+    >"$dir/qloudpulse-collect-policy.json" 2>"$tmp/policy.err" \
+    || fail "policy failed: $(cat "$tmp/policy.err")"
+  rm -rf "$tmp"
+  grep -q '^AWSTemplateFormatVersion:' "$dir/qloudpulse-collect-organization.yaml" \
+    || fail "template organization printed no CloudFormation template"
+  # aws cloudformation deploy --template-file takes no more without an S3 bucket.
+  [ "$(wc -c <"$dir/qloudpulse-collect-organization.yaml")" -le 51200 ] \
+    || fail "qloudpulse-collect-organization.yaml is over the 51,200 bytes aws cloudformation deploy takes"
+  grep -q '"organizations:ListAccounts"' "$dir/qloudpulse-collect-policy.json" \
+    || fail "policy printed no read-only policy"
+  if grep -q '"QloudpulseCollect\(Bill\|Deliver\)"' "$dir/qloudpulse-collect-policy.json"; then
+    fail "policy printed a config's statements; it has to be the call plan's alone"
+  fi
+  echo "  qloudpulse-collect-organization.yaml"
+  echo "  qloudpulse-collect-policy.json"
+}
+
+write_sums() { # dir: the archives, the binary in each, the install scripts, the organization template and the policy, so the provenance attested for
   # SHA256SUMS covers all of them. A binary is named <archive>/<file>, as
   # qloudpulse-collect-<version>-x86_64-unknown-linux-musl/qloudpulse-collect: sha256sum -c --ignore-missing passes over those lines,
   # and an installed binary can be checked by its sum or with gh attestation verify. The binaries are read back out of the archives, so the sums are of what a
   # download holds.
   local dir=$1 archive base tmp f
-  (cd "$dir" && shasum -a 256 qloudpulse-collect-*.tar.gz qloudpulse-collect-*.zip install.sh install.ps1 2>/dev/null >SHA256SUMS || true)
+  (cd "$dir" && shasum -a 256 qloudpulse-collect-*.tar.gz qloudpulse-collect-*.zip install.sh install.ps1 \
+    qloudpulse-collect-organization.yaml qloudpulse-collect-policy.json 2>/dev/null >SHA256SUMS || true)
   grep -Eq '\.(tar\.gz|zip)$' "$dir/SHA256SUMS" || fail "nothing was packed"
   for archive in "$dir"/qloudpulse-collect-*.tar.gz "$dir"/qloudpulse-collect-*.zip; do
     [ -f "$archive" ] || continue
@@ -653,6 +697,7 @@ if [ -n "$FINISH" ]; then
     [ -f "$FINISH/$f" ] || fail "$FINISH has no $f"
   done
   write_installers "$FINISH"
+  write_assets "$FINISH" required
   write_sums "$FINISH"
   write_notes "$FINISH" "by [the release workflow](https://github.com/$REPO/blob/$TAG/.github/workflows/$WORKFLOW) on
 GitHub's runners, with signed build provenance for every archive"
@@ -954,6 +999,7 @@ for t in $TARGETS; do
 done
 
 write_installers "$OUT"
+write_assets "$OUT"
 write_sums "$OUT"
 rm -rf "$BUILD"
 

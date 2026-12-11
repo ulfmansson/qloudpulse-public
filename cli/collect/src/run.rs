@@ -5,8 +5,8 @@ use crate::aws::credentials::CredentialSource;
 use crate::aws::{Caller, Transport};
 use crate::bundle;
 use crate::callplan::CallPlan;
-use crate::collect::{self, Run};
-use crate::config::Config;
+use crate::collect::{self, OrganizationOutcome, Run};
+use crate::config::{Config, OrganizationConfig};
 use crate::deliver::Deliverer;
 use crate::log;
 use crate::pseudonym::Pseudonymizer;
@@ -30,6 +30,8 @@ pub struct Client {
     pub force_daily: bool,
     /// Told each time the work moves on. The local UI shows it; `run` without the UI has none and only logs.
     pub progress: Option<Progress>,
+    /// What the last collection's `[organization]` listing found, for the local UI's status strip.
+    pub organization: std::sync::Mutex<Option<OrganizationOutcome>>,
 }
 
 pub type Progress = Box<dyn Fn(Phase) + Send + Sync>;
@@ -135,27 +137,46 @@ impl Client {
         self.at(Phase::Starting);
         let mut failures = Vec::new();
         let mut accounts = Vec::new();
-        if self.config.accounts.is_empty() {
+        for a in &self.config.accounts {
+            match self.credentials.assume(&a.role_arn, a.external_id.as_deref()) {
+                Ok(credentials) => accounts.push(Account {
+                    id: a.id.clone(),
+                    credentials,
+                }),
+                Err(e) => {
+                    log::warn(
+                        "account skipped",
+                        &[("account", a.id.clone()), ("error", format!("{e:#}"))],
+                    );
+                    failures.push(format!("{}: could not assume {}: {e:#}", a.id, a.role_arn));
+                }
+            }
+        }
+        let mut organization = None;
+        let mut hub = None;
+        if let Some(org) = &self.config.organization {
+            match self.organization(&caller, org, &mut accounts) {
+                Ok((listed, h)) => {
+                    organization = Some(listed);
+                    hub = Some(h);
+                }
+                Err(e) => {
+                    log::warn(
+                        "organization not listed",
+                        &[("role", org.role_arn.clone()), ("error", format!("{e:#}"))],
+                    );
+                    failures.push(format!("organization through {}: {e:#}", org.role_arn));
+                }
+            }
+        }
+        if self.config.accounts.is_empty() && self.config.organization.is_none() {
             let credentials = self.credentials.ambient()?;
             let id =
                 collect::caller_account(&caller, &credentials, home).context("finding the credentials' account")?;
             accounts.push(Account { id, credentials });
-        } else {
-            for a in &self.config.accounts {
-                match self.credentials.assume(&a.role_arn, a.external_id.as_deref()) {
-                    Ok(credentials) => accounts.push(Account {
-                        id: a.id.clone(),
-                        credentials,
-                    }),
-                    Err(e) => {
-                        log::warn(
-                            "account skipped",
-                            &[("account", a.id.clone()), ("error", format!("{e:#}"))],
-                        );
-                        failures.push(format!("{}: could not assume {}: {e:#}", a.id, a.role_arn));
-                    }
-                }
-            }
+        }
+        if let Ok(mut seen) = self.organization.lock() {
+            seen.clone_from(&organization);
         }
         anyhow::ensure!(!accounts.is_empty(), "no account could be read");
         let regions = match &self.config.regions {
@@ -179,7 +200,7 @@ impl Client {
         );
         let mut outcome = run.collect(&accounts, &regions);
         if daily && let Some(c) = &self.config.cur {
-            match self.payer(c, &accounts) {
+            match self.payer(c, &accounts, hub.as_ref()) {
                 Err(e) => failures.push(format!("{} {} cur: {e:#}", c.account, c.region)),
                 Ok(payer) => {
                     self.at(Phase::Reading("the bill"));
@@ -221,6 +242,7 @@ impl Client {
             }
         }
         outcome.failures.splice(0..0, failures);
+        outcome.organization = organization;
         let records = caller.into_records();
         let meta = SnapshotMeta {
             tool_version: env!("CARGO_PKG_VERSION").into(),
@@ -232,8 +254,9 @@ impl Client {
         Ok((meta, records))
     }
 
-    /// The payer account's credentials: the `[cur]` role when set, else the payer among the accounts read.
-    fn payer(&self, c: &crate::config::CurConfig, accounts: &[Account]) -> Result<Account> {
+    /// The payer account's credentials: the `[cur]` role when set, else the payer among the accounts read, else the
+    /// organization's hub when the payer is its management account (one `exclude` leaves out of the reading).
+    fn payer(&self, c: &crate::config::CurConfig, accounts: &[Account], hub: Option<&Account>) -> Result<Account> {
         match &c.role_arn {
             Some(role) => Ok(Account {
                 id: c.account.clone(),
@@ -241,10 +264,96 @@ impl Client {
             }),
             None => accounts
                 .iter()
+                .chain(hub)
                 .find(|a| a.id == c.account)
                 .cloned()
                 .context("the payer account is not among the accounts read; set [cur] role_arn"),
         }
+    }
+
+    /// Lists the organization through its hub role and adds each active account to `accounts`: the management
+    /// account through the hub itself, every other one through its own `qloudpulse-collect` role, assumed from the
+    /// hub's session. An account `[[accounts]]` names already is left as it is; one whose role cannot be assumed is
+    /// named in what this returns, and the run goes on without it. Returns the listing and the hub.
+    fn organization(
+        &self,
+        caller: &Caller,
+        org: &OrganizationConfig,
+        accounts: &mut Vec<Account>,
+    ) -> Result<(OrganizationOutcome, Account)> {
+        let management = org.management_account().to_string();
+        let hub = Account {
+            id: management.clone(),
+            credentials: self
+                .credentials
+                .assume(&org.role_arn, None)
+                .context("assuming the organization's hub role")?,
+        };
+        let pages = caller
+            .call(
+                "aws-organization",
+                &hub,
+                &self.config.home_region,
+                "organizations",
+                "ListAccounts",
+                serde_json::json!({}),
+            )
+            .context("listing the organization's accounts")?;
+        let mut outcome = OrganizationOutcome {
+            management_account: management.clone(),
+            ..OrganizationOutcome::default()
+        };
+        for page in &pages {
+            let crate::body::Body::Json(answer) = page else {
+                continue;
+            };
+            for a in answer["Accounts"].as_array().into_iter().flatten() {
+                // `Status` is deprecated for `State`; either says ACTIVE for an account that can be read.
+                let active = ["State", "Status"].iter().any(|k| a[*k].as_str() == Some("ACTIVE"));
+                if let Some(id) = a["Id"].as_str().filter(|_| active)
+                    && !outcome.accounts.iter().any(|x| x == id)
+                {
+                    outcome.accounts.push(id.to_string());
+                }
+            }
+        }
+        for id in &outcome.accounts {
+            if org.exclude.contains(id) {
+                outcome.excluded.push(id.clone());
+                continue;
+            }
+            if accounts.iter().any(|a| &a.id == id) {
+                continue;
+            }
+            if *id == management {
+                accounts.push(hub.clone());
+                continue;
+            }
+            let role = org.member_role(id);
+            match self.credentials.assume_from(&hub.credentials, &role) {
+                Ok(credentials) => accounts.push(Account {
+                    id: id.clone(),
+                    credentials,
+                }),
+                Err(e) => {
+                    log::warn(
+                        "account without the role",
+                        &[("account", id.clone()), ("error", format!("{e:#}"))],
+                    );
+                    outcome.no_role.push(id.clone());
+                }
+            }
+        }
+        log::info(
+            "organization listed",
+            &[
+                ("management_account", management),
+                ("accounts", outcome.accounts.len().to_string()),
+                ("excluded", outcome.excluded.len().to_string()),
+                ("without_role", outcome.no_role.len().to_string()),
+            ],
+        );
+        Ok((outcome, hub))
     }
 
     fn read_bill(
@@ -478,6 +587,7 @@ mod tests {
             transport: Box::new(Silent),
             force_daily: false,
             progress: None,
+            organization: Default::default(),
         };
         // The pod started at 17:27, packed 16:00-17:00, and starts again at 17:40.
         let now = at("2026-11-26T17:40:00Z");
@@ -512,6 +622,7 @@ mod tests {
             transport: Box::new(Silent),
             force_daily: false,
             progress: None,
+            organization: Default::default(),
         };
         // The pod started at 17:27, packed 16:00-17:00, every target took it and it was deleted
         // ([run] delete_delivered); the pod starts again at 17:40.
