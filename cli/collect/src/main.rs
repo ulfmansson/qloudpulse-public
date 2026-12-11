@@ -3,7 +3,7 @@ use clap::{CommandFactory as _, FromArgMatches as _, Parser, Subcommand};
 use qloudpulse_collect::aws::UreqTransport;
 use qloudpulse_collect::aws::credentials::CredentialSource;
 use qloudpulse_collect::callplan::CallPlan;
-use qloudpulse_collect::config::{Config, starter};
+use qloudpulse_collect::config::{Config, starter_for, with_organization};
 use qloudpulse_collect::pseudonym::Pseudonymizer;
 use qloudpulse_collect::run::Client;
 use qloudpulse_collect::snapshot::Snapshot;
@@ -21,7 +21,8 @@ use std::path::{Path, PathBuf};
 struct Cli {
     /// The config file [default: $XDG_CONFIG_HOME/qloudpulse/qloudpulse-collect.toml or
     /// ~/.config/qloudpulse/qloudpulse-collect.toml, %APPDATA%\qloudpulse\qloudpulse-collect.toml on Windows]. A
-    /// qloudpulse-collect.toml in the working folder is used only when named here or in the variable.
+    /// qloudpulse-collect.toml in the working folder is used only when named here or in the variable. A folder
+    /// names the qloudpulse-collect.toml in it.
     #[arg(long, global = true, env = paths::CONFIG_ENV)]
     config: Option<PathBuf>,
     /// Log one JSON object per line, for unattended runs.
@@ -34,7 +35,17 @@ struct Cli {
 #[derive(Subcommand)]
 enum Command {
     /// Write a starter config and create the pseudonym key and the view token.
-    Init,
+    ///
+    /// A config of any other name than qloudpulse-collect.toml, such as `--config ~/.config/qloudpulse/acme.toml`,
+    /// is the source `acme` with its own `acme.key` and `acme.view-token`; one in a folder of its own, such as
+    /// `--config ~/.config/qloudpulse-acme/`, is the source named after that folder. So a second config never
+    /// shares a source, a key or a view token with the first.
+    Init {
+        /// Read a whole AWS Organization through this hub role, as the organization stack's output prints it:
+        /// writes [organization] role_arn into the config, a new one or the one there.
+        #[arg(long, value_name = "ROLE_ARN")]
+        organization: Option<String>,
+    },
     /// Read the accounts into a raw snapshot (local only, never delivered).
     Collect {
         /// Also read the daily parts (the bill, the 90-day spot history) whatever the hour.
@@ -148,6 +159,11 @@ enum Command {
     Policy,
     /// Print the compiled-in call plan: every operation the client may call.
     CallPlan,
+    /// Print a CloudFormation template generated from the compiled-in call plan.
+    Template {
+        #[command(subcommand)]
+        which: TemplateKind,
+    },
     /// Install the newest release over this binary, with the release's own install script, checked against the
     /// release's SHA256SUMS and, whenever gh can, its signed build provenance. Asks GitHub, and nothing else. Not in a
     /// build without the upload: build the new tag the same way instead.
@@ -170,6 +186,15 @@ enum Command {
     },
 }
 
+#[derive(Subcommand)]
+enum TemplateKind {
+    /// The stack for a whole AWS Organization, deployed once in its management account: the hub role
+    /// qloudpulse-collect there, and a stack set that makes the same read-only role, trusted only by the hub, in every
+    /// account of the OUs it targets. Its roles allow what `policy` prints, plus listing the organization's accounts
+    /// and assuming qloudpulse-collect in them. The release attaches it as qloudpulse-collect-organization.yaml.
+    Organization,
+}
+
 /// This client, for `update` and the check for a newer release.
 #[cfg(feature = "upload")]
 const CLIENT: qloudpulse_stack::update::Client = qloudpulse_stack::update::Client {
@@ -187,11 +212,12 @@ const CLIENT: qloudpulse_stack::update::Client = qloudpulse_stack::update::Clien
 fn checks_for_update(cli: &Cli) -> bool {
     use std::io::IsTerminal as _;
     let asked_by_a_person = match cli.command {
-        Command::Init
+        Command::Init { .. }
         | Command::Analyze { .. }
         | Command::Verify { .. }
         | Command::Policy
         | Command::CallPlan
+        | Command::Template { .. }
         | Command::RotateKey { .. }
         | Command::Login { .. }
         | Command::Logout { .. } => true,
@@ -231,8 +257,28 @@ fn config_in_args() -> Result<PathBuf, paths::Unnamed> {
 fn config_file(named: Option<PathBuf>, from_env: bool) -> Result<PathBuf, paths::Unnamed> {
     match named.filter(|p| !p.as_os_str().is_empty()) {
         None => paths::default_config(),
-        Some(path) if from_env => paths::from_environment(path),
-        Some(path) => Ok(path),
+        Some(path) if from_env => paths::from_environment(path).map(paths::config_in_folder),
+        Some(path) => Ok(paths::config_in_folder(path)),
+    }
+}
+
+/// The starter config `init` writes at `config_path`, with a source, a key and a view token of its own.
+fn new_config(config_path: &Path) -> String {
+    let default_dir = paths::default_config_dir();
+    starter_for(&paths::init_names(config_path, default_dir.as_deref()))
+}
+
+/// What `init` says of a key or view token that was there already. Beside a config it has just written, that file
+/// is most likely another config's, so it says plainly that the two now share it.
+fn kept(file: &Path, what: &str, wrote_config: bool) {
+    if wrote_config {
+        println!(
+            "{} exists and this new config uses it as it is: it shares the {what} with any other config that names \
+             that file. To give it one of its own, set another file name in the config and run `init` again.",
+            file.display()
+        );
+    } else {
+        println!("{} exists; left as it is", file.display());
     }
 }
 
@@ -240,10 +286,10 @@ fn config_file(named: Option<PathBuf>, from_env: bool) -> Result<PathBuf, paths:
 /// the working folder cannot stop it.
 fn reads_config(command: &Command) -> bool {
     match command {
-        Command::Verify { .. } | Command::CallPlan => false,
+        Command::Verify { .. } | Command::CallPlan | Command::Template { .. } => false,
         #[cfg(feature = "upload")]
         Command::Login { .. } | Command::Logout { .. } | Command::Update { .. } => false,
-        Command::Init
+        Command::Init { .. }
         | Command::Collect { .. }
         | Command::Analyze { .. }
         | Command::Pack { .. }
@@ -285,7 +331,7 @@ fn files_help(config_path: Result<PathBuf, paths::Unnamed>) -> String {
                 "Config",
                 format!("{} (not there yet: `init` writes it)", config_path.display()),
             );
-            Some(Config::parse_at(starter().as_bytes(), config_path))
+            Some(Config::parse_at(new_config(config_path).as_bytes(), config_path))
         }
         // What a command that reads the config would say, and stop at.
         Err(refused) => {
@@ -376,6 +422,7 @@ fn client(path: &Path) -> Result<Client> {
         transport: Box::new(UreqTransport::new()),
         force_daily: false,
         progress: None,
+        organization: Default::default(),
     })
 }
 
@@ -450,7 +497,7 @@ fn run(cli: Cli, config_from_env: bool) -> Result<()> {
     let config_path = if reads_config(&cli.command) {
         let path = config_file(cli.config.clone(), config_from_env)?;
         // `init` says itself what it wrote or found.
-        if !matches!(cli.command, Command::Init) {
+        if !matches!(cli.command, Command::Init { .. }) {
             announce_config(&path);
         }
         path
@@ -458,18 +505,35 @@ fn run(cli: Cli, config_from_env: bool) -> Result<()> {
         PathBuf::new()
     };
     match cli.command {
-        Command::Init => {
-            if config_path.exists() {
-                println!("{} exists; left as it is", config_path.display());
-            } else {
+        Command::Init { organization } => {
+            let wrote_config = !config_path.exists();
+            if wrote_config {
                 paths::create_parent(&config_path)
                     .with_context(|| format!("creating the directory for {}", config_path.display()))?;
-                std::fs::write(&config_path, starter())?;
+                let text = new_config(&config_path);
+                let text = match &organization {
+                    Some(arn) => with_organization(&text, arn)?,
+                    None => text,
+                };
+                std::fs::write(&config_path, text)?;
                 println!("wrote {}", config_path.display());
+            } else {
+                match &organization {
+                    Some(arn) => {
+                        let text = std::fs::read_to_string(&config_path)
+                            .with_context(|| format!("reading {}", config_path.display()))?;
+                        std::fs::write(&config_path, with_organization(&text, arn)?)?;
+                        println!("set [organization] role_arn in {}", config_path.display());
+                    }
+                    None => println!("{} exists; left as it is", config_path.display()),
+                }
             }
             let (config, _) = load(&config_path)?;
+            if wrote_config {
+                println!("source_id = \"{}\"", config.source_id);
+            }
             if config.key_file.exists() {
-                println!("{} exists; left as it is", config.key_file.display());
+                kept(&config.key_file, "pseudonym key (and so its pseudonyms)", wrote_config);
             } else {
                 Pseudonymizer::create_key(&config.key_file)?;
                 println!(
@@ -478,7 +542,11 @@ fn run(cli: Cli, config_from_env: bool) -> Result<()> {
                 );
             }
             if config.view_token_file.exists() {
-                println!("{} exists; left as it is", config.view_token_file.display());
+                kept(
+                    &config.view_token_file,
+                    "view token (and so who can read encrypted values)",
+                    wrote_config,
+                );
             } else {
                 let token = ViewToken::create(&config.view_token_file)?;
                 println!(
@@ -737,51 +805,16 @@ fn run(cli: Cli, config_from_env: bool) -> Result<()> {
         }
         Command::Policy => {
             let config = load(&config_path).ok().map(|(c, _)| c);
-            let plan = CallPlan::embedded();
-            let options = config.as_ref().map(Config::options).unwrap_or_default();
-            let mut statements = vec![serde_json::json!({
-                "Sid": "QloudpulseCollectRead",
-                "Effect": "Allow",
-                "Action": plan.iam_actions(&options),
-                "Resource": "*",
-            })];
-            // Cloud Control reads a resource with the underlying service's own read actions, as the caller.
-            let mut cc: Vec<&str> = qloudpulse_collect::collect::infra::CLOUD_CONTROL_ACTIONS.to_vec();
-            cc.sort();
-            cc.dedup();
-            statements.push(serde_json::json!({
-                "Sid": "QloudpulseCollectCloudControlReads",
-                "Effect": "Allow",
-                "Action": cc,
-                "Resource": "*",
-            }));
-            if let Some(cur) = config.as_ref().and_then(|c| c.cur.as_ref()) {
-                // Athena reads the table's definition with the caller's rights. Read on the CUR export bucket and
-                // write on the workgroup's results location are the bucket owner's to grant; see the README.
-                statements.push(serde_json::json!({
-                    "Sid": "QloudpulseCollectBill",
-                    "Effect": "Allow",
-                    "Action": ["glue:GetDatabase", "glue:GetTable"],
-                    "Resource": [
-                        format!("arn:aws:glue:{}:{}:catalog", cur.region, cur.account),
-                        format!("arn:aws:glue:{}:{}:database/{}", cur.region, cur.account, cur.database),
-                        format!("arn:aws:glue:{}:{}:table/{}/{}", cur.region, cur.account, cur.database, cur.table),
-                    ],
-                }));
-            }
-            if let Some(s3) = config.as_ref().and_then(|c| c.deliver.s3.as_ref()) {
-                statements.push(serde_json::json!({
-                    "Sid": "QloudpulseCollectDeliver",
-                    "Effect": "Allow",
-                    "Action": ["s3:PutObject"],
-                    "Resource": format!("arn:aws:s3:::{}/{}*", s3.bucket, s3.prefix),
-                }));
-            }
-            let policy = serde_json::json!({"Version": "2012-10-17", "Statement": statements});
+            let policy = qloudpulse_collect::policy::policy(config.as_ref());
             println!("{}", serde_json::to_string_pretty(&policy)?);
         }
         Command::CallPlan => {
             println!("{}", serde_json::to_string_pretty(CallPlan::embedded())?);
+        }
+        Command::Template {
+            which: TemplateKind::Organization,
+        } => {
+            print!("{}", qloudpulse_collect::template::organization());
         }
         #[cfg(feature = "upload")]
         Command::Update {

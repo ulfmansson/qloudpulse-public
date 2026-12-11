@@ -10,6 +10,7 @@ whose section has no date, or while Unreleased still has lines.
 
 ## [Unreleased]
 
+
 - **A Helm chart**, [`charts/qloudpulse-collect`](../../charts/qloudpulse-collect), released on its own as
   `qloudpulse-collect-chart-<version>` with signed provenance, each release pinning one client version's image by
   digest. It installs what the Kubernetes example did, with values for the IRSA role, the config given to Helm or in a
@@ -17,6 +18,33 @@ whose section has no date, or while Unreleased still has lines.
   renders, [`manifests/qloudpulse-collect.yaml`](../../manifests/qloudpulse-collect.yaml), in place of
   `kubernetes/qloudpulse-collect.yaml`. [In Kubernetes](../../docs/collect.md#in-kubernetes) has both. Nothing the
   client does changes.
+- **A whole AWS Organization, set up by one stack in its management account.** `[organization] role_arn` names the
+  hub role the stack makes; each run lists the organization's active accounts with `organizations:ListAccounts`,
+  reads the management account through the hub and every other account through its own `qloudpulse-collect` role,
+  assumed from the hub's session. An account that joins is read from the next run, with no config change. One whose
+  role cannot be assumed is named in the status strip, the log and the manifest's new `organization`, and does not
+  stop the run. `exclude = [...]` leaves accounts out, and `[[accounts]]` still works beside it. `init --organization
+  <arn>` writes the section. `[cur]` with no `role_arn` reads the bill through the hub when it names the management
+  account.
+- **`qloudpulse-collect template organization`** prints that stack's CloudFormation template from the compiled-in call
+  plan: the hub role, and a service-managed StackSet that makes the read-only role, trusted only by the hub, in every
+  account of the targeted OUs. Each release attaches it as `qloudpulse-collect-organization.yaml`, listed in
+  `SHA256SUMS` and attested with the binaries. "A whole AWS Organization" in
+  [docs/collect.md](../../docs/collect.md#a-whole-aws-organization) has the one CloudShell paste.
+- **Each release attaches its IAM policy, `qloudpulse-collect-policy.json`:** the bytes `qloudpulse-collect policy`
+  prints with no config, printed by the release's own binary, listed in `SHA256SUMS` and attested with the binaries.
+  A script that makes the role in one account can download it and check it against one sum, instead of asking for a
+  `policy.json` made by hand.
+- **The call plan gains `organizations:ListAccounts`, and nothing else**, so `policy` prints it. Its answer goes in the
+  bundle (`calls/aws-organization.ndjson`) without each account's email address, whatever the config says, and
+  without account names when account IDs are pseudonymized.
+- **A second config shares nothing with the first.** `init --config ~/.config/qloudpulse/acme.toml` used to write
+  `source_id = "main"` and reuse the default config's pseudonym key and view token beside it, saying only that they
+  `exist`: the two sources then overwrote each other's bundles in qloudpulse and made the same pseudonyms. A config
+  named anything but `qloudpulse-collect.toml` now gets its name as its source and its own `acme.key` and
+  `acme.view-token`; a `qloudpulse-collect.toml` outside the config directory is the source named after its folder.
+  `--config` given a folder means the `qloudpulse-collect.toml` in it. When `init` writes a new config whose key or
+  view token is already there, it says the two configs share it. Configs that exist are not changed.
 
 ## [0.2.4] - 2026-12-10
 

@@ -95,6 +95,7 @@ pub fn client(config_path: &Path, every: Option<u32>) -> Result<Client> {
         transport: Box::new(UreqTransport::new()),
         force_daily: false,
         progress: None,
+        organization: Default::default(),
     })
 }
 
@@ -154,6 +155,7 @@ pub fn run_with_ui(config_path: PathBuf, every: Option<u32>, options: Options) -
                 already_collected: false,
                 error: None,
                 pending: vec![],
+                no_role: String::new(),
             });
             log_.cycles.truncate(RunLog::KEEP);
         }
@@ -180,6 +182,12 @@ pub fn run_with_ui(config_path: PathBuf, every: Option<u32>, options: Options) -
             match result {
                 Ok(turn) => {
                     c.already_collected = matches!(turn, Turn::AlreadyCollected(_));
+                    if !c.already_collected {
+                        c.no_role = lock(&current.organization)
+                            .as_ref()
+                            .map(|o| o.no_role_line())
+                            .unwrap_or_default();
+                    }
                     c.bundle = turn.bundle().file_name().map(|n| n.to_string_lossy().into_owned());
                 }
                 Err(e) => c.error = Some(format!("{e:#}")),

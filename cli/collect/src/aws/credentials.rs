@@ -6,7 +6,21 @@ use aws_config::{BehaviorVersion, Region, SdkConfig};
 use aws_credential_types::Credentials;
 use aws_credential_types::provider::ProvideCredentials;
 
+/// Where credentials come from: the chain and STS ([`CredentialSource::new`]), or a test's stand-in.
+pub trait Roles: Send + Sync {
+    /// The chain's own credentials.
+    fn ambient(&self) -> Result<Credentials>;
+    /// Credentials for `role_arn`, assumed with `from` (role chaining, as from an organization's hub role), or with
+    /// the chain's own credentials when `from` is `None`.
+    fn assume(&self, from: Option<&Credentials>, role_arn: &str, external_id: Option<&str>) -> Result<Credentials>;
+}
+
 pub struct CredentialSource {
+    roles: Box<dyn Roles>,
+}
+
+/// The real one: the standard chain, and STS through `aws-config`.
+struct Chain {
     runtime: tokio::runtime::Runtime,
     config: SdkConfig,
 }
@@ -31,11 +45,33 @@ impl CredentialSource {
             loader = loader.profile_name(profile);
         }
         let config = runtime.block_on(loader.load());
-        Ok(CredentialSource { runtime, config })
+        Ok(CredentialSource::from_roles(Box::new(Chain { runtime, config })))
+    }
+
+    /// Credentials from `roles` instead of the chain: for tests, which answer without AWS.
+    pub fn from_roles(roles: Box<dyn Roles>) -> CredentialSource {
+        CredentialSource { roles }
     }
 
     /// The chain's own credentials.
     pub fn ambient(&self) -> Result<Credentials> {
+        self.roles.ambient()
+    }
+
+    /// Credentials for `role_arn`, assumed with the chain's credentials. The session name shows in CloudTrail.
+    pub fn assume(&self, role_arn: &str, external_id: Option<&str>) -> Result<Credentials> {
+        self.roles.assume(None, role_arn, external_id)
+    }
+
+    /// Credentials for `role_arn`, assumed with `from`: a member account's role, from the organization's hub role.
+    /// A chained session lasts at most an hour, which one cycle does not reach.
+    pub fn assume_from(&self, from: &Credentials, role_arn: &str) -> Result<Credentials> {
+        self.roles.assume(Some(from), role_arn, None)
+    }
+}
+
+impl Roles for Chain {
+    fn ambient(&self) -> Result<Credentials> {
         let provider = self
             .config
             .credentials_provider()
@@ -45,15 +81,17 @@ impl CredentialSource {
             .context("reading AWS credentials")
     }
 
-    /// Credentials for `role_arn`, assumed with the chain's credentials. The session name shows in CloudTrail.
-    pub fn assume(&self, role_arn: &str, external_id: Option<&str>) -> Result<Credentials> {
+    fn assume(&self, from: Option<&Credentials>, role_arn: &str, external_id: Option<&str>) -> Result<Credentials> {
         let mut builder = aws_config::sts::AssumeRoleProvider::builder(role_arn)
             .session_name("qloudpulse-collect")
             .configure(&self.config);
         if let Some(id) = external_id {
             builder = builder.external_id(id);
         }
-        let provider = self.runtime.block_on(builder.build());
+        let provider = match from {
+            None => self.runtime.block_on(builder.build()),
+            Some(from) => self.runtime.block_on(builder.build_from_provider(from.clone())),
+        };
         self.runtime
             .block_on(provider.provide_credentials())
             .with_context(|| format!("assuming {role_arn}"))

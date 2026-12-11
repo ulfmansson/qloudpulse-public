@@ -502,6 +502,7 @@ mod tests {
             already_collected: false,
             error: None,
             pending: vec![],
+            no_role: String::new(),
         });
         let running = strip("/status");
         assert!(
@@ -562,6 +563,7 @@ mod tests {
             already_collected: false,
             error: Some("no account could be read".into()),
             pending: vec![],
+            no_role: String::new(),
         });
         let failed = strip("/status");
         assert!(failed.contains(r#"last cycle <b class="bad">failed</b>"#), "{failed}");
@@ -590,6 +592,7 @@ mod tests {
             already_collected: false,
             error: None,
             pending: vec![],
+            no_role: String::new(),
         });
         let page = |path: &str| body(call(app.clone(), get(path, "127.0.0.1:7781", Some(&s.token))));
         let link = format!(r#"href="/bundles/{name}""#);
