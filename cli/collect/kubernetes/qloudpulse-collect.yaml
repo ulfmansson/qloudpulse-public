@@ -1,4 +1,4 @@
-# qloudpulse-collect in Kubernetes: the hourly collection (`run`) and its UI in one pod. cli/collect/README.md, "In
+# qloudpulse-collect in Kubernetes: the hourly collection (`run`) and its UI in one pod. docs/collect.md, "In
 # Kubernetes", has the steps around this file.
 #
 # Before you apply it:
@@ -10,7 +10,7 @@
 #                          `qloudpulse-collect policy` prints. With EKS Pod Identity, delete the annotation and
 #                          associate the role with the service account qloudpulse-collect instead.
 #
-# and create, in the namespace qloudpulse, what the pod reads (the README has the commands):
+# and create, in the namespace qloudpulse, what the pod reads (docs/collect.md has the commands):
 #
 #   ConfigMap qloudpulse-collect          qloudpulse-collect.toml, and anything it names beside it
 #   Secret    qloudpulse-collect          qloudpulse-collect.key and qloudpulse-collect.view-token, from `init`

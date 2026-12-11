@@ -324,7 +324,7 @@ Expand-Archive \$Zip -DestinationPath .
 
 \`qloudpulse-collect-$VERSION.cdx.json\` lists every crate the client is built from (CycloneDX). How to verify a release, build
 it from source, and build it without the upload:
-[cli/collect/README.md](https://github.com/$REPO/blob/$TAG/cli/collect/README.md#verify-what-you-run).
+[docs/collect.md](https://github.com/$REPO/blob/$TAG/docs/collect.md#verify-what-you-run).
 EOF
 }
 

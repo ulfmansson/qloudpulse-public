@@ -5,7 +5,7 @@ type: application
 version: 0.2.0
 # The Collector version the agent runs, and the digest of that version's image: of the multi-platform index of
 # otel/opentelemetry-collector-contrib:<appVersion>. The two change together, in one commit, and
-# scripts/image-digest.sh prints the digest (README, "Changing the chart").
+# scripts/image-digest.sh prints the digest (docs/agent.md, "Changing the chart").
 appVersion: "0.163.2"
 annotations:
   qloudpulse.com/image-digest: sha256:7f22d2a6748110ffb6a59bc0df448bccbf501cdb667d610ede4c61d3863d5849
