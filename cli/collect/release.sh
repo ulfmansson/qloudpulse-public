@@ -217,13 +217,43 @@ write_installers() { # dir: install.sh and install.ps1 with this version written
   chmod 755 "$1/install.sh"
 }
 
-write_sums() { # dir: the archives, the binary in each and the install scripts, so the provenance attested for
+write_template() { # dir [required]: qloudpulse-collect-organization.yaml, the stack for a whole AWS Organization,
+  # printed by this release's own binary for this machine (`template organization`, from its compiled-in call plan),
+  # so the roles it makes allow exactly what that binary calls. Before write_sums, which lists it, so the provenance
+  # attested for SHA256SUMS covers it too. A local build of other targets only skips it, unless it is required.
+  local dir=$1 required=${2:-} host tmp
+  case "$(uname -s)-$(uname -m)" in
+    Linux-x86_64) host=x86_64-unknown-linux-musl ;;
+    Linux-aarch64 | Linux-arm64) host=aarch64-unknown-linux-musl ;;
+    Darwin-arm64) host=aarch64-apple-darwin ;;
+    Darwin-x86_64) host=x86_64-apple-darwin ;;
+    *) host= ;;
+  esac
+  if [ -z "$host" ] || [ ! -f "$dir/qloudpulse-collect-$VERSION-$host.tar.gz" ]; then
+    [ -z "$required" ] || fail "no archive of this release runs on $(uname -sm), to print qloudpulse-collect-organization.yaml"
+    echo "  (no qloudpulse-collect-organization.yaml: no archive here runs on $(uname -sm))"
+    return 0
+  fi
+  tmp=$(mktemp -d "$dir/.template.XXXXXX")
+  tar -xzf "$dir/qloudpulse-collect-$VERSION-$host.tar.gz" -C "$tmp"
+  "$tmp/qloudpulse-collect" template organization >"$dir/qloudpulse-collect-organization.yaml"
+  rm -rf "$tmp"
+  grep -q '^AWSTemplateFormatVersion:' "$dir/qloudpulse-collect-organization.yaml" \
+    || fail "template organization printed no CloudFormation template"
+  # aws cloudformation deploy --template-file takes no more without an S3 bucket.
+  [ "$(wc -c <"$dir/qloudpulse-collect-organization.yaml")" -le 51200 ] \
+    || fail "qloudpulse-collect-organization.yaml is over the 51,200 bytes aws cloudformation deploy takes"
+  echo "  qloudpulse-collect-organization.yaml"
+}
+
+write_sums() { # dir: the archives, the binary in each, the install scripts and the organization template, so the provenance attested for
   # SHA256SUMS covers all of them. A binary is named <archive>/<file>, as
   # qloudpulse-collect-<version>-x86_64-unknown-linux-musl/qloudpulse-collect: sha256sum -c --ignore-missing passes over those lines,
   # and an installed binary can be checked by its sum or with gh attestation verify. The binaries are read back out of the archives, so the sums are of what a
   # download holds.
   local dir=$1 archive base tmp f
-  (cd "$dir" && shasum -a 256 qloudpulse-collect-*.tar.gz qloudpulse-collect-*.zip install.sh install.ps1 2>/dev/null >SHA256SUMS || true)
+  (cd "$dir" && shasum -a 256 qloudpulse-collect-*.tar.gz qloudpulse-collect-*.zip install.sh install.ps1 \
+    qloudpulse-collect-organization.yaml 2>/dev/null >SHA256SUMS || true)
   grep -Eq '\.(tar\.gz|zip)$' "$dir/SHA256SUMS" || fail "nothing was packed"
   for archive in "$dir"/qloudpulse-collect-*.tar.gz "$dir"/qloudpulse-collect-*.zip; do
     [ -f "$archive" ] || continue
@@ -653,6 +683,7 @@ if [ -n "$FINISH" ]; then
     [ -f "$FINISH/$f" ] || fail "$FINISH has no $f"
   done
   write_installers "$FINISH"
+  write_template "$FINISH" required
   write_sums "$FINISH"
   write_notes "$FINISH" "by [the release workflow](https://github.com/$REPO/blob/$TAG/.github/workflows/$WORKFLOW) on
 GitHub's runners, with signed build provenance for every archive"
@@ -954,6 +985,7 @@ for t in $TARGETS; do
 done
 
 write_installers "$OUT"
+write_template "$OUT"
 write_sums "$OUT"
 rm -rf "$BUILD"
 

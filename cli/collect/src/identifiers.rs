@@ -28,6 +28,8 @@ fn account_sources() -> &'static [Regex] {
             Regex::new(r#""(?:ownerId|OwnerId|AccountId|accountId|Account)"\s*:\s*"(\d{12})""#).expect("valid"),
             // Athena results: the bill's account_id column holds linked accounts no other answer names.
             Regex::new(r#""VarCharValue"\s*:\s*"(\d{12})""#).expect("valid"),
+            // Organizations' ListAccounts: each account's `Id`.
+            Regex::new(r#""Id"\s*:\s*"(\d{12})""#).expect("valid"),
         ]
     })
 }
@@ -68,6 +70,10 @@ impl Identifiers<'_> {
         let mut accounts = BTreeSet::new();
         if self.accounts == IdAction::Pseudonymize {
             accounts.extend(outcome.accounts.iter().cloned());
+            if let Some(o) = &outcome.organization {
+                accounts.insert(o.management_account.clone());
+                accounts.extend(o.accounts.iter().cloned());
+            }
             for r in records.iter() {
                 accounts.insert(r.account.clone());
                 for text in [&r.response.body, &r.request.body] {
@@ -155,6 +161,12 @@ impl Identifiers<'_> {
         if let Some(f) = &mut outcome.forecast {
             f.account = rewrite(&f.account, &mut resources);
         }
+        if let Some(o) = &mut outcome.organization {
+            o.management_account = rewrite(&o.management_account, &mut resources);
+            for list in [&mut o.accounts, &mut o.excluded, &mut o.no_role] {
+                *list = list.iter().map(|a| rewrite(a, &mut resources)).collect();
+            }
+        }
         IdStats {
             account_ids: accounts.len(),
             resource_ids: resources.len(),
@@ -219,6 +231,7 @@ mod tests {
         let mut outcome = Outcome {
             cur: None,
             forecast: None,
+            organization: None,
             accounts: vec!["111122223333".into()],
             regions: vec![],
             failures: vec!["111122223333 eu-west-1 x: y".into()],

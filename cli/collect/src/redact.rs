@@ -19,6 +19,10 @@ pub struct Stats {
     pub fields: BTreeMap<String, usize>,
 }
 
+/// In [`Stats::fields`]: the `ListAccounts` fields the fixed rule dropped.
+pub const ORGANIZATION_EMAIL: &str = "Accounts.Email drop (always)";
+pub const ORGANIZATION_NAME: &str = "Accounts.Name drop (account_ids pseudonymized)";
+
 /// The list wrappers left out of field paths.
 const WRAPPERS: &[&str] = &["item", "member"];
 
@@ -95,6 +99,9 @@ impl<'a> Redactor<'a> {
             if record.service == "athena" && record.operation == "GetQueryResults" {
                 self.bill_tags(record, &tag_columns, &mut columns_by_query, &mut stats);
             }
+            if record.service == "organizations" && record.operation == "ListAccounts" {
+                self.organization_accounts(record, &mut stats);
+            }
             let mut body = Body::parse(record.response.body.as_bytes());
             let mut touched = false;
             if let Some(d) = &self.deriver {
@@ -122,6 +129,33 @@ impl<'a> Redactor<'a> {
             }
         }
         stats
+    }
+
+    /// A fixed rule no config changes: each account's `Email` in `ListAccounts` is dropped, since it is often a
+    /// person's. Its `Name` goes too when account IDs are pseudonymized, since a name would give the account away.
+    fn organization_accounts(&self, record: &mut Record, stats: &mut Stats) {
+        let Ok(mut answer) = serde_json::from_str::<Value>(&record.response.body) else {
+            return;
+        };
+        let names = self.config.identifiers.account_ids == crate::config::IdAction::Pseudonymize;
+        let mut dropped = (0, 0);
+        if let Some(accounts) = answer.get_mut("Accounts").and_then(Value::as_array_mut) {
+            for account in accounts.iter_mut().filter_map(Value::as_object_mut) {
+                dropped.0 += usize::from(account.remove("Email").is_some());
+                if names {
+                    dropped.1 += usize::from(account.remove("Name").is_some());
+                }
+            }
+        }
+        if dropped == (0, 0) {
+            return;
+        }
+        for (path, n) in [(ORGANIZATION_EMAIL, dropped.0), (ORGANIZATION_NAME, dropped.1)] {
+            if n > 0 {
+                *stats.fields.entry(path.to_string()).or_default() += n;
+            }
+        }
+        record.response.body = answer.to_string();
     }
 
     /// Tag values in the bill's tag columns (`resource_tags_user_name`, `scope_tag_0`, …) get the same rules as

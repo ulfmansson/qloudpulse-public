@@ -1,5 +1,5 @@
 {
-  "version": "0.6.0-seed",
+  "version": "0.7.0-seed",
   "seed": true,
   "note": "Hand-made from collect-swamp's aws-cost-collect and aws-cur-collect, aws-infra-collect, aws-forecast-collect, aws-carbon-collect (aws_clients.ts COST_COLLECTOR_ACTIONS, CUR_READER_ACTIONS, INFRA_COLLECTOR_ACTIONS; @aws-sdk 3.1021.0 protocols). Replaced by the generated plan.",
   "services": {
@@ -159,6 +159,12 @@
       "global_host": "api.sustainability.us-east-1.api.aws",
       "global_region": "us-east-1"
     },
+    "organizations": {
+      "protocol": "awsJson1_1",
+      "endpoint_prefix": "organizations",
+      "target_prefix": "AWSOrganizationsV20161128",
+      "global_region": "us-east-1"
+    },
     "cloudcontrol": {
       "protocol": "awsJson1_0",
       "endpoint_prefix": "cloudcontrolapi",
@@ -178,6 +184,16 @@
       "service": "ec2",
       "name": "DescribeRegions",
       "iam_action": "ec2:DescribeRegions"
+    },
+    {
+      "collector": "aws-organization",
+      "service": "organizations",
+      "name": "ListAccounts",
+      "iam_action": "organizations:ListAccounts",
+      "paging": {
+        "input_token": "NextToken",
+        "output_token": "NextToken"
+      }
     },
     {
       "collector": "aws-cost-collect",

@@ -77,8 +77,12 @@ Without our database the client plans its own calls:
 
 - **Regions** come from config, default every enabled region (`ec2:DescribeRegions`). The hourly run uses the regions
   in the last daily CUR result, cached locally.
-- **Accounts** are listed in config, or discovered with `organizations:ListAccounts`. In each, the client assumes a
-  role name the customer chose. There is no `ExternalId`, because there is no third party.
+- **Accounts** are listed in config (`[[accounts]]`, each with a role the customer made), or, with `[organization]`,
+  listed each run with `organizations:ListAccounts` through a hub role in the management account. One CloudFormation
+  stack there, from the template the release attaches (`qloudpulse-collect template organization`), makes the hub and
+  a service-managed StackSet that puts the same read-only role, trusted only by the hub, in every account of the
+  targeted OUs; the client assumes it in each from the hub's session. See "A whole AWS Organization" in
+  `cli/collect/README.md`. There is no `ExternalId`, because there is no third party.
 - The binary **refuses any operation not on its compiled-in read-only allow-list**. The published IAM policy is
   generated from the same list.
 

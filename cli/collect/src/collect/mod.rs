@@ -32,6 +32,40 @@ pub struct Outcome {
     /// What the forecast read, when this run read it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub forecast: Option<forecast::ForecastOutcome>,
+    /// The AWS Organization this run listed, with `[organization]`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub organization: Option<OrganizationOutcome>,
+}
+
+/// An AWS Organization as `ListAccounts` gave it: account IDs only, never names or email addresses.
+#[derive(Debug, Default, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct OrganizationOutcome {
+    /// The hub role's account, which lists the others.
+    pub management_account: String,
+    /// Every active account listed, the management account and excluded ones included.
+    pub accounts: Vec<String>,
+    /// Listed, and left out by `exclude`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub excluded: Vec<String>,
+    /// Listed, and not read: its qloudpulse-collect role could not be assumed (outside the stack set's OUs, or its
+    /// stack instance failed).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub no_role: Vec<String>,
+}
+
+impl OrganizationOutcome {
+    /// One line for the status strip and the log; empty when every listed account was read.
+    pub fn no_role_line(&self) -> String {
+        match self.no_role.len() {
+            0 => String::new(),
+            n => format!(
+                "{n} account{} of the organization without the {} role: {}",
+                if n == 1 { "" } else { "s" },
+                crate::config::ORGANIZATION_ROLE,
+                self.no_role.join(", ")
+            ),
+        }
+    }
 }
 
 pub struct Run<'a> {
@@ -65,6 +99,7 @@ impl Run<'_> {
             failures: Vec::new(),
             cur: None,
             forecast: None,
+            organization: None,
         };
         for (a, account) in accounts.iter().enumerate() {
             for (r, region) in regions.iter().enumerate() {

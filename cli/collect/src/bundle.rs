@@ -46,6 +46,10 @@ pub struct Manifest {
     /// The forecast this bundle answers, read on `day` with `prediction_interval`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub forecast: Option<crate::collect::forecast::ForecastOutcome>,
+    /// The AWS Organization the run listed (`[organization]`): its management account, the accounts listed, and
+    /// those not read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub organization: Option<crate::collect::OrganizationOutcome>,
     pub files: Vec<FileEntry>,
     /// SHA-256 of the config file as it was when packing.
     pub config_sha256: String,
@@ -211,6 +215,7 @@ pub fn pack(
         failures,
         cur,
         forecast,
+        organization,
     } = outcome;
     let manifest = Manifest {
         schema_version: SCHEMA_VERSION.into(),
@@ -226,6 +231,7 @@ pub fn pack(
         failures,
         cur,
         forecast,
+        organization,
         files,
         config_sha256: hex::encode(Sha256::digest(config_bytes)),
         rules: RulesSummary::of(config),
@@ -622,6 +628,7 @@ mod tests {
                 failures: vec![],
                 cur: None,
                 forecast: None,
+                organization: None,
             },
         };
         let tagged = "<R><tagSet><item><key>Owner</key><value>alice</value></item></tagSet></R>";
@@ -682,6 +689,7 @@ mod tests {
                 failures: vec![],
                 cur: None,
                 forecast: None,
+                organization: None,
             },
         };
         let tagged = "<R><tagSet><item><key>Owner</key><value>alice</value></item></tagSet></R>";
