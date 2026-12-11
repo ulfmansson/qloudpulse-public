@@ -376,9 +376,9 @@ jobs:
           path: dist
       - name: SHA256SUMS and release notes
         run: cli/collect/release.sh --finish dist
-      # SLSA build provenance for every archive, binary, install script and the organization template
-      # (qloudpulse-collect-organization.yaml, which --finish has the x86_64 Linux binary print) in SHA256SUMS: this
-      # workflow, this commit, this tag. With the binaries in it, gh attestation verify checks an installed client as well as a download.
+      # SLSA build provenance for every archive, binary, install script, the organization template and the IAM
+      # policy (qloudpulse-collect-organization.yaml and qloudpulse-collect-policy.json, which --finish has the x86_64
+      # Linux binary print) in SHA256SUMS: this workflow, this commit, this tag. With the binaries in it, gh attestation verify checks an installed client as well as a download.
       - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         id: provenance
         with:
@@ -429,7 +429,7 @@ jobs:
             --title "qloudpulse-collect $version" --notes-file dist/notes.md \
             dist/qloudpulse-collect-*.tar.gz dist/qloudpulse-collect-*.zip dist/qloudpulse-collect-*.cdx.json \
             dist/qloudpulse-collect-*.provenance.sigstore.json dist/install.sh dist/install.ps1 dist/SHA256SUMS \
-            dist/qloudpulse-collect-organization.yaml
+            dist/qloudpulse-collect-organization.yaml dist/qloudpulse-collect-policy.json
           echo "Released $TAG." >>"$GITHUB_STEP_SUMMARY"
 
   publish-image:

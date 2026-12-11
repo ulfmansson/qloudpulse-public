@@ -22,6 +22,10 @@ whose section has no date, or while Unreleased still has lines.
   plan: the hub role, and a service-managed StackSet that makes the read-only role, trusted only by the hub, in every
   account of the targeted OUs. Each release attaches it as `qloudpulse-collect-organization.yaml`, listed in
   `SHA256SUMS` and attested with the binaries. The README's "A whole AWS Organization" has the one CloudShell paste.
+- **Each release attaches its IAM policy, `qloudpulse-collect-policy.json`:** the bytes `qloudpulse-collect policy`
+  prints with no config, printed by the release's own binary, listed in `SHA256SUMS` and attested with the binaries.
+  A script that makes the role in one account can download it and check it against one sum, instead of asking for a
+  `policy.json` made by hand.
 - **The call plan gains `organizations:ListAccounts`, and nothing else**, so `policy` prints it. Its answer goes in the
   bundle (`calls/aws-organization.ndjson`) without each account's email address, whatever the config says, and
   without account names when account IDs are pseudonymized.

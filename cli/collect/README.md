@@ -698,7 +698,10 @@ version's section, dated, and nothing left under Unreleased, and that the versio
 the tag `qloudpulse-collect-<version>`. The tag starts the workflow, which checks the same again, runs `cargo test
 --locked`, builds every target with `release.sh`, runs the two Windows `.exe` files on Windows x86_64 and Windows on
 ARM, builds every target a second time on another runner and checks that the binaries are the same, writes the SBOM and
-`SHA256SUMS`, signs provenance for every archive and binary, and publishes the release. Then
+`SHA256SUMS`, signs provenance for every archive and binary, and publishes the release. The release's own Linux binary
+also prints the two files that make roles, attached beside the archives, in `SHA256SUMS` and under the same provenance:
+`qloudpulse-collect-organization.yaml` (`template organization`) and `qloudpulse-collect-policy.json`, the exact bytes
+`qloudpulse-collect policy` prints with no config, so one SHA-256 matches both. Then
 [`.github/workflows/cli-collect-image.yml`](../../.github/workflows/cli-collect-image.yml) pushes the image of the
 release's two Linux binaries to `public.ecr.aws/m6u7u4v9/qloudpulse-collect:<version>` and signs its provenance. It
 signs in to AWS with the run's own OIDC token, in the GitHub environment `ecr-public`, as the role that environment's
