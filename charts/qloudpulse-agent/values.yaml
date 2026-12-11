@@ -14,7 +14,7 @@ allowInsecureEndpoint: false
 token: ""
 
 # The name of a Secret you manage, with the token under the key `token`. Set this to keep the token out of Helm's
-# values, your shell history and any values file you commit. The README has the command that creates it.
+# values, your shell history and any values file you commit. docs/agent.md has the command that creates it.
 existingSecret: ""
 
 # What reports call this cluster's environment.
@@ -37,7 +37,7 @@ kubelet:
   # The agent reads CPU and memory use from each node's kubelet, and sends its service account token to do so. It
   # first checks the kubelet's serving certificate against the cluster CA. Set this to true only on a cluster whose
   # kubelets have certificates that CA did not sign (self-signed ones are common: see "The kubelet's certificate" in
-  # the README). The agent then cannot tell a kubelet from something answering in its place, and whatever answers
+  # docs/agent.md). The agent then cannot tell a kubelet from something answering in its place, and whatever answers
   # gets the token.
   insecureSkipVerify: false
 
@@ -78,7 +78,7 @@ priorityClassName: ""
 # A NetworkPolicy that limits what the agent's pod may connect to: DNS, the Kubernetes API, the kubelets' port and the
 # address it sends to. Nothing may connect to the pod. Off by default, because it needs addresses only you know, and
 # because it does nothing unless the cluster's network plugin enforces NetworkPolicies. A NetworkPolicy names
-# addresses, not host names, so each destination is a list of CIDRs. The README says how to find them.
+# addresses, not host names, so each destination is a list of CIDRs. docs/agent.md says how to find them.
 networkPolicy:
   enabled: false
   # Where the Kubernetes API answers. Required when enabled. The pod reaches it through the `kubernetes` Service, and

@@ -27,7 +27,7 @@ nothing without it; `gh` then asks GitHub, and Sigstore's public trust root, on 
   that sits behind the Cargo feature `upload` (on by default). A build with `--no-default-features` has no qloudpulse
   host and no qloudpulse HTTP client compiled in, so "never phones home" can be checked with `grep`, `cargo tree`, or
   an egress policy that allows only the cloud APIs. Releases ship the default build; the offline one is a
-  `cargo install --no-default-features` of the release's tag (`cli/collect/README.md`, Verify what you run).
+  `cargo install --no-default-features` of the release's tag (`docs/collect.md`, Verify what you run).
 - **Rust.** To keep the client in step with the TypeScript collectors, both build against a generated
   **call-plan manifest** (operations and IAM actions per collector) and a **bundle JSON Schema** (see Ownership).
 - **Unattended is the primary mode**: no prompts, structured logs, non-zero exit on partial failure. `analyze` and

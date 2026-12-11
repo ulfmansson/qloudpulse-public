@@ -33,7 +33,7 @@ if command -v sha256sum >/dev/null 2>&1; then sum() { sha256sum "$@"; }; else su
 
 cat >"$out/notes.md" <<NOTES
 The qloudpulse cluster agent, as a Helm chart (\`$tag.tgz\`) and as plain YAML (\`qloudpulse-agent.yaml\`). Both
-install the same thing. The README at this tag says how to install it and what it reads and sends.
+install the same thing. docs/agent.md at this tag says how to install it and what it reads and sends.
 
 It runs the OpenTelemetry Collector $app_version, pulled by digest:
 \`otel/opentelemetry-collector-contrib:$app_version@$digest\`
@@ -50,7 +50,7 @@ gh attestation verify $tag.tgz --repo ulfmansson/qloudpulse-public \\
 \`\`\`
 
 The same command checks \`qloudpulse-agent.yaml\`. Without the GitHub CLI, cosign checks either file against
-\`$tag.provenance.sigstore.json\`; the README has the command.
+\`$tag.provenance.sigstore.json\`; docs/agent.md has the command.
 NOTES
 
 echo "package-agent: $tag in $out"

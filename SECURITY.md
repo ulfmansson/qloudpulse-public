@@ -35,8 +35,9 @@ the agent still pins an older one.
 
 ## Checking what you run
 
-You do not have to take a release on trust. Each client's README says how to check that a download was built by this
-repository's release workflow from the tag it names:
-[`qloudpulse-collect`](cli/collect/README.md#verify-what-you-run) and
-[`qloudpulse-stack`](cli/stack/README.md#verify-what-you-run). The [README](README.md) says what the cluster agent
-may read and what it sends.
+You do not have to take a release on trust. Each part's page in `docs/` says how to check that a download was built by
+this repository's release workflow from the tag it names:
+[the cluster agent](docs/agent.md#verify-what-you-install),
+[`qloudpulse-collect`](docs/collect.md#verify-what-you-run) and
+[`qloudpulse-stack`](docs/stack.md#verify-what-you-run). [docs/agent.md](docs/agent.md) also says what the cluster
+agent may read and what it sends.

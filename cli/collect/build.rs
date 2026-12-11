@@ -4,7 +4,7 @@
 //!
 //! The commit and its date come from git, never from the clock, so building the same commit again gives the same
 //! binary. The commit is a label for support; that a binary was built from it is shown by the release's signed
-//! provenance (cli/collect/README.md, "Verify what you run").
+//! provenance (docs/collect.md, "Verify what you run").
 
 use std::env;
 

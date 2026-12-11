@@ -274,7 +274,7 @@ Expand-Archive \$Zip -DestinationPath .
 
 \`qloudpulse-stack-$VERSION.cdx.json\` lists every crate the client is built from (CycloneDX). How to verify a release, build
 it from source, and run it in CI without cloud credentials:
-[cli/stack/README.md](https://github.com/$REPO/blob/$TAG/cli/stack/README.md#verify-what-you-run).
+[docs/stack.md](https://github.com/$REPO/blob/$TAG/docs/stack.md#verify-what-you-run).
 EOF
 }
 
