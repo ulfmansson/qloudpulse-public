@@ -2,7 +2,7 @@
 # qloudpulse-collect's container image and Kubernetes example, the same here as in the CLI release workflow:
 #
 #   1. cli/collect/Dockerfile runs on an image pinned by tag and digest.
-#   2. The image and cli/collect/kubernetes/qloudpulse-collect.yaml agree on the config's path and the user.
+#   2. The image and manifests/qloudpulse-collect.yaml, which the chart renders, agree on the config's path and the user.
 #   3. The example holds valid Kubernetes objects (kubeconform), when kubeconform is installed. CI sets
 #      KUBECONFORM=required, so it cannot be skipped there.
 #   4. With --binary <file>, a static Linux binary for Docker's own architecture (from a release's archive, or from
@@ -15,7 +15,7 @@ set -eu
 
 root=$(cd "$(dirname "$0")/.." && pwd)
 dockerfile="$root/cli/collect/Dockerfile"
-example="$root/cli/collect/kubernetes/qloudpulse-collect.yaml"
+example="$root/manifests/qloudpulse-collect.yaml"
 KUBERNETES_VERSION=${KUBERNETES_VERSION:-1.31.0}
 IMAGE=${IMAGE:-qloudpulse-collect:check}
 binary=""

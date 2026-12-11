@@ -18,7 +18,7 @@ on:
   push:
     tags: ["qloudpulse-collect-[0-9]+.[0-9]+.[0-9]+"]
   pull_request:
-    paths: ["cli/collect/**", "cli/stack/**", ".github/workflows/cli-collect-release.yml", "scripts/check-collect-image.sh"]
+    paths: ["cli/collect/**", "cli/stack/**", ".github/workflows/cli-collect-release.yml", "scripts/check-collect-image.sh", "manifests/qloudpulse-collect.yaml"]
   workflow_dispatch:
 
 # Nothing by default; each job asks for what it needs.

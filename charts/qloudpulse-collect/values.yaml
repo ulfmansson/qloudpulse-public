@@ -1,0 +1,127 @@
+# The config, qloudpulse-collect.toml, set up with `init` as on any machine, rules included. Leave `work_dir` and
+# `output_dir` out of it: the pod keeps both in its state directory, since the config is mounted read-only. One of:
+#
+#   config             the file itself: --set-file config=$HOME/.config/qloudpulse/qloudpulse-collect.toml. The chart
+#                      puts it in a ConfigMap of its own, and a change to it restarts the pod.
+#   existingConfigMap  a ConfigMap you manage, with the file under the key qloudpulse-collect.toml.
+#
+# With neither, the pod reads the ConfigMap named as the release, qloudpulse-collect for the commands in docs/collect.md.
+config: ""
+existingConfigMap: ""
+# Files the config names beside itself, such as [encrypt] public_key_file, by name, with `config`:
+# --set-file extraConfigFiles.recipient\.pem=recipient.pem. With existingConfigMap they go in that ConfigMap.
+extraConfigFiles: {}
+
+# The Secret with what `init` made, qloudpulse-collect.key and qloudpulse-collect.view-token, which you create
+# (docs/collect.md has the command). Empty: the Secret named as the release. The chart never holds them: the key
+# decrypts every bundle, and Helm keeps its values in the cluster.
+existingSecret: ""
+
+# For [deliver.qloudpulse] only: a Secret you create with a token from Your tokens under the key `token`. Empty: the
+# Secret <release>-upload. The pod starts without it, and uploads once it is there and the pod restarts.
+uploadToken:
+  existingSecret: ""
+
+# `run --ui`: the hourly collection with its UI on 127.0.0.1:7781 in the pod, which `kubectl port-forward` reaches and
+# nothing else does. false: `run` alone.
+ui:
+  enabled: true
+
+# More arguments for `run`, after the chart's own: --ui-bind 0.0.0.0:7781 and --ui-allow-host <name> for a Service or
+# an Ingress in front of the UI (docs/collect.md has what else that takes).
+extraArgs: []
+
+# AWS credentials come from the standard chain, as on any machine, and the roles in [[accounts]] are assumed from them.
+serviceAccount:
+  create: true
+  # Empty: the release's name.
+  name: ""
+  # On EKS with IRSA, the role the client reads through, with the policy that `qloudpulse-collect policy` prints. With
+  # EKS Pod Identity, leave it empty and associate the role with the service account instead.
+  roleArn: ""
+  annotations: {}
+
+# Raw snapshots, bundles until every delivery target has them, the delivery state and history, and which hour was
+# packed last, so a restarted pod neither reads an hour twice nor forgets a bundle it still owes.
+persistence:
+  enabled: true
+  size: 1Gi
+  # Empty: the cluster's default storage class.
+  storageClassName: ""
+  # A claim of your own, which the chart then neither makes nor deletes.
+  existingClaim: ""
+  # `helm uninstall` leaves the claim it made, and with it any bundle not yet delivered. Delete it by hand once you
+  # are done with them.
+  keep: true
+
+image:
+  repository: public.ecr.aws/m6u7u4v9/qloudpulse-collect
+  # Leave this empty for the chart's version, appVersion. The image is then pulled by that version's digest as well,
+  # which Chart.yaml holds beside the version (qloudpulse.com/image-digest), so the registry cannot hand out another
+  # image under the same tag.
+  tag: ""
+  # A digest of your own, as sha256:<64 hex digits>: for a registry of yours that gives the image another digest, or
+  # with a tag you set. A tag you set is pulled by tag alone unless you give its digest here: the chart never puts its
+  # own version's digest on another tag.
+  digest: ""
+  pullPolicy: IfNotPresent
+
+imagePullSecrets: []
+
+# SIGTERM stops the client at once while it waits for its next cycle. A cycle that is running finishes first, so its
+# bundle is packed and delivered: this is how long that may take before Kubernetes kills it.
+terminationGracePeriodSeconds: 300
+
+# A cycle holds what it read in memory while it packs. Raise the limit for many accounts and regions. There is no CPU
+# limit on purpose: a limit throttles the pod even on an idle node.
+resources:
+  requests:
+    cpu: 50m
+    memory: 128Mi
+  limits:
+    memory: 1Gi
+
+# The image's user, distroless's nonroot. fsGroup gives the volumes' files that group, so the client reads its key
+# and writes its state. On OpenShift, whose restricted-v2 assigns the user and the group from the namespace's range,
+# set runAsUser, runAsGroup and fsGroup to null.
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 65532
+  runAsGroup: 65532
+  fsGroup: 65532
+  seccompProfile:
+    type: RuntimeDefault
+
+# More environment variables for the client, as a container's `env` takes them: AWS_REGION, or HTTPS_PROXY and
+# NO_PROXY for a proxy.
+extraEnv: []
+
+nodeSelector: {}
+tolerations: []
+affinity: {}
+podAnnotations: {}
+priorityClassName: ""
+
+# What the pod may connect to: DNS and HTTPS, for AWS's APIs, your S3 bucket and, if it uploads, api.qloudpulse.com.
+# Nothing may connect to the pod; `kubectl port-forward` goes through the kubelet, which a NetworkPolicy does not stop.
+# It has an effect only where the cluster's network plugin enforces NetworkPolicies.
+networkPolicy:
+  enabled: true
+  # HTTPS. Empty: any address, on these ports only. Narrow it to AWS's ranges, a VPC endpoint or a proxy if your
+  # cluster can.
+  https:
+    cidrs: []
+    ports: [443]
+  # The cluster's DNS, as most clusters run it: the pods labelled k8s-app=kube-dns in kube-system, on port 53. Add the
+  # address of a node-local DNS cache to cidrs if the cluster has one.
+  dns:
+    namespace: kube-system
+    podLabels:
+      k8s-app: kube-dns
+    cidrs: []
+    ports: [53]
+  # The EKS Pod Identity agent on the node, on port 80, for a pod that gets its credentials that way.
+  podIdentityAgent: true
+  # Egress rules of your own, added as they are: the instance metadata service (169.254.169.254/32, port 80) for a
+  # pod that reads through its node's role, or a proxy.
+  extraEgress: []

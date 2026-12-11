@@ -434,8 +434,9 @@ qloudpulse-collect run --ui
 
 ### In Kubernetes
 
-Run it as a Deployment with `run --ui` (a CronJob with `run --once` exits before you could look).
-[`kubernetes/qloudpulse-collect.yaml`](../cli/collect/kubernetes/qloudpulse-collect.yaml) is one to start from:
+Run it as a Deployment with `run --ui` (a CronJob with `run --once` exits before you could look), from the Helm chart
+[`charts/qloudpulse-collect`](../charts/qloudpulse-collect) or from the plain YAML it renders,
+[`manifests/qloudpulse-collect.yaml`](../manifests/qloudpulse-collect.yaml). Both install the same thing:
 
 - one pod, never two, which would read the same hours twice;
 - the config from a ConfigMap and the key and view token from a Secret, mounted together, read-only, at
@@ -448,7 +449,8 @@ Run it as a Deployment with `run --ui` (a CronJob with `run --once` exits before
 **1. The image.** Each release, from the first after 0.2.2, publishes one for `linux/amd64` and `linux/arm64`:
 `public.ecr.aws/m6u7u4v9/qloudpulse-collect:<version>`. It is distroless `static`, which holds the CA
 certificates AWS's sign-in needs and nothing else, with the release's own Linux binary in it, the same bytes as in
-its archive, run as user 65532. Put it in the manifest by digest, which this shows:
+its archive, run as user 65532. The chart pulls its client version's image by digest; for a version of your own,
+this shows the digest to pin (`--set image.tag=<version> --set image.digest=<digest>`):
 
 ```bash
 docker buildx imagetools inspect public.ecr.aws/m6u7u4v9/qloudpulse-collect:<version>
@@ -473,7 +475,8 @@ mkdir -p image/amd64 && tar -xzf qloudpulse-collect-<version>-x86_64-unknown-lin
 docker build --platform linux/amd64 -f cli/collect/Dockerfile -t registry.example.com/qloudpulse-collect:<version> image
 ```
 
-For arm64 nodes, the `aarch64-unknown-linux-musl` archive goes in `image/arm64`, with `--platform linux/arm64`.
+For arm64 nodes, the `aarch64-unknown-linux-musl` archive goes in `image/arm64`, with `--platform linux/arm64`. Then
+install with `--set image.repository=registry.example.com/qloudpulse-collect --set image.tag=<version>`.
 
 **2. The config, the key and the view token.** Run `init` and set the config up as on any machine, rules included,
 then put the files in the cluster. Leave `work_dir` and `output_dir` out of the config: the pod keeps both in its
@@ -492,8 +495,12 @@ kubectl -n qloudpulse create secret generic qloudpulse-collect --from-file="$HOM
 ```
 
 A file the config names beside itself, such as `[encrypt] public_key_file`, goes into the ConfigMap too, with one
-more `--from-file`. For `[deliver.qloudpulse]`, put a token from Your tokens in a Secret of its own; nothing is
-shown as you paste it:
+more `--from-file`. With the chart, you can give the config to Helm instead of creating the ConfigMap:
+`--set-file config=$HOME/.config/qloudpulse/qloudpulse-collect.toml`, and such a file as
+`--set-file extraConfigFiles.recipient\.pem=recipient.pem`; a change to either restarts the pod. The key and the view
+token stay in the Secret either way, and out of Helm's values, which Helm keeps in the cluster.
+
+For `[deliver.qloudpulse]`, put a token from Your tokens in a Secret of its own; nothing is shown as you paste it:
 
 ```bash
 read -rs QLOUDPULSE_TOKEN
@@ -508,14 +515,38 @@ unset QLOUDPULSE_TOKEN
 ```
 
 **3. AWS credentials** come from the standard chain, as on any machine. On EKS, give the service account
-`qloudpulse-collect` a role with the policy `qloudpulse-collect policy` prints: with IRSA (the annotation in the file)
-or with EKS Pod Identity. Roles named in `[[accounts]]` are assumed from it.
+`qloudpulse-collect` a role with the policy `qloudpulse-collect policy` prints: with IRSA
+(`--set serviceAccount.roleArn=<role-arn>` with the chart, the annotation in the plain YAML) or with EKS Pod Identity.
+Roles named in `[[accounts]]` are assumed from it.
 
-**4. Apply.** Replace the two `REPLACE-WITH` values the top of the file names, the image and the role, then:
+**4. Install.** The chart is released on its own, as `qloudpulse-collect-chart-<version>`: each release runs one
+client version's image, which its notes name. Download the chart and check that this repository's chart workflow made
+it at that tag:
 
 ```bash
-kubectl apply -f cli/collect/kubernetes/qloudpulse-collect.yaml
+curl -fsSLO https://github.com/ulfmansson/qloudpulse-public/releases/download/qloudpulse-collect-chart-<version>/qloudpulse-collect-chart-<version>.tgz
 ```
+
+```bash
+gh attestation verify qloudpulse-collect-chart-<version>.tgz --repo ulfmansson/qloudpulse-public --signer-workflow ulfmansson/qloudpulse-public/.github/workflows/collect-chart.yml --source-ref refs/tags/qloudpulse-collect-chart-<version>
+```
+
+```bash
+helm upgrade --install qloudpulse-collect qloudpulse-collect-chart-<version>.tgz --namespace qloudpulse --set serviceAccount.roleArn=<role-arn>
+```
+
+[`values.yaml`](../charts/qloudpulse-collect/values.yaml) has the rest: the volume's size and storage class, an
+existing ConfigMap or claim, resources, and the NetworkPolicy, which lets out DNS and HTTPS only and is on by default.
+
+Without Helm, the same release has `qloudpulse-collect.yaml`, checked with the same command. Replace
+`REPLACE-WITH-ROLE-ARN` in it, or delete that annotation for EKS Pod Identity, then:
+
+```bash
+kubectl apply -f qloudpulse-collect.yaml
+```
+
+Until the first chart release is out, the chart in a clone of this repository installs the same way, from
+`charts/qloudpulse-collect`.
 
 **5. The UI** stays on `127.0.0.1` in the pod. Reach it through the API server, which needs no Service:
 
@@ -531,18 +562,25 @@ Then open the printed address with your local port, `http://localhost:8080/?toke
 pod starts. Whoever may read the pod's log and port-forward to it in the namespace can open the UI.
 
 - **Stopping.** SIGTERM, which Kubernetes sends when it deletes or replaces the pod, stops `run` at once while it waits
-  for its next cycle. A cycle that is running finishes first, so its bundle is packed and delivered. The example gives
+  for its next cycle. A cycle that is running finishes first, so its bundle is packed and delivered. The chart gives
   it `terminationGracePeriodSeconds: 300` for that.
-- **A Service or an Ingress**: start with `--ui-bind 0.0.0.0:7781 --ui-allow-host collect.example.com` (one
-  `--ui-allow-host` per name the browser will use, such as the Ingress host or `qloudpulse-collect.qloudpulse.svc`).
-  Put TLS in front of it: the token and the session cookie travel in every request.
+- **A Service or an Ingress**: start it with `--ui-bind 0.0.0.0:7781 --ui-allow-host collect.example.com` (one
+  `--ui-allow-host` per name the browser will use, such as the Ingress host or `qloudpulse-collect.qloudpulse.svc`),
+  with the chart as `--set 'extraArgs={--ui-bind,0.0.0.0:7781,--ui-allow-host,collect.example.com}'`. The chart's
+  NetworkPolicy lets nothing in, so add a policy of your own for the Service's traffic. Put TLS in front of it: the
+  token and the session cookie travel in every request.
 - **The rules editor on a ConfigMap**: the mount is read-only, so the editor offers the file to download or copy. Put
   it back into the ConfigMap; under `run`, the next cycle after Kubernetes refreshes the mount uses it (a `subPath`
-  mount never refreshes: restart the pod):
+  mount never refreshes: restart the pod). With the chart's `config`, run `helm upgrade` with
+  `--set-file config=qloudpulse-collect.toml` instead, which restarts the pod with it. A ConfigMap you made:
 
 ```bash
 kubectl -n qloudpulse create configmap qloudpulse-collect --from-file=qloudpulse-collect.toml --dry-run=client -o yaml | kubectl apply -f -
 ```
+
+- **Removing it.** `helm uninstall qloudpulse-collect --namespace qloudpulse` leaves the volume, and with it any
+  bundle not yet delivered; delete the claim `qloudpulse-collect` once you are done with them. `kubectl delete -f` on
+  the plain YAML deletes the volume with the rest.
 
 ## Delivery
 
@@ -732,6 +770,37 @@ gh workflow run cli-collect-image.yml -R ulfmansson/qloudpulse-public -f version
 
 A version's image is pushed once and never replaced. Watch it with `gh run list -R
 ulfmansson/qloudpulse-public --workflow cli-collect-release.yml`.
+
+#### The Helm chart
+
+[`charts/qloudpulse-collect`](../charts/qloudpulse-collect) is released on its own, after the client release whose
+image it runs, since that image's digest is known only once it is pushed. Its `Chart.yaml` holds the client version
+(`appVersion`) and that image's digest (`qloudpulse.com/image-digest`) together. Once a release's image is out, in one
+pull request:
+
+1. Set `appVersion` to the release, then pin its image. The script checks with `gh attestation verify` that
+   `cli-collect-image.yml` built it before it writes the digest:
+
+   ```bash
+   scripts/collect-image-digest.sh --write
+   ```
+
+2. Raise the chart's own `version`, render the plain YAML again and run the chart's checks. Render with the Helm
+   version [`scripts/ci-tools.sh`](../scripts/ci-tools.sh) pins, since another may lay the same objects out
+   differently:
+
+   ```bash
+   scripts/render-collect-manifest.sh && scripts/check-collect-chart.sh
+   ```
+
+3. Merge, then push the tag `qloudpulse-collect-chart-<version>` from the commit that is `origin/main`.
+   [`.github/workflows/collect-chart.yml`](../.github/workflows/collect-chart.yml) checks it again, packages the
+   chart and the plain YAML, signs their provenance and publishes the release. The repository's copy of the plain YAML
+   is there so that each chart change shows as a diff of what it installs; the workflow fails when the copy is not
+   what the chart renders, and publishes only what it renders itself.
+
+The same workflow checks the chart on every pull request and weekly, including that the registry still gives the
+pinned digest for its tag.
 
 The workflow also builds every target, without signing or publishing, on each pull request that changes `cli/collect/` or `cli/stack/`.
 Every action in it is pinned by commit, and every build image (in `release.sh`) by digest.

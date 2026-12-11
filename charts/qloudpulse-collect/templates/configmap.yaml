@@ -1,0 +1,19 @@
+{{- include "qloudpulse-collect.validate" . }}
+{{- if .Values.config }}
+# The config, and the files it names beside itself. Mounted read-only: the UI's rules editor offers the file to
+# download, to put back into `config`, instead of saving it.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "qloudpulse-collect.configMapName" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "qloudpulse-collect.labels" . | nindent 4 }}
+data:
+  qloudpulse-collect.toml: |
+    {{- regexReplaceAll "\\s+$" .Values.config "" | nindent 4 }}
+  {{- range $name, $content := .Values.extraConfigFiles }}
+  {{ $name }}: |
+    {{- regexReplaceAll "\\s+$" $content "" | nindent 4 }}
+  {{- end }}
+{{- end }}

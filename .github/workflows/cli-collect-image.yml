@@ -61,8 +61,10 @@ jobs:
       attestations: write
     env:
       # The registry's default alias, m6u7u4v9: its custom alias qloudpulse was requested on 2026-12-10 and is not
-      # granted yet. Once it is, the address here and in the README, the Kubernetes example and
-      # docs/offline-collection.md goes back to public.ecr.aws/qloudpulse/qloudpulse-collect.
+      # granted yet. Once it is, the address here and in the README, docs/offline-collection.md and the Helm chart
+      # (its values.yaml and Chart.yaml, and scripts/collect-image-digest.sh, check-collect-chart.sh and
+      # package-collect-chart.sh) goes back to public.ecr.aws/qloudpulse/qloudpulse-collect; then render
+      # manifests/qloudpulse-collect.yaml again (scripts/render-collect-manifest.sh).
       REPOSITORY: public.ecr.aws/m6u7u4v9/qloudpulse-collect
       ROLE_ARN: ${{ secrets.ECR_PUBLIC_ROLE_ARN }}
       VERSION_INPUT: ${{ inputs.version }}

@@ -1,0 +1,175 @@
+# qloudpulse-collect's Helm chart, charts/qloudpulse-collect. On every pull request, on main and weekly: the chart lints
+# and renders, every rendered object is a valid Kubernetes object, manifests/qloudpulse-collect.yaml is exactly what
+# the chart renders, and the image is pinned by the digest the registry still gives its tag. For a tag
+# qloudpulse-collect-chart-<version>, it also signs build provenance for the chart and the plain YAML and publishes
+# the release. A customer checks a download with
+#
+#   gh attestation verify <file> --repo ulfmansson/qloudpulse-public \
+#     --signer-workflow ulfmansson/qloudpulse-public/.github/workflows/collect-chart.yml \
+#     --source-ref refs/tags/qloudpulse-collect-chart-<version>
+#
+# The chart is released on its own, after the client release whose image it pins (docs/collect.md, "The Helm
+# chart"): set appVersion and the digest (scripts/collect-image-digest.sh --write) and `version` in its Chart.yaml,
+# render the plain YAML, merge, and push the tag from the commit that is origin/main. scripts/check-collect-chart.sh is
+# the whole of the first job, so it runs the same on a laptop. Every action is pinned by commit; Helm and kubeconform
+# by version and SHA-256 (scripts/ci-tools.sh).
+name: Collect chart
+
+on:
+  push:
+    branches: [main]
+    tags: ["qloudpulse-collect-chart-[0-9]+.[0-9]+.[0-9]+"]
+  pull_request:
+  schedule:
+    - cron: "17 6 * * 1"
+  workflow_dispatch:
+
+# Nothing by default; each job asks for what it needs.
+permissions: {}
+
+concurrency:
+  group: collect-chart-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  chart:
+    name: collect chart and manifest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Helm and kubeconform
+        run: sh scripts/ci-tools.sh
+      - name: Lint, render, compare with the manifest, validate
+        env:
+          KUBECONFORM: required
+        run: sh scripts/check-collect-chart.sh
+
+  image:
+    # Asks ECR Public what the pinned tag is today. Apart from the chart job, so that a registry that is down does
+    # not hide what the chart job found.
+    name: collect image digest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: The registry's digest is the one Chart.yaml pins
+        run: sh scripts/collect-image-digest.sh --check
+
+  package:
+    # The same package on a pull request, so a release never finds it broken; nothing is attested or published then.
+    name: Package
+    needs: [chart, image]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0 # main's history, to check the tag is on it
+      - name: Check the tag may be released
+        if: startsWith(github.ref, 'refs/tags/qloudpulse-collect-chart-')
+        env:
+          TAG: ${{ github.ref_name }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(sed -n 's/^version: *\([0-9][0-9.]*\) *$/\1/p' charts/qloudpulse-collect/Chart.yaml)
+          [ "$TAG" = "qloudpulse-collect-chart-$version" ] \
+            || { echo "::error::the tag is $TAG, and the chart's version is $version"; exit 1; }
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/main \
+            || { echo "::error::$GITHUB_SHA is not on main; release only what main has"; exit 1; }
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "::error::$TAG is already released"; exit 1
+          fi
+      - name: Install Helm
+        run: sh scripts/ci-tools.sh
+      - name: Package
+        run: sh scripts/package-collect-chart.sh "$RUNNER_TEMP/dist"
+      # The packaged chart has to install the pinned image too: `helm package` writes Chart.yaml again.
+      - name: The packaged chart renders the pinned image
+        run: |
+          digest=$(sed -n 's/^ *qloudpulse\.com\/image-digest: *"\{0,1\}\(sha256:[0-9a-f]\{64\}\)"\{0,1\} *$/\1/p' charts/qloudpulse-collect/Chart.yaml)
+          helm template qloudpulse-collect "$RUNNER_TEMP"/dist/qloudpulse-collect-chart-*.tgz --namespace qloudpulse \
+            | grep -F "@$digest" >/dev/null \
+            || { echo "::error::the packaged chart does not render the pinned digest"; exit 1; }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: collect-chart-package
+          path: ${{ runner.temp }}/dist/
+          if-no-files-found: error
+          retention-days: 7
+
+  attest:
+    # The only job that can sign: it holds the OIDC token Sigstore's certificate is issued for, and nothing that
+    # writes to the repository. It runs no code of this repository: it downloads the package and signs it.
+    name: Attest
+    if: startsWith(github.ref, 'refs/tags/qloudpulse-collect-chart-')
+    needs: package
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: collect-chart-package
+          path: dist
+      # SLSA build provenance for the chart and the plain YAML: this workflow, this commit, this tag.
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        id: provenance
+        with:
+          subject-checksums: dist/SHA256SUMS
+      # The signed bundle goes in the release too, so a download can be checked offline with cosign, without gh.
+      - name: Keep the provenance bundle
+        env:
+          BUNDLE: ${{ steps.provenance.outputs.bundle-path }}
+          TAG: ${{ github.ref_name }}
+        run: cp "$BUNDLE" "dist/$TAG.provenance.sigstore.json"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: collect-chart-release
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7
+
+  release:
+    name: Publish
+    if: startsWith(github.ref, 'refs/tags/qloudpulse-collect-chart-')
+    needs: attest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: collect-chart-release
+          path: dist
+      - name: Create the release
+        env:
+          TAG: ${{ github.ref_name }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=${TAG#qloudpulse-collect-chart-}
+          # --latest=false: the repository's "latest" stays with the cluster agent, whose install links name their
+          # release. --verify-tag: the release is of the tag this run built, never a new one.
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --latest=false \
+            --title "qloudpulse-collect chart $version" --notes-file dist/notes.md \
+            "dist/$TAG.tgz" dist/qloudpulse-collect.yaml "dist/$TAG.provenance.sigstore.json" dist/SHA256SUMS
+          echo "Released $TAG." >>"$GITHUB_STEP_SUMMARY"
