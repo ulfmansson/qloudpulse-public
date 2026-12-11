@@ -227,7 +227,95 @@ pub fn create_data_dir(dir: &Path) -> std::io::Result<()> {
     }
 }
 
-/// The git work tree `path` is in, if any: the nearest folder above it that holds a `.git` (a folder, or the file a
+/// The config file a named path means: a folder (one that is there, or a path ending in a separator) means the
+/// [`CONFIG_FILE`] in it, so `--config ~/.config/qloudpulse-acme` and `--config ~/.config/qloudpulse-acme/` both
+/// name that folder's config. Any other path is the file itself.
+pub fn config_in_folder(path: PathBuf) -> PathBuf {
+    let text = path.as_os_str().to_string_lossy();
+    let ends_in_separator = text.ends_with('/') || (cfg!(windows) && text.ends_with('\\'));
+    if ends_in_separator || path.is_dir() {
+        path.join(CONFIG_FILE)
+    } else {
+        path
+    }
+}
+
+/// The config directory on this machine, as [`default_config`] finds it; `None` with no home.
+pub fn default_config_dir() -> Option<PathBuf> {
+    config_dir(|name| std::env::var_os(name), cfg!(windows))
+}
+
+/// What `init` writes into a new config so that it shares nothing with another config on the machine.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InitNames {
+    pub source_id: String,
+    /// The pseudonym key's file, beside the config.
+    pub key_file: String,
+    /// The view token's file, beside the config.
+    pub view_token_file: String,
+}
+
+/// The names a new config at `config` gets. A config named [`CONFIG_FILE`] keeps the usual file names, which is
+/// what one config per folder needs, and is the source `main` in the config directory (`default_dir`), or the
+/// folder's name anywhere else. A config with any other name, such as `acme.toml` beside the default one, takes
+/// its name for all three: source `acme`, `acme.key` and `acme.view-token`. Two configs then share a key, a view
+/// token or a source only when you write them so: a shared source would overwrite the other's bundles in qloudpulse,
+/// and a shared key or view token would give both the same pseudonyms and the same readers.
+pub fn init_names(config: &Path, default_dir: Option<&Path>) -> InitNames {
+    let dir = config.parent().filter(|d| !d.as_os_str().is_empty());
+    let named_default = config.file_name().is_some_and(|n| n == CONFIG_FILE);
+    if named_default {
+        let in_default_dir = match (dir, default_dir) {
+            (Some(d), Some(default)) => d == default || same_file(d, default),
+            _ => false,
+        };
+        let source_id = if in_default_dir {
+            "main".to_string()
+        } else {
+            dir.and_then(|d| d.canonicalize().ok().or_else(|| Some(d.to_path_buf())))
+                .and_then(|d| d.file_name().map(|n| source_id_from(&n.to_string_lossy())))
+                .unwrap_or_else(|| "main".to_string())
+        };
+        return InitNames {
+            source_id,
+            key_file: "qloudpulse-collect.key".into(),
+            view_token_file: "qloudpulse-collect.view-token".into(),
+        };
+    }
+    let stem = config
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let source_id = source_id_from(&stem);
+    InitNames {
+        key_file: format!("{source_id}.key"),
+        view_token_file: format!("{source_id}.view-token"),
+        source_id,
+    }
+}
+
+/// A source id made from a file or folder name: letters, digits, `-` and `_` kept, anything else a `-`; `main` when
+/// nothing is left.
+fn source_id_from(name: &str) -> String {
+    let id: String = name
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    let id = id.trim_matches('-');
+    if id.is_empty() {
+        "main".to_string()
+    } else {
+        id.to_string()
+    }
+}
+
+/// The git work tree `path` is in, if any:the nearest folder above it that holds a `.git` (a folder, or the file a
 /// linked work tree and a submodule have). Found by looking, without running git, so it does not know what the
 /// repository ignores.
 pub fn git_work_tree(path: &Path) -> Option<PathBuf> {
@@ -252,6 +340,71 @@ mod tests {
     /// The working folder's file is not the default one.
     fn other(_: &Path) -> bool {
         false
+    }
+
+    fn names(source_id: &str, key_file: &str, view_token_file: &str) -> InitNames {
+        InitNames {
+            source_id: source_id.into(),
+            key_file: key_file.into(),
+            view_token_file: view_token_file.into(),
+        }
+    }
+
+    #[test]
+    fn the_default_config_keeps_the_usual_names() {
+        let default = Path::new("/home/u/.config/qloudpulse");
+        assert_eq!(
+            init_names(&default.join(CONFIG_FILE), Some(default)),
+            names("main", "qloudpulse-collect.key", "qloudpulse-collect.view-token")
+        );
+    }
+
+    #[test]
+    fn another_name_beside_the_default_shares_nothing_with_it() {
+        let default = Path::new("/home/u/.config/qloudpulse");
+        let want = names("acme", "acme.key", "acme.view-token");
+        assert_eq!(init_names(&default.join("acme"), Some(default)), want);
+        assert_eq!(init_names(&default.join("acme.toml"), Some(default)), want);
+        assert_eq!(init_names(Path::new("acme.toml"), Some(default)), want);
+    }
+
+    #[test]
+    fn the_default_name_in_another_folder_is_that_folders_source() {
+        let default = Path::new("/home/u/.config/qloudpulse");
+        assert_eq!(
+            init_names(
+                Path::new("/home/u/.config/qloudpulse-acme/qloudpulse-collect.toml"),
+                Some(default)
+            ),
+            names(
+                "qloudpulse-acme",
+                "qloudpulse-collect.key",
+                "qloudpulse-collect.view-token"
+            )
+        );
+        assert_eq!(
+            init_names(Path::new("/srv/acme/qloudpulse-collect.toml"), None).source_id,
+            "acme"
+        );
+    }
+
+    #[test]
+    fn a_source_id_from_a_name_is_one_the_config_accepts() {
+        assert_eq!(source_id_from("acme corp.prod"), "acme-corp-prod");
+        assert_eq!(source_id_from("Team_A-1"), "Team_A-1");
+        assert_eq!(source_id_from("..."), "main");
+        assert_eq!(source_id_from(""), "main");
+    }
+
+    #[test]
+    fn a_folder_names_the_config_file_in_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        assert_eq!(config_in_folder(tmp.path().to_path_buf()), tmp.path().join(CONFIG_FILE));
+        let missing = tmp.path().join("acme");
+        assert_eq!(config_in_folder(missing.clone()), missing);
+        let mut with_slash = missing.as_os_str().to_owned();
+        with_slash.push("/");
+        assert_eq!(config_in_folder(PathBuf::from(with_slash)), missing.join(CONFIG_FILE));
     }
 
     #[test]
