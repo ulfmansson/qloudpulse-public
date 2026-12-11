@@ -9,7 +9,7 @@ version: 0.1.0
 # (docs/collect.md, "The Helm chart").
 appVersion: "0.2.4"
 annotations:
-  qloudpulse.com/image-digest: ""
+  qloudpulse.com/image-digest: sha256:86a938b19b1ba6f4b5138f4ce769d7ef0d98acc76bb45628df80518a74c4fd62
 home: https://github.com/ulfmansson/qloudpulse-public
 sources:
   - https://github.com/ulfmansson/qloudpulse-public

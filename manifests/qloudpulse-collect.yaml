@@ -135,7 +135,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: collect
-          image: "public.ecr.aws/m6u7u4v9/qloudpulse-collect:0.2.4"
+          image: "public.ecr.aws/m6u7u4v9/qloudpulse-collect:0.2.4@sha256:86a938b19b1ba6f4b5138f4ce769d7ef0d98acc76bb45628df80518a74c4fd62"
           imagePullPolicy: IfNotPresent
           # The hourly loop, and the UI on 127.0.0.1:7781 inside the pod: `kubectl port-forward` reaches it and
           # nothing else does. It prints its address with a token, new each time the pod starts, to the log.
