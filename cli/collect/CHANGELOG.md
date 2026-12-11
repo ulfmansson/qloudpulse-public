@@ -21,7 +21,8 @@ whose section has no date, or while Unreleased still has lines.
 - **`qloudpulse-collect template organization`** prints that stack's CloudFormation template from the compiled-in call
   plan: the hub role, and a service-managed StackSet that makes the read-only role, trusted only by the hub, in every
   account of the targeted OUs. Each release attaches it as `qloudpulse-collect-organization.yaml`, listed in
-  `SHA256SUMS` and attested with the binaries. The README's "A whole AWS Organization" has the one CloudShell paste.
+  `SHA256SUMS` and attested with the binaries. "A whole AWS Organization" in
+  [docs/collect.md](../../docs/collect.md#a-whole-aws-organization) has the one CloudShell paste.
 - **Each release attaches its IAM policy, `qloudpulse-collect-policy.json`:** the bytes `qloudpulse-collect policy`
   prints with no config, printed by the release's own binary, listed in `SHA256SUMS` and attested with the binaries.
   A script that makes the role in one account can download it and check it against one sum, instead of asking for a

@@ -33,7 +33,7 @@ mkdir -p "$root/manifests"
 # If you change a value later, also run: kubectl -n qloudpulse rollout restart deployment/qloudpulse-agent
 #
 # Your company's token is not in this file, so the file can be committed. The pod reads it from a Secret named
-# qloudpulse-agent, with the token under the key `token`, which you create with the command in the README
+# qloudpulse-agent, with the token under the key `token`, which you create with the command in docs/agent.md
 # ("Install with plain YAML"). The pod waits for that Secret and starts once it is there.
 ---
 apiVersion: v1

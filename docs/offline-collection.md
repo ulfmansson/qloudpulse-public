@@ -27,7 +27,7 @@ nothing without it; `gh` then asks GitHub, and Sigstore's public trust root, on 
   that sits behind the Cargo feature `upload` (on by default). A build with `--no-default-features` has no qloudpulse
   host and no qloudpulse HTTP client compiled in, so "never phones home" can be checked with `grep`, `cargo tree`, or
   an egress policy that allows only the cloud APIs. Releases ship the default build; the offline one is a
-  `cargo install --no-default-features` of the release's tag (`cli/collect/README.md`, Verify what you run).
+  `cargo install --no-default-features` of the release's tag (`docs/collect.md`, Verify what you run).
 - **Rust.** To keep the client in step with the TypeScript collectors, both build against a generated
   **call-plan manifest** (operations and IAM actions per collector) and a **bundle JSON Schema** (see Ownership).
 - **Unattended is the primary mode**: no prompts, structured logs, non-zero exit on partial failure. `analyze` and
@@ -82,7 +82,7 @@ Without our database the client plans its own calls:
   stack there, from the template the release attaches (`qloudpulse-collect template organization`), makes the hub and
   a service-managed StackSet that puts the same read-only role, trusted only by the hub, in every account of the
   targeted OUs; the client assumes it in each from the hub's session. See "A whole AWS Organization" in
-  `cli/collect/README.md`. There is no `ExternalId`, because there is no third party.
+  [`docs/collect.md`](collect.md#a-whole-aws-organization). There is no `ExternalId`, because there is no third party.
 - The binary **refuses any operation not on its compiled-in read-only allow-list**. The published IAM policy is
   generated from the same list.
 

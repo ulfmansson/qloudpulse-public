@@ -18,6 +18,6 @@ kubelet.insecureSkipVerify is on: the agent does not check who answers as a kube
 account token. Turn it off once your kubelets have certificates signed by the cluster CA.
 {{- else }}
 
-"x509" or "failed to verify certificate" means a kubelet's certificate is not signed by the cluster CA. The README
+"x509" or "failed to verify certificate" means a kubelet's certificate is not signed by the cluster CA. docs/agent.md
 says which clusters that is, and what kubelet.insecureSkipVerify=true costs.
 {{- end }}

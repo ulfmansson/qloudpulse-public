@@ -12,7 +12,7 @@
 # `skopeo inspect` and `crane digest` do. Needs curl and sed, and no sign-in.
 #
 # The digest says the image did not change since it was pinned. It does not say who built it: before pinning a new
-# one, check its signature as the README says ("Changing the chart").
+# one, check its signature as docs/agent.md says ("Changing the chart").
 set -eu
 
 REPOSITORY=otel/opentelemetry-collector-contrib
