@@ -819,6 +819,27 @@ pub fn with_organization(text: &str, arn: &str) -> Result<String> {
     Ok(out)
 }
 
+/// The starter config with a source id and the key's and view token's files of its own (see
+/// [`crate::paths::init_names`]).
+pub fn starter_for(names: &crate::paths::InitNames) -> String {
+    starter()
+        .replacen(
+            "source_id = \"main\"",
+            &format!("source_id = \"{}\"", names.source_id),
+            1,
+        )
+        .replacen(
+            "key_file = \"qloudpulse-collect.key\"",
+            &format!("key_file = \"{}\"", names.key_file),
+            1,
+        )
+        .replacen(
+            "view_token_file = \"qloudpulse-collect.view-token\"",
+            &format!("view_token_file = \"{}\"", names.view_token_file),
+            1,
+        )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -875,6 +896,19 @@ mod tests {
         let org = parse(&again).unwrap().organization.unwrap();
         assert_eq!((org.role_arn.as_str(), org.exclude.len()), (arn, 1));
         assert!(with_organization(&starter(), "111122223333").is_err());
+    }
+
+    #[test]
+    fn a_starter_of_its_own_names_its_source_key_and_view_token() {
+        let names = crate::paths::InitNames {
+            source_id: "acme".into(),
+            key_file: "acme.key".into(),
+            view_token_file: "acme.view-token".into(),
+        };
+        let config = parse(&starter_for(&names)).unwrap();
+        assert_eq!(config.source_id, "acme");
+        assert_eq!(config.key_file, PathBuf::from("acme.key"));
+        assert_eq!(config.view_token_file, PathBuf::from("acme.view-token"));
     }
 
     #[test]

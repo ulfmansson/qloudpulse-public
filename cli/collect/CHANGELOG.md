@@ -30,6 +30,13 @@ whose section has no date, or while Unreleased still has lines.
 - **The call plan gains `organizations:ListAccounts`, and nothing else**, so `policy` prints it. Its answer goes in the
   bundle (`calls/aws-organization.ndjson`) without each account's email address, whatever the config says, and
   without account names when account IDs are pseudonymized.
+- **A second config shares nothing with the first.** `init --config ~/.config/qloudpulse/acme.toml` used to write
+  `source_id = "main"` and reuse the default config's pseudonym key and view token beside it, saying only that they
+  `exist`: the two sources then overwrote each other's bundles in qloudpulse and made the same pseudonyms. A config
+  named anything but `qloudpulse-collect.toml` now gets its name as its source and its own `acme.key` and
+  `acme.view-token`; a `qloudpulse-collect.toml` outside the config directory is the source named after its folder.
+  `--config` given a folder means the `qloudpulse-collect.toml` in it. When `init` writes a new config whose key or
+  view token is already there, it says the two configs share it. Configs that exist are not changed.
 
 ## [0.2.4] - 2026-12-10
 

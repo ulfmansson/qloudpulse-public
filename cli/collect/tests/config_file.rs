@@ -264,3 +264,79 @@ fn the_variable_names_a_config_by_its_full_path_only() {
     let out = m.run(&["--config", "qloudpulse-collect.toml", "policy"]);
     assert!(out.status.success(), "{}", stderr(&out));
 }
+
+fn stdout(out: &Output) -> String {
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+fn source_id_in(config: &Path) -> String {
+    let text = std::fs::read_to_string(config).unwrap();
+    let line = text.lines().find(|l| l.starts_with("source_id")).unwrap();
+    line.split('"').nth(1).unwrap().to_string()
+}
+
+#[test]
+fn a_second_config_beside_the_first_shares_nothing_with_it() {
+    let m = Machine::new();
+    assert!(m.run(&["init"]).status.success());
+    let dir = m.default_config().parent().unwrap().to_path_buf();
+    assert_eq!(source_id_in(&m.default_config()), "main");
+    let key = std::fs::read(dir.join("qloudpulse-collect.key")).unwrap();
+    let token = std::fs::read(dir.join("qloudpulse-collect.view-token")).unwrap();
+
+    // Named without an extension, as `init --config ~/.config/qloudpulse/acme` would be.
+    let acme = dir.join("acme");
+    let out = m.run(&["init", "--config", acme.to_str().unwrap()]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(!stdout(&out).contains("exists"), "{}", stdout(&out));
+    assert_eq!(source_id_in(&acme), "acme");
+    assert_ne!(std::fs::read(dir.join("acme.key")).unwrap(), key);
+    assert_ne!(std::fs::read(dir.join("acme.view-token")).unwrap(), token);
+    // The first config's files are as they were.
+    assert_eq!(std::fs::read(dir.join("qloudpulse-collect.key")).unwrap(), key);
+    assert_eq!(std::fs::read(dir.join("qloudpulse-collect.view-token")).unwrap(), token);
+}
+
+#[test]
+fn a_folder_of_its_own_is_a_source_of_its_own() {
+    let m = Machine::new();
+    let folder = m.config_home.join("qloudpulse-acme");
+    let named = format!("{}/", folder.display());
+    let out = m.run(&["init", "--config", &named]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    let config = folder.join("qloudpulse-collect.toml");
+    assert_eq!(source_id_in(&config), "qloudpulse-acme");
+    assert!(folder.join("qloudpulse-collect.key").is_file());
+    assert!(folder.join("qloudpulse-collect.view-token").is_file());
+
+    // The folder, now there, names the same config without the trailing separator.
+    let out = m.run(&["policy", "--config", folder.to_str().unwrap()]);
+    assert!(
+        stderr(&out).contains(&format!("using config file={}", config.display())),
+        "{}",
+        stderr(&out)
+    );
+}
+
+#[test]
+fn a_new_config_that_finds_a_key_says_it_shares_it() {
+    let m = Machine::new();
+    let dir = m.config_home.join("shared");
+    std::fs::create_dir_all(&dir).unwrap();
+    // A key and view token left beside a config that is gone: the new config takes them, and says so.
+    std::fs::write(dir.join("acme.key"), "k").unwrap();
+    let out = m.run(&["init", "--config", dir.join("acme.toml").to_str().unwrap()]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(
+        stdout(&out).contains("this new config uses it as it is"),
+        "{}",
+        stdout(&out)
+    );
+    // Run again over the config it wrote, it is the usual line.
+    let out = m.run(&["init", "--config", dir.join("acme.toml").to_str().unwrap()]);
+    assert!(
+        stdout(&out).contains("acme.key exists; left as it is"),
+        "{}",
+        stdout(&out)
+    );
+}

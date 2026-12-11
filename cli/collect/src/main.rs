@@ -3,7 +3,7 @@ use clap::{CommandFactory as _, FromArgMatches as _, Parser, Subcommand};
 use qloudpulse_collect::aws::UreqTransport;
 use qloudpulse_collect::aws::credentials::CredentialSource;
 use qloudpulse_collect::callplan::CallPlan;
-use qloudpulse_collect::config::{Config, starter, with_organization};
+use qloudpulse_collect::config::{Config, starter_for, with_organization};
 use qloudpulse_collect::pseudonym::Pseudonymizer;
 use qloudpulse_collect::run::Client;
 use qloudpulse_collect::snapshot::Snapshot;
@@ -21,7 +21,8 @@ use std::path::{Path, PathBuf};
 struct Cli {
     /// The config file [default: $XDG_CONFIG_HOME/qloudpulse/qloudpulse-collect.toml or
     /// ~/.config/qloudpulse/qloudpulse-collect.toml, %APPDATA%\qloudpulse\qloudpulse-collect.toml on Windows]. A
-    /// qloudpulse-collect.toml in the working folder is used only when named here or in the variable.
+    /// qloudpulse-collect.toml in the working folder is used only when named here or in the variable. A folder
+    /// names the qloudpulse-collect.toml in it.
     #[arg(long, global = true, env = paths::CONFIG_ENV)]
     config: Option<PathBuf>,
     /// Log one JSON object per line, for unattended runs.
@@ -34,6 +35,11 @@ struct Cli {
 #[derive(Subcommand)]
 enum Command {
     /// Write a starter config and create the pseudonym key and the view token.
+    ///
+    /// A config of any other name than qloudpulse-collect.toml, such as `--config ~/.config/qloudpulse/acme.toml`,
+    /// is the source `acme` with its own `acme.key` and `acme.view-token`; one in a folder of its own, such as
+    /// `--config ~/.config/qloudpulse-acme/`, is the source named after that folder. So a second config never
+    /// shares a source, a key or a view token with the first.
     Init {
         /// Read a whole AWS Organization through this hub role, as the organization stack's output prints it:
         /// writes [organization] role_arn into the config, a new one or the one there.
@@ -251,8 +257,28 @@ fn config_in_args() -> Result<PathBuf, paths::Unnamed> {
 fn config_file(named: Option<PathBuf>, from_env: bool) -> Result<PathBuf, paths::Unnamed> {
     match named.filter(|p| !p.as_os_str().is_empty()) {
         None => paths::default_config(),
-        Some(path) if from_env => paths::from_environment(path),
-        Some(path) => Ok(path),
+        Some(path) if from_env => paths::from_environment(path).map(paths::config_in_folder),
+        Some(path) => Ok(paths::config_in_folder(path)),
+    }
+}
+
+/// The starter config `init` writes at `config_path`, with a source, a key and a view token of its own.
+fn new_config(config_path: &Path) -> String {
+    let default_dir = paths::default_config_dir();
+    starter_for(&paths::init_names(config_path, default_dir.as_deref()))
+}
+
+/// What `init` says of a key or view token that was there already. Beside a config it has just written, that file
+/// is most likely another config's, so it says plainly that the two now share it.
+fn kept(file: &Path, what: &str, wrote_config: bool) {
+    if wrote_config {
+        println!(
+            "{} exists and this new config uses it as it is: it shares the {what} with any other config that names \
+             that file. To give it one of its own, set another file name in the config and run `init` again.",
+            file.display()
+        );
+    } else {
+        println!("{} exists; left as it is", file.display());
     }
 }
 
@@ -305,7 +331,7 @@ fn files_help(config_path: Result<PathBuf, paths::Unnamed>) -> String {
                 "Config",
                 format!("{} (not there yet: `init` writes it)", config_path.display()),
             );
-            Some(Config::parse_at(starter().as_bytes(), config_path))
+            Some(Config::parse_at(new_config(config_path).as_bytes(), config_path))
         }
         // What a command that reads the config would say, and stop at.
         Err(refused) => {
@@ -480,7 +506,18 @@ fn run(cli: Cli, config_from_env: bool) -> Result<()> {
     };
     match cli.command {
         Command::Init { organization } => {
-            if config_path.exists() {
+            let wrote_config = !config_path.exists();
+            if wrote_config {
+                paths::create_parent(&config_path)
+                    .with_context(|| format!("creating the directory for {}", config_path.display()))?;
+                let text = new_config(&config_path);
+                let text = match &organization {
+                    Some(arn) => with_organization(&text, arn)?,
+                    None => text,
+                };
+                std::fs::write(&config_path, text)?;
+                println!("wrote {}", config_path.display());
+            } else {
                 match &organization {
                     Some(arn) => {
                         let text = std::fs::read_to_string(&config_path)
@@ -490,19 +527,13 @@ fn run(cli: Cli, config_from_env: bool) -> Result<()> {
                     }
                     None => println!("{} exists; left as it is", config_path.display()),
                 }
-            } else {
-                paths::create_parent(&config_path)
-                    .with_context(|| format!("creating the directory for {}", config_path.display()))?;
-                let text = match &organization {
-                    Some(arn) => with_organization(&starter(), arn)?,
-                    None => starter(),
-                };
-                std::fs::write(&config_path, text)?;
-                println!("wrote {}", config_path.display());
             }
             let (config, _) = load(&config_path)?;
+            if wrote_config {
+                println!("source_id = \"{}\"", config.source_id);
+            }
             if config.key_file.exists() {
-                println!("{} exists; left as it is", config.key_file.display());
+                kept(&config.key_file, "pseudonym key (and so its pseudonyms)", wrote_config);
             } else {
                 Pseudonymizer::create_key(&config.key_file)?;
                 println!(
@@ -511,7 +542,11 @@ fn run(cli: Cli, config_from_env: bool) -> Result<()> {
                 );
             }
             if config.view_token_file.exists() {
-                println!("{} exists; left as it is", config.view_token_file.display());
+                kept(
+                    &config.view_token_file,
+                    "view token (and so who can read encrypted values)",
+                    wrote_config,
+                );
             } else {
                 let token = ViewToken::create(&config.view_token_file)?;
                 println!(

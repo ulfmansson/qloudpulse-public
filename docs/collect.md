@@ -197,6 +197,24 @@ and dropped when account IDs are pseudonymized, since a name would give the acco
 calls; Glue `GetDatabase` and `GetTable` on the table and the CUR bucket's grants are still yours to add, as in
 [The bill](#the-bill).
 
+### More than one source on a machine
+
+Each config is one source: one `source_id`, one pseudonym key, one view token. `init` gives a new config its own of
+each, so a second one shares nothing with the first:
+
+```bash
+qloudpulse-collect init --config ~/.config/qloudpulse/acme.toml   # source acme, acme.key, acme.view-token
+qloudpulse-collect init --config ~/.config/qloudpulse-acme/       # source qloudpulse-acme, in a folder of its own
+```
+
+A config named anything but `qloudpulse-collect.toml` takes its name for the source and for the key's and view token's
+files; a `qloudpulse-collect.toml` outside the config directory is the source named after its folder; the one in the
+config directory is `main`, as before. `--config` given a folder means the `qloudpulse-collect.toml` in it. Two configs
+with one `source_id` would overwrite each other's bundles in qloudpulse, and two with one key or view token would
+make the same pseudonyms and have the same readers: when `init` writes a config that finds its key or view token
+already there, it says so. The sign-in that `login` keeps is one per machine; for a source that uploads to another
+qloudpulse company, give its runs `QLOUDPULSE_TOKEN`.
+
 ## Look before anything leaves
 
 ```bash
