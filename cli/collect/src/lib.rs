@@ -26,6 +26,8 @@ pub mod scan;
 #[cfg(feature = "upload")]
 pub mod setup;
 pub mod snapshot;
+#[cfg(feature = "upload")]
+pub mod source_accounts;
 pub mod stop;
 pub mod template;
 pub mod ui;

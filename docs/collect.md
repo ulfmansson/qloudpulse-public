@@ -420,6 +420,17 @@ Use `run --once` for cron, a systemd timer or a Kubernetes CronJob.
   and has been delivered and deleted since (`output_dir/.last-packed` names it), as after a restart within the hour,
   `run` collects nothing and only delivers what is still owed. With `--every 6h` the cycle at the start is the only
   one off the 6-hour grid.
+- **It checks `[[accounts]]` against qloudpulse.** With `[deliver.qloudpulse]`, `run` first asks which accounts
+  qloudpulse feeds from this source's bundles (`GET /v1/collection-sources/<source id>`, with the upload token; the
+  answer is `{"sourceId": …, "accounts": [{"accountId": …, "name": …}]}`). When an admin has moved bundles to an
+  account the config does not read, it warns about each difference: the account fed and not read gets no data, and
+  the one read and not fed would become bundle-fed again with its next upload, since qloudpulse takes a bundle for an
+  account as an admin's choice of bundles for it. In a terminal it then offers to change `[[accounts]]`: take out what
+  is not fed, add what is, through a role of the same name as the config's (check that the role is there and trusts
+  your credentials). Nothing changes without a yes; under `--log-json` or without a terminal it only warns. An account
+  added by bundle while every fed one is read, a source that feeds nothing yet, `[organization]`, a config that reads
+  its credentials' own account, and a qloudpulse that does not answer (404 from one built before the check) are not
+  asked about, and nothing here ever stops the run.
 
 ## The local UI
 
