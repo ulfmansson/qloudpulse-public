@@ -10,6 +10,10 @@ whose section has no date, or while Unreleased still has lines.
 
 ## [Unreleased]
 
+- **Accounts and regions are read in parallel**: `[run] parallel` (default 8, 1-64) pairs of an account and a region
+  at the same time, instead of one by one, so a cycle over many accounts and regions takes a fraction of the time.
+  Each pair's collectors keep their order, ECS still follows all inventory, and failures are listed in account and
+  region order. `parallel = 1` reads them one by one as before. [Every hour](../../docs/collect.md#every-hour).
 - **`run` checks `[[accounts]]` against the accounts qloudpulse feeds from its source** and warns when they differ, as
   when an admin moved bundles to another account and the config still reads the old one: that one would become
   bundle-fed again with its next upload, and the new one gets no data. In a terminal it offers to change

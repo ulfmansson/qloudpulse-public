@@ -104,6 +104,7 @@ fn hourly_cycle_collects_redacts_packs_and_verifies() {
         window,
         spot_history: false,
         progress: Some(&tell),
+        parallel: 1,
     };
     let outcome = run.collect(&[account], &["eu-west-1".to_string()]);
     assert!(outcome.failures.is_empty(), "{:?}", outcome.failures);
