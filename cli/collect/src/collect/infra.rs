@@ -1163,6 +1163,7 @@ mod tests {
             window: Window::last_full_hour("2026-11-21T00:05:00Z".parse().unwrap()),
             spot_history: false,
             progress: None,
+            parallel: 1,
         };
         let account = Account {
             id: "111122223333".into(),

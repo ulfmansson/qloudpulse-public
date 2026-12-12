@@ -420,6 +420,10 @@ Use `run --once` for cron, a systemd timer or a Kubernetes CronJob.
   and has been delivered and deleted since (`output_dir/.last-packed` names it), as after a restart within the hour,
   `run` collects nothing and only delivers what is still owed. With `--every 6h` the cycle at the start is the only
   one off the 6-hour grid.
+- **Accounts and regions are read side by side.** `[run] parallel` (default 8, at most 64) pairs of an account and a
+  region are read at the same time, each one's collectors in qloudpulse's order, and ECS for every pair after all the
+  inventory. The bundle is the same as a serial run's; `parallel = 1` reads them one by one. Raise it for an
+  organization with many accounts; lower it when the log shows AWS throttling the calls, which are retried.
 - **It checks `[[accounts]]` against qloudpulse.** With `[deliver.qloudpulse]`, `run` first asks which accounts
   qloudpulse feeds from this source's bundles (`GET /v1/collection-sources/<source id>`, with the upload token; the
   answer is `{"sourceId": …, "accounts": [{"accountId": …, "name": …}]}`). When an admin has moved bundles to an

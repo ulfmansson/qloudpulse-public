@@ -194,6 +194,7 @@ impl Client {
             window,
             spot_history: daily,
             progress: self.progress.as_deref(),
+            parallel: self.config.run.parallel,
         };
         log::info(
             "collecting",
@@ -201,6 +202,7 @@ impl Client {
                 ("window", window.label()),
                 ("accounts", accounts.len().to_string()),
                 ("regions", regions.len().to_string()),
+                ("parallel", self.config.run.parallel.to_string()),
             ],
         );
         let mut outcome = run.collect(&accounts, &regions);

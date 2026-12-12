@@ -18,6 +18,8 @@ use crate::run::Phase;
 use crate::window::Window;
 use anyhow::Result;
 use serde_json::Value;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// What the run reached, for the manifest and the log. Names of operations and counts only.
 #[derive(Debug, Default, Clone, serde::Serialize, serde::Deserialize)]
@@ -75,6 +77,8 @@ pub struct Run<'a> {
     pub spot_history: bool,
     /// Told before each account and region is read (the local UI shows it).
     pub progress: Option<&'a (dyn Fn(Phase) + Send + Sync)>,
+    /// How many account and region pairs are read at the same time (`[run] parallel`); 1 reads them one by one.
+    pub parallel: usize,
 }
 
 impl Run<'_> {
@@ -101,35 +105,72 @@ impl Run<'_> {
             forecast: None,
             organization: None,
         };
-        for (a, account) in accounts.iter().enumerate() {
-            for (r, region) in regions.iter().enumerate() {
-                self.at("inventory", accounts, regions, a, r);
-                for (name, collector) in cost::COLLECTORS {
-                    if let Err(e) = collector(self, account, region) {
-                        log::warn(
-                            "collector stopped",
-                            &[
-                                ("account", account.id.clone()),
-                                ("region", region.clone()),
-                                ("collector", name.to_string()),
-                                ("error", e.to_string()),
-                            ],
-                        );
-                        outcome.failures.push(format!("{} {region} {name}: {e}", account.id));
-                    }
+        outcome.failures = self.each_cell(accounts, regions, |a, r| {
+            let (account, region) = (&accounts[a], &regions[r]);
+            self.at("inventory", accounts, regions, a, r);
+            let mut failures = Vec::new();
+            // Within one account and region the collectors keep qloudpulse's order.
+            for (name, collector) in cost::COLLECTORS {
+                if let Err(e) = collector(self, account, region) {
+                    log::warn(
+                        "collector stopped",
+                        &[
+                            ("account", account.id.clone()),
+                            ("region", region.clone()),
+                            ("collector", name.to_string()),
+                            ("error", e.to_string()),
+                        ],
+                    );
+                    failures.push(format!("{} {region} {name}: {e}", account.id));
                 }
             }
-        }
+            failures
+        });
         // ECS after all inventory, as qloudpulse's collector does.
-        for (a, account) in accounts.iter().enumerate() {
-            for (r, region) in regions.iter().enumerate() {
-                self.at("ECS", accounts, regions, a, r);
-                if let Err(e) = cost::ecs(self, account, region) {
-                    outcome.failures.push(format!("{} {region} ecs: {e}", account.id));
-                }
+        outcome.failures.extend(self.each_cell(accounts, regions, |a, r| {
+            let (account, region) = (&accounts[a], &regions[r]);
+            self.at("ECS", accounts, regions, a, r);
+            match cost::ecs(self, account, region) {
+                Ok(()) => Vec::new(),
+                Err(e) => vec![format!("{} {region} ecs: {e}", account.id)],
             }
-        }
+        }));
         outcome
+    }
+
+    /// Runs `cell` for every account and region, `self.parallel` at a time, and returns what each gave in account,
+    /// then region order whatever order they finished in, so the failures read the same as a serial run's.
+    fn each_cell<F>(&self, accounts: &[Account], regions: &[String], cell: F) -> Vec<String>
+    where
+        F: Fn(usize, usize) -> Vec<String> + Sync,
+    {
+        let cells = accounts.len() * regions.len();
+        let workers = self.parallel.clamp(1, cells.max(1));
+        if workers == 1 {
+            return (0..cells)
+                .flat_map(|i| cell(i / regions.len(), i % regions.len()))
+                .collect();
+        }
+        let next = AtomicUsize::new(0);
+        let results: Vec<Mutex<Vec<String>>> = (0..cells).map(|_| Mutex::new(Vec::new())).collect();
+        std::thread::scope(|scope| {
+            for _ in 0..workers {
+                scope.spawn(|| {
+                    loop {
+                        let i = next.fetch_add(1, Ordering::Relaxed);
+                        if i >= cells {
+                            break;
+                        }
+                        let got = cell(i / regions.len(), i % regions.len());
+                        *results[i].lock().expect("no thread panicked holding a cell's result") = got;
+                    }
+                });
+            }
+        });
+        results
+            .into_iter()
+            .flat_map(|r| r.into_inner().expect("no thread panicked holding a cell's result"))
+            .collect()
     }
 
     pub fn call(
@@ -262,4 +303,66 @@ fn objects<'a>(value: &'a Value, path: &[&str], out: &mut Vec<&'a Value>) {
 pub fn distinct(items: impl IntoIterator<Item = String>) -> Vec<String> {
     let mut seen = std::collections::HashSet::new();
     items.into_iter().filter(|i| seen.insert(i.clone())).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::aws::transport::{HttpRequest, HttpResponse, Transport};
+    use crate::callplan::CallPlan;
+    use aws_credential_types::Credentials;
+    use std::sync::Barrier;
+
+    struct Nothing;
+    impl Transport for Nothing {
+        fn send(&self, _: &HttpRequest) -> Result<HttpResponse> {
+            anyhow::bail!("no calls in this test")
+        }
+    }
+
+    fn accounts(n: usize) -> Vec<Account> {
+        (0..n)
+            .map(|i| Account {
+                id: format!("{i}"),
+                credentials: Credentials::new("A", "s", None, None, "t"),
+            })
+            .collect()
+    }
+
+    fn cells(parallel: usize, accounts: &[Account], regions: &[String], wait: Option<&Barrier>) -> Vec<String> {
+        let caller = Caller::new(CallPlan::embedded(), &Nothing, vec![]);
+        let run = Run {
+            caller: &caller,
+            window: Window::last_full_hour("2026-11-21T00:05:00Z".parse().unwrap()),
+            spot_history: false,
+            progress: None,
+            parallel,
+        };
+        run.each_cell(accounts, regions, |a, r| {
+            if let Some(b) = wait {
+                b.wait();
+            }
+            // Later cells finish first, so the order out is not the order done.
+            std::thread::sleep(std::time::Duration::from_millis((10 - (a * regions.len() + r)) as u64));
+            vec![format!("{} {}", accounts[a].id, regions[r])]
+        })
+    }
+
+    #[test]
+    fn cells_run_side_by_side_and_answer_in_account_then_region_order() {
+        let accounts = accounts(2);
+        let regions = vec!["eu-west-1".to_string(), "us-east-1".to_string()];
+        // All four cells must be in flight at once to pass the barrier: a serial run would hang here.
+        let all = Barrier::new(4);
+        let got = cells(4, &accounts, &regions, Some(&all));
+        assert_eq!(got, ["0 eu-west-1", "0 us-east-1", "1 eu-west-1", "1 us-east-1"]);
+        assert_eq!(cells(1, &accounts, &regions, None), got);
+        assert_eq!(cells(64, &accounts, &regions, None), got);
+    }
+
+    #[test]
+    fn no_cells_no_threads() {
+        assert!(cells(8, &[], &["eu-west-1".to_string()], None).is_empty());
+        assert!(cells(8, &accounts(1), &[], None).is_empty());
+    }
 }

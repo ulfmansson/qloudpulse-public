@@ -276,6 +276,9 @@ pub struct RunConfig {
     /// bundles stay until `keep_bundles` pushes them out.
     #[serde(default = "yes")]
     pub delete_delivered: bool,
+    /// Account and region pairs read at the same time. 1 reads them one by one.
+    #[serde(default = "eight")]
+    pub parallel: usize,
 }
 
 impl Default for RunConfig {
@@ -287,6 +290,7 @@ impl Default for RunConfig {
             keep_raw: false,
             keep_bundles: 168,
             delete_delivered: true,
+            parallel: 8,
         }
     }
 }
@@ -444,6 +448,13 @@ fn one() -> u32 {
 fn five() -> u32 {
     5
 }
+fn eight() -> usize {
+    8
+}
+
+/// `[run] parallel` at most: each pair is a thread, and AWS throttles an account's calls past a point anyway.
+pub const MAX_PARALLEL: usize = 64;
+
 fn week_of_hours() -> usize {
     168
 }
@@ -555,6 +566,9 @@ impl Config {
         }
         if self.run.every_hours == 0 || self.run.minute > 59 || self.run.daily_hour > 23 {
             bail!("[run] every_hours must be at least 1, minute 0-59 and daily_hour 0-23");
+        }
+        if !(1..=MAX_PARALLEL).contains(&self.run.parallel) {
+            bail!("[run] parallel must be 1-{MAX_PARALLEL}");
         }
         if let Some(c) = &self.deliver.command
             && c.argv.is_empty()
@@ -779,6 +793,7 @@ daily_hour = 0      # this UTC hour's run also reads the 90-day spot price histo
 keep_raw = false
 keep_bundles = 168
 delete_delivered = true   # delete a bundle once every [deliver] target has it
+parallel = 8        # account and region pairs read at the same time; 1 reads them one by one
 
 # Encrypt each bundle (JWE, ECDH-ES+A256KW / A256GCM) to qloudpulse's public key for bundles. Only the .tgz.jwe is
 # written, and that is what is delivered: this machine has no key that opens it, so no readable copy is left here.
