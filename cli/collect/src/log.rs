@@ -1,11 +1,60 @@
 //! Logs to stderr: one line per event, as text or as JSON (`--log-json`), for unattended runs.
+//!
+//! Text lines are coloured when stderr is a terminal (see [`set_color`]): a dim timestamp and fields, a yellow
+//! `warn`. JSON lines never are.
 
+use anstyle::{AnsiColor, Style};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 static JSON: AtomicBool = AtomicBool::new(false);
 
+/// The timestamp and the `key=value` fields: there to search, not to read first.
+pub const DIM: Style = Style::new().dimmed();
+/// `info`.
+pub const INFO: Style = AnsiColor::Green.on_default();
+/// `warn`.
+pub const WARN: Style = AnsiColor::Yellow.on_default().bold();
+/// `error:`, the line a failed command ends with.
+pub const ERROR: Style = AnsiColor::Red.on_default().bold();
+/// A check that passed, such as `verify`'s "every file matches the manifest".
+pub const OK: Style = AnsiColor::Green.on_default().bold();
+
 pub fn use_json(on: bool) {
     JSON.store(on, Ordering::Relaxed);
+}
+
+/// When to colour what this process writes: `--color`. `Auto` colours a stream only when it is a terminal and
+/// neither `NO_COLOR` is set nor `CLICOLOR=0`; `--log-json` turns colour off whatever was asked.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, clap::ValueEnum)]
+pub enum Color {
+    #[default]
+    Auto,
+    Always,
+    Never,
+}
+
+pub fn set_color(color: Color) {
+    let choice = match color {
+        Color::Auto => anstream::ColorChoice::Auto,
+        Color::Always => anstream::ColorChoice::Always,
+        Color::Never => anstream::ColorChoice::Never,
+    };
+    choice.write_global();
+}
+
+/// One text log line, styled; [`anstream::eprintln`] strips the styles where colour is off.
+pub fn text_line(now: &str, level: &str, message: &str, fields: &[(&str, String)]) -> String {
+    let extra: Vec<String> = fields.iter().map(|(k, v)| format!("{k}={v}")).collect();
+    let style = match level {
+        "warn" => WARN,
+        "error" => ERROR,
+        "info" => INFO,
+        _ => Style::new(),
+    };
+    format!(
+        "{DIM}{now}{DIM:#} {style}{level:5}{style:#} {message} {DIM}{}{DIM:#}",
+        extra.join(" ")
+    )
 }
 
 /// `fields` must not carry customer values: names of operations, counts, paths and error codes only.
@@ -19,10 +68,10 @@ pub fn event(level: &str, message: &str, fields: &[(&str, String)]) {
         for (k, v) in fields {
             line.insert((*k).into(), v.clone().into());
         }
+        // Plain eprintln: a JSON line carries no styles to strip.
         eprintln!("{}", serde_json::Value::Object(line));
     } else {
-        let extra: Vec<String> = fields.iter().map(|(k, v)| format!("{k}={v}")).collect();
-        eprintln!("{now} {level:5} {message} {}", extra.join(" "));
+        anstream::eprintln!("{}", text_line(&now, level, message, fields));
     }
 }
 
@@ -32,4 +81,26 @@ pub fn info(message: &str, fields: &[(&str, String)]) {
 
 pub fn warn(message: &str, fields: &[(&str, String)]) {
     event("warn", message, fields);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_text_line_without_its_styles_is_the_plain_line() {
+        let fields = [("account", "2".to_string()), ("calls", "14".to_string())];
+        let styled = text_line("2026-12-12T10:39:14Z", "warn", "throttled", &fields);
+        assert!(styled.contains('\x1b'), "styled: {styled:?}");
+        assert_eq!(
+            anstream::adapter::strip_str(&styled).to_string(),
+            "2026-12-12T10:39:14Z warn  throttled account=2 calls=14"
+        );
+    }
+
+    #[test]
+    fn a_line_with_no_fields_keeps_its_old_shape() {
+        let styled = text_line("t", "info", "done", &[]);
+        assert_eq!(anstream::adapter::strip_str(&styled).to_string(), "t info  done ");
+    }
 }

@@ -19,6 +19,10 @@ path = "src/lib.rs"
 [dependencies]
 aes-gcm = "0.11"
 aes-kw = { version = "0.2", features = ["alloc"] }
+# Colour at a terminal only: clap already brings both in. anstream strips the styles when the stream is not a
+# terminal, honours NO_COLOR and CLICOLOR_FORCE, and turns on ANSI in older Windows consoles.
+anstream = "1"
+anstyle = "1"
 anyhow = "1"
 # No default features: its default HTTPS client is rustls on aws-lc (a C build). The client below uses ring, the
 # same TLS crypto as ureq, so the whole binary has one TLS stack.

@@ -28,6 +28,10 @@ struct Cli {
     /// Log one JSON object per line, for unattended runs.
     #[arg(long, global = true)]
     log_json: bool,
+    /// Colour the log, errors and `verify` at a terminal: auto colours only a terminal, and not with NO_COLOR set
+    /// or with --log-json.
+    #[arg(long, global = true, value_enum, default_value_t = log::Color::Auto, value_name = "WHEN")]
+    color: log::Color,
     #[command(subcommand)]
     command: Command,
 }
@@ -376,6 +380,7 @@ fn main() {
     let config_from_env = matches.value_source("config") == Some(clap::parser::ValueSource::EnvVariable);
     let cli = Cli::from_arg_matches(&matches).unwrap_or_else(|e| e.exit());
     log::use_json(cli.log_json);
+    log::set_color(if cli.log_json { log::Color::Never } else { cli.color });
     // Asked beside the command, so the command does not wait for GitHub; said after it.
     #[cfg(feature = "upload")]
     let newer = checks_for_update(&cli).then(|| std::thread::spawn(|| qloudpulse_stack::update::daily_notice(&CLIENT)));
@@ -385,7 +390,7 @@ fn main() {
         eprintln!("qloudpulse-collect: {line}");
     }
     if let Err(e) = result {
-        eprintln!("error: {e:#}");
+        anstream::eprintln!("{}error:{} {e:#}", log::ERROR, log::ERROR.render_reset());
         std::process::exit(1);
     }
 }
@@ -609,7 +614,12 @@ fn run(cli: Cli, config_from_env: bool) -> Result<()> {
         Command::Verify { bundle: path } => {
             let opened = bundle::open(&path)?;
             let m = &opened.manifest;
-            println!("{}: every file matches the manifest", path.display());
+            anstream::println!(
+                "{}: {}every file matches the manifest{}",
+                path.display(),
+                log::OK,
+                log::OK.render_reset()
+            );
             println!("source {} window {} .. {}", m.source_id, m.window.start, m.window.end);
             println!("accounts {}  regions {}", m.accounts.join(","), m.regions.join(","));
             println!("records {}  files {}", opened.records.len(), m.files.len());
@@ -622,7 +632,7 @@ fn run(cli: Cli, config_from_env: bool) -> Result<()> {
                 println!("rule cost: {line}");
             }
             for line in &m.failures {
-                println!("stopped early: {line}");
+                anstream::println!("{}stopped early:{} {line}", log::WARN, log::WARN.render_reset());
             }
         }
         Command::Deliver { bundles, to } => {
