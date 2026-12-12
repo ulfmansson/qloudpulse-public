@@ -144,6 +144,42 @@ endpoints, transit gateways and hosted zones. Every action in it comes from the 
 plan (`qloudpulse-collect call-plan`, source [`call-plan.json`](../cli/collect/call-plan.json)). The client refuses any operation
 that is not in the call plan, before it builds the request.
 
+### From a setup code
+
+An admin of the company can set the source up in qloudpulse instead, on the Offline collection page, which prints a
+setup code (`qpsc_…`). Then one command leaves the machine ready to run, with no config typed and no sign-in:
+
+```bash
+qloudpulse-collect init --setup <code>
+```
+
+It exchanges the code with qloudpulse (`POST /api/report/public/collect-setup` on `app.qloudpulse.com`, without a
+token) for the config the admin's page built, and writes it with a `[deliver.qloudpulse]` that points at the
+qloudpulse it exchanged with. Beside it go the pseudonym key and the view token, made here as `init` makes them, and
+the source's own upload token, `qloudpulse-collect.upload-token` (0600), which the config names as `token_file`. That
+token is an event source's, `collect-<source id>`, not a person's: it uploads this source's bundles only, and it keeps
+working whoever made the code. Every upload of that config uses it, whatever `QLOUDPULSE_TOKEN` or `login` hold.
+
+- **A code works once, for 24 hours.** A used, revoked, expired or mistyped one stops `init` with where an admin makes
+  a new one. When qloudpulse is busy (429) or not ready (503), `init` waits and tries the same code again, up to five
+  times.
+- **One source is one client.** Setting the same source up again makes a new token, and the client that held the
+  earlier one can no longer upload. `init --setup` never merges into a config that is there: it stops, unless you pass
+  `--replace`, which replaces the config and keeps its key and view token, so no pseudonym changes. Run again with the
+  code that set the config up, it leaves everything as it is and sends nothing.
+- **The first bundle is held** until someone has looked at it, unless the admin ticked "Send the first bundle without
+  holding it" (`hold_first` under `[deliver.qloudpulse]`). `run` packs it and keeps it, owed to qloudpulse. Look at it
+  (`qloudpulse-collect analyze <bundle>`, or Bundles in the UI), then approve it with `qloudpulse-collect approve` or
+  the UI's button: it is sent, and every later bundle is sent without asking. An `upload` by hand approves it too.
+- **qloudpulse is told how far the setup got,** so its setup page can show it: `connected` once the client holds the
+  token, `role_works` once a collection assumed every role of the config, `bundle_sent` once a bundle reached
+  qloudpulse. Each is a `POST /v1/collect-setup-progress` with the provider, the source and the step, nothing
+  collected, sent at most once each time the client starts. Whatever qloudpulse answers is ignored (logged with
+  `QLOUDPULSE_COLLECT_LOG=debug`): a report never fails or slows a run. A config without `[deliver.qloudpulse]`, and
+  the build that cannot contact qloudpulse, send none.
+
+The account still needs the role the config names; `policy` prints what it allows.
+
 ## A whole AWS Organization
 
 For a company whose accounts are in an AWS Organization, one stack in the management account gives the client every
@@ -446,6 +482,23 @@ Run it as a Deployment with `run --ui` (a CronJob with `run --once` exits before
 - no Kubernetes API token, which the client never needs, and a read-only root file system;
 - a NetworkPolicy that lets out DNS and HTTPS only.
 
+**With a setup code, one command does it.** Make the code on the Offline collection page, give the service account
+its role (step 3), and install the chart (step 4) with the code instead of steps 2:
+
+```bash
+helm upgrade --install qloudpulse-collect qloudpulse-collect-chart-<version>.tgz --namespace qloudpulse --set setup.code=<code>
+```
+
+On its first start the pod runs `init --setup` in an init container: it exchanges the code and keeps the config, the
+source's upload token, the key and the view token on its volume, in `/var/lib/qloudpulse/config`, the secrets readable
+by the client alone. Nothing is run elsewhere and nothing is created with `kubectl`. The code reaches the pod through a
+Secret of the chart's, never a ConfigMap. From then on the config on the volume is the company's file, which the UI's
+rules editor saves in place. Later starts find it and never try the used code again; a new code, given the same way,
+sets the source up again with the same key. The first bundle waits for approval on the UI's Bundles page (step 5)
+unless the admin chose not to hold it. Back up the key and the view token from the volume. `config`,
+`existingConfigMap` and `existingSecret` are for a config you manage yourself, as below, and cannot be given with a
+code; the chart needs a client release that takes a code, so it refuses one with a client of 0.2.4 or before.
+
 **1. The image.** Each release, from the first after 0.2.2, publishes one for `linux/amd64` and `linux/arm64`:
 `public.ecr.aws/m6u7u4v9/qloudpulse-collect:<version>`. It is distroless `static`, which holds the CA
 certificates AWS's sign-in needs and nothing else, with the release's own Linux binary in it, the same bytes as in
@@ -589,7 +642,7 @@ Each delivery target is opt-in under `[deliver]`:
 | Target | What it does |
 |---|---|
 | `[deliver.s3]` | `PutObject` into **your own** bucket, with optional SSE-KMS. This is the only write the client makes to AWS. `policy` adds a statement for that one bucket. |
-| `[deliver.qloudpulse]`, or `qloudpulse-collect upload [<bundle>…]` | HTTPS `POST` of the bundle (`upload` with none named sends the newest: the newest raw snapshot's bundle, packed first if it is not yet, or the newest bundle when that is newer), signed in exactly as the qloudpulse CLI is: `QLOUDPULSE_TOKEN` (a token from Your tokens, for unattended runs), else the token `qloudpulse login` or `qloudpulse-collect login` kept on this machine (the two share it), else, at a terminal, a sign-in with the browser. qloudpulse keeps only the newest bundle per source. |
+| `[deliver.qloudpulse]`, or `qloudpulse-collect upload [<bundle>…]` | HTTPS `POST` of the bundle (`upload` with none named sends the newest: the newest raw snapshot's bundle, packed first if it is not yet, or the newest bundle when that is newer), signed in exactly as the qloudpulse CLI is: `QLOUDPULSE_TOKEN` (a token from Your tokens, for unattended runs), else the token `qloudpulse login` or `qloudpulse-collect login` kept on this machine (the two share it), else, at a terminal, a sign-in with the browser. A config from a [setup code](#from-a-setup-code) names the source's own token in `token_file` instead, which wins, and may hold the first bundle (`hold_first`) until it is approved. qloudpulse keeps only the newest bundle per source. A member's own token may get its bundle held for an admin to confirm (202): the client prints where to follow it and sends that hour and those after it again at the next cycle. |
 | `[deliver.command]` | Runs your command with `{bundle}` replaced by the bundle's path. |
 
 ## A build that cannot contact qloudpulse

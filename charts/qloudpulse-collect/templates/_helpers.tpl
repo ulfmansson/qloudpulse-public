@@ -33,6 +33,23 @@ set never gets that digest, since it is another image's: it gets image.digest if
 {{- end -}}
 {{- end }}
 
+{{/* The Secret the setup code reaches the pod through. */}}
+{{- define "qloudpulse-collect.setupSecretName" -}}
+{{- printf "%s-setup" .Release.Name -}}
+{{- end }}
+
+{{/*
+Where the client's config is. With a setup code, on the volume, where the pod writes it beside the key, the view token
+and the source's upload token; otherwise in the read-only ConfigMap.
+*/}}
+{{- define "qloudpulse-collect.configPath" -}}
+{{- if .Values.setup.code -}}
+/var/lib/qloudpulse/config/qloudpulse-collect.toml
+{{- else -}}
+/etc/qloudpulse/qloudpulse-collect.toml
+{{- end -}}
+{{- end }}
+
 {{- define "qloudpulse-collect.secretName" -}}
 {{- default .Release.Name .Values.existingSecret -}}
 {{- end }}
@@ -62,6 +79,20 @@ config, and files beside it only where the chart makes the ConfigMap.
 {{- end -}}
 {{- if hasKey .Values.extraConfigFiles "qloudpulse-collect.toml" -}}
 {{- fail "extraConfigFiles cannot hold qloudpulse-collect.toml: give the config as config" -}}
+{{- end -}}
+{{- if .Values.setup.code -}}
+{{- if or .Values.config .Values.existingConfigMap .Values.extraConfigFiles .Values.existingSecret -}}
+{{- fail "setup.code sets the config, the key and the view token up in the pod: leave config, existingConfigMap, extraConfigFiles and existingSecret empty with it" -}}
+{{- end -}}
+{{- if not .Values.persistence.enabled -}}
+{{- fail "setup.code needs persistence.enabled: the code works once, and what it sets up is kept on the volume" -}}
+{{- end -}}
+{{- if not (regexMatch "^qpsc_[A-Za-z0-9_-]+$" .Values.setup.code) -}}
+{{- fail "setup.code is qpsc_ followed by letters, digits, - and _, as the Offline collection page shows it" -}}
+{{- end -}}
+{{- if and (not .Values.image.tag) (semverCompare "<=0.2.4" .Chart.AppVersion) -}}
+{{- fail (printf "setup.code needs a qloudpulse-collect release that takes a setup code, after 0.2.4; this chart runs %s" .Chart.AppVersion) -}}
+{{- end -}}
 {{- end -}}
 {{- with .Values.image.digest -}}
 {{- if not (regexMatch "^sha256:[0-9a-f]{64}$" .) -}}

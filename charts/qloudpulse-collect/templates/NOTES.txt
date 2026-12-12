@@ -5,9 +5,20 @@ Check that it runs:
   kubectl -n {{ .Release.Namespace }} get pods -l app.kubernetes.io/instance={{ .Release.Name }}
   kubectl -n {{ .Release.Namespace }} logs deploy/{{ .Release.Name }} --tail=20
 
+{{- if .Values.setup.code }}
+On its first start the pod exchanges the setup code and writes the config, the source's upload token, the key and the
+view token on its volume. What the exchange said is in the setup container's log:
+
+  kubectl -n {{ .Release.Namespace }} logs deploy/{{ .Release.Name }} -c setup
+
+A code works once, for 24 hours. If it was used or expired before the pod took it, make a new one on the Offline
+collection page and run the same command with it. Back up the key and the view token from the volume
+(/var/lib/qloudpulse/config): losing the key changes every pseudonym.
+{{- else }}
 The pod waits, in ContainerCreating, until what it reads is there: the ConfigMap {{ include "qloudpulse-collect.configMapName" . }} with
 qloudpulse-collect.toml and the Secret {{ include "qloudpulse-collect.secretName" . }} with qloudpulse-collect.key and
 qloudpulse-collect.view-token. `kubectl -n {{ .Release.Namespace }} describe pod` names the one that is missing.
+{{- end }}
 {{- if .Values.ui.enabled }}
 
 The UI is on 127.0.0.1 in the pod. Its address, with a token that is new each time the pod starts, is in the log:

@@ -41,9 +41,14 @@ const MAX_BODY: u64 = 256 * 1024 * 1024;
 
 impl UreqTransport {
     pub fn new() -> UreqTransport {
+        UreqTransport::with_timeout(Duration::from_secs(120))
+    }
+
+    /// One whose every request is given up after `timeout`.
+    pub fn with_timeout(timeout: Duration) -> UreqTransport {
         let agent = ureq::Agent::config_builder()
             .http_status_as_error(false)
-            .timeout_global(Some(Duration::from_secs(120)))
+            .timeout_global(Some(timeout))
             .user_agent(concat!("qloudpulse-collect/", env!("CARGO_PKG_VERSION")))
             .build()
             .into();

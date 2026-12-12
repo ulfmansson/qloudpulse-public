@@ -10,7 +10,31 @@ whose section has no date, or while Unreleased still has lines.
 
 ## [Unreleased]
 
-
+- **`init --setup <code>` sets a source up from a setup code** that an admin makes on the Offline collection page in
+  qloudpulse: one call, without a token, exchanges it for the config the admin's page built and an upload token of
+  the source's own. The client writes the config with `[deliver.qloudpulse]` added, pointing at the qloudpulse it
+  exchanged with, the token beside it (`<name>.upload-token`, 0600, named by the new `token_file`), and makes the
+  pseudonym key and the view token as `init` does. A config that is there is never merged into: `--replace` replaces
+  it, keeping its key and view token; the same code again changes nothing and sends nothing. A used or expired code
+  says where to make a new one; 429 and 503 are waited out. `QLOUDPULSE_SETUP_CODE` gives the code too.
+  [From a setup code](../../docs/collect.md#from-a-setup-code) has the rest.
+- **`[deliver.qloudpulse] token_file`**: the source's own upload token, which wins over `QLOUDPULSE_TOKEN` and the
+  token `login` kept for that config's uploads. The UI's company chip and Bundles page say so.
+- **The first bundle can be held for approval** (`[deliver.qloudpulse] hold_first`, which a setup sets as the admin
+  chose): `run` packs it and keeps it owed to qloudpulse, other targets still get it, until `qloudpulse-collect
+  approve`, the new Approve button on the UI's Bundles page, or an `upload` by hand. Every later bundle is then sent
+  without asking.
+- **The client tells qloudpulse how far its setup got**: `connected`, `role_works` and `bundle_sent`, each a
+  `POST /v1/collect-setup-progress` with the provider, the source id and the step, at most once per start. Nothing
+  collected is in it, every answer is ignored, and a run never fails or waits on it (10 seconds at most). Only a
+  config with `[deliver.qloudpulse]` sends them; `QLOUDPULSE_COLLECT_LOG=debug` logs the answers.
+- **An upload answered 202** (a member's own token whose bundle waits for an admin to confirm it) is no longer taken
+  as an error of the token: the client says where to follow it, and sends that hour and the ones after it, which
+  qloudpulse refuses (403) until then, again at the next cycle.
+- **The Helm chart takes `setup.code`**: `helm upgrade --install … --set setup.code=<code>` is the whole install. An
+  init container runs `init --setup` on the first start and keeps what it sets up on the volume; later starts never
+  try the code again, and a new code sets the source up again. The code reaches the pod through a Secret. The chart
+  refuses a code with a client of 0.2.4 or before, which cannot take one.
 - **A Helm chart**, [`charts/qloudpulse-collect`](../../charts/qloudpulse-collect), released on its own as
   `qloudpulse-collect-chart-<version>` with signed provenance, each release pinning one client version's image by
   digest. It installs what the Kubernetes example did, with values for the IRSA role, the config given to Helm or in a

@@ -77,6 +77,7 @@ pub fn router(shared: Arc<Shared>) -> Router {
         .route("/rules/save", post(rules_save))
         .route("/rules/download", post(rules_download))
         .route("/bundles", get(bundles))
+        .route("/bundles/approve", post(approve))
         .route("/bundles/{name}", get(bundle))
         .route("/runs", get(runs))
         .route("/status", get(status))
@@ -256,6 +257,21 @@ async fn forget(State(s): State<Arc<Shared>>, axum::Form(form): Form) -> Respons
     }
     super::forget_sample(&s);
     Redirect::to("/analyze").into_response()
+}
+
+async fn approve(State(s): State<Arc<Shared>>, axum::Form(form): Form) -> Response {
+    if !csrf_ok(&s, &form) {
+        return forbidden();
+    }
+    page(move || match pages::approve(&s) {
+        Ok(()) => Redirect::to("/bundles").into_response(),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Html(pages::message("Not approved", &format!("{e:#}"))),
+        )
+            .into_response(),
+    })
+    .await
 }
 
 async fn load_snapshot(State(s): State<Arc<Shared>>, axum::Form(form): Form) -> Response {
@@ -639,6 +655,47 @@ mod tests {
         assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
         let strip = body(call(app, get("/status", "127.0.0.1:7781", Some(&s.token))));
         assert!(strip.contains("<b>UI only</b>"), "{strip}");
+    }
+
+    #[test]
+    fn the_held_first_bundle_is_approved_from_bundles() {
+        let dir = tempfile::tempdir().unwrap().keep();
+        let path = dir.join("c.toml");
+        let out = dir.join("out");
+        std::fs::write(
+            &path,
+            format!(
+                "source_id = \"main\"\noutput_dir = \"{}\"\n[deliver.qloudpulse]\nendpoint = \"http://127.0.0.1:9\"\nhold_first = true\n",
+                out.display()
+            ),
+        )
+        .unwrap();
+        let s = Arc::new(Shared::new(path, "127.0.0.1:7781".parse().unwrap(), vec![], None));
+        let app = router(s.clone());
+        let page = body(call(app.clone(), get("/bundles", "127.0.0.1:7781", Some(&s.token))));
+        assert!(page.contains("The first bundle waits for you"), "{page}");
+        let post = |csrf: &str| {
+            axum::http::Request::post("/bundles/approve")
+                .header("host", "127.0.0.1:7781")
+                .header("origin", "https://127.0.0.1:7781")
+                .header("content-type", "application/x-www-form-urlencoded")
+                .header("cookie", format!("{COOKIE}={}", s.token))
+                .body(Body::from(format!("csrf={csrf}")))
+                .unwrap()
+        };
+        assert_eq!(call(app.clone(), post("wrong")).status(), StatusCode::FORBIDDEN);
+        assert_eq!(
+            call(app.clone(), post(&s.csrf)).status(),
+            StatusCode::BAD_REQUEST,
+            "no bundle to look at yet"
+        );
+        assert!(!out.join(crate::deliver::APPROVED).exists());
+        std::fs::create_dir_all(&out).unwrap();
+        std::fs::write(out.join("qloudpulse-main-20261121T0100Z.tgz"), b"x").unwrap();
+        assert_eq!(call(app.clone(), post(&s.csrf)).status(), StatusCode::SEE_OTHER);
+        assert!(out.join(crate::deliver::APPROVED).exists());
+        let page = body(call(app, get("/bundles", "127.0.0.1:7781", Some(&s.token))));
+        assert!(!page.contains("The first bundle waits for you"), "{page}");
     }
 
     #[test]
