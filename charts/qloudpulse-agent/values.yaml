@@ -33,6 +33,11 @@ labels:
   namespace: []
   # - team
 
+# Whether to send which image each container runs, as its name and tag from the pod spec. Off unless you turn it on,
+# because an image name can hold an internal registry's host or a product's name. It is sent on one series per
+# container, so it does not multiply the others.
+images: false
+
 kubelet:
   # The agent reads CPU and memory use from each node's kubelet, and sends its service account token to do so. It
   # first checks the kubelet's serving certificate against the cluster CA. Set this to true only on a cluster whose

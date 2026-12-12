@@ -54,7 +54,7 @@ data:
         error_mode: ignore
         metrics:
           metric:
-            - 'not IsMatch(metric.name, "^k8s\\.(container\\.(cpu|memory)_request|pod\\.phase|node\\.allocatable_(cpu|memory)|pod\\.cpu\\.usage|pod\\.memory\\.working_set)$")'
+            - 'not IsMatch(metric.name, "^k8s\\.(container\\.(cpu|memory)_request{{ if .Values.images }}|container\\.ready{{ end }}|pod\\.phase|node\\.allocatable_(cpu|memory)|pod\\.cpu\\.usage|pod\\.memory\\.working_set)$")'
       k8s_attributes:
         auth_type: serviceAccount
         passthrough: false
@@ -109,6 +109,11 @@ data:
               - set(attributes["k8s_workload_kind"], "CronJob") where resource.attributes["k8s.cronjob.name"] != nil
               {{- if .Values.environmentNamespaceLabel }}
               - set(attributes["environment"], resource.attributes["qloudpulse.environment"]) where resource.attributes["qloudpulse.environment"] != nil
+              {{- end }}
+              {{- if .Values.images }}
+              # The image on one series per container, so that it does not multiply the others.
+              - set(attributes["container_image_name"], resource.attributes["container.image.name"]) where metric.name == "k8s.container.ready" and resource.attributes["container.image.name"] != nil
+              - set(attributes["container_image_tag"], resource.attributes["container.image.tag"]) where metric.name == "k8s.container.ready" and resource.attributes["container.image.tag"] != nil
               {{- end }}
               # Labels on one series per pod, so that they do not multiply the others.
               {{- range .Values.labels.pod }}
