@@ -905,7 +905,7 @@ mod tests {
         // Beside [[accounts]].
         parse(&format!(
             "source_id = \"a\"\n[[accounts]]\nid = \"444455556666\"\nrole_arn = \"arn:aws:iam::444455556666:role/r\"\n\
-             [organization]\nrole_arn = \"{arn}\"\nexclude = [\"777788889999\"]\n"
+             [organization]\nrole_arn = \"{arn}\"\nexclude = [\"123456789012\"]\n"
         ))
         .unwrap();
 
@@ -915,7 +915,7 @@ mod tests {
         assert!(written.contains("# [organization]"), "the starter's comments are kept");
         // A config that has one already: the ARN is replaced, exclude kept.
         let again = with_organization(
-            "source_id = \"a\"\n[organization]\nrole_arn = \"arn:aws:iam::999999999999:role/qloudpulse-collect\"\nexclude = [\"444455556666\"]\n",
+            "source_id = \"a\"\n[organization]\nrole_arn = \"arn:aws:iam::123456789012:role/qloudpulse-collect\"\nexclude = [\"444455556666\"]\n",
             arn,
         )
         .unwrap();
