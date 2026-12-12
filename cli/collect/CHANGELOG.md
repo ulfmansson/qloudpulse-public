@@ -10,6 +10,11 @@ whose section has no date, or while Unreleased still has lines.
 
 ## [Unreleased]
 
+- **`run` checks `[[accounts]]` against the accounts qloudpulse feeds from its source** and warns when they differ, as
+  when an admin moved bundles to another account and the config still reads the old one: that one would become
+  bundle-fed again with its next upload, and the new one gets no data. In a terminal it offers to change
+  `[[accounts]]` to match. It asks `GET /v1/collection-sources/<source id>` with the upload token; a qloudpulse without
+  that answer (404) is not checked, and the run never stops for it. [Every hour](../../docs/collect.md#every-hour).
 - **`init --setup <code>` sets a source up from a setup code** that an admin makes on the Offline collection page in
   qloudpulse: one call, without a token, exchanges it for the config the admin's page built and an upload token of
   the source's own. The client writes the config with `[deliver.qloudpulse]` added, pointing at the qloudpulse it

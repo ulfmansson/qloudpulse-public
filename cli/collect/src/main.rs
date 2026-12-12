@@ -443,6 +443,17 @@ fn load(path: &Path) -> Result<(Config, Vec<u8>)> {
     })
 }
 
+/// Before `run` starts: whether `[[accounts]]` reads what qloudpulse feeds from this source, and, with a person at
+/// the terminal, the offer to change it. Never stops the run; see [`qloudpulse_collect::source_accounts`].
+#[cfg(feature = "upload")]
+fn check_source_accounts(path: &Path, log_json: bool) -> Result<()> {
+    use std::io::IsTerminal as _;
+    let (config, _) = load(path)?;
+    let interactive = !log_json && std::io::stdin().is_terminal() && std::io::stderr().is_terminal();
+    qloudpulse_collect::source_accounts::check(&config, path, interactive);
+    Ok(())
+}
+
 fn client(path: &Path) -> Result<Client> {
     let (config, config_bytes) = load(path)?;
     let credentials = CredentialSource::new(config.profile.as_deref(), &config.home_region)?;
@@ -871,6 +882,8 @@ fn run(cli: Cli, config_from_env: bool) -> Result<()> {
         } => {
             anyhow::ensure!(!once, "--ui runs the loop; leave out --once");
             let options = qloudpulse_collect::ui::Options::new(ui_bind, ui_allow_host)?;
+            #[cfg(feature = "upload")]
+            check_source_accounts(&config_path, cli.log_json)?;
             qloudpulse_collect::stop::listen()?;
             qloudpulse_collect::ui::run_with_ui(config_path, every, options)?;
         }
@@ -885,6 +898,8 @@ fn run(cli: Cli, config_from_env: bool) -> Result<()> {
             qloudpulse_collect::ui::serve(config_path, options, newer)?;
         }
         Command::Run { once, every, .. } => {
+            #[cfg(feature = "upload")]
+            check_source_accounts(&config_path, cli.log_json)?;
             let mut client = client(&config_path)?;
             if let Some(n) = every {
                 client.config.run.every_hours = n;
