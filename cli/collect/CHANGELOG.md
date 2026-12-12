@@ -93,7 +93,7 @@ whose section has no date, or while Unreleased still has lines.
   `linux/amd64` and `linux/arm64`. It is distroless `static` with the release's own Linux binary in it, run as user
   65532, and its provenance is signed as the archives' is (`gh attestation verify oci://…`). [`Dockerfile`](Dockerfile)
   builds the same image around a binary of your own.
-- **A Kubernetes example**, [`kubernetes/qloudpulse-collect.yaml`](https://github.com/ulfmansson/qloudpulse-public/blob/qloudpulse-collect-0.2.3/cli/collect/kubernetes/qloudpulse-collect.yaml): `run --ui` as a
+- **A Kubernetes example**, [`kubernetes/qloudpulse-collect.yaml`](kubernetes/qloudpulse-collect.yaml): `run --ui` as a
   Deployment, with the config from a ConfigMap, the key and view token from a Secret, its state on a volume and the
   UI behind `kubectl port-forward`. The README's "In Kubernetes" has the steps.
 - **The local UI says which company the client collects for.** A `company` chip in the header, on every page, names
