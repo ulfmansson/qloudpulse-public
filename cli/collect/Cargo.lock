@@ -2289,6 +2289,8 @@ version = "0.2.4"
 dependencies = [
  "aes-gcm",
  "aes-kw",
+ "anstream",
+ "anstyle",
  "anyhow",
  "askama",
  "aws-config",
