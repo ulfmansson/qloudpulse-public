@@ -18,10 +18,14 @@ spec:
     metadata:
       labels:
         {{- include "qloudpulse-collect.selectorLabels" . | nindent 8 }}
-      {{- if or .Values.config .Values.podAnnotations }}
+      {{- if or .Values.config .Values.setup.code .Values.podAnnotations }}
       annotations:
         {{- if .Values.config }}
         checksum/config: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
+        {{- end }}
+        {{- if .Values.setup.code }}
+        # A new code restarts the pod, which then sets the source up again with it.
+        checksum/setup: {{ .Values.setup.code | sha256sum }}
         {{- end }}
         {{- with .Values.podAnnotations }}
         {{- toYaml . | nindent 8 }}
@@ -42,6 +46,42 @@ spec:
       securityContext:
         {{- toYaml . | nindent 8 }}
       {{- end }}
+      {{- if .Values.setup.code }}
+      initContainers:
+        # Exchanges the setup code on the first start and writes the config, the source's upload token, the key and
+        # the view token on the volume. On every later start the code is known to be used, and nothing is sent.
+        - name: setup
+          image: {{ include "qloudpulse-collect.image" . | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args:
+            - init
+            - --replace
+          env:
+            - name: QLOUDPULSE_COLLECT_CONFIG
+              value: {{ include "qloudpulse-collect.configPath" . }}
+            - name: XDG_STATE_HOME
+              value: /var/lib
+            - name: QLOUDPULSE_NO_UPDATE_CHECK
+              value: "1"
+            - name: QLOUDPULSE_SETUP_CODE
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "qloudpulse-collect.setupSecretName" . }}
+                  key: code
+            {{- with .Values.extraEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+          volumeMounts:
+            - name: state
+              mountPath: /var/lib/qloudpulse
+      {{- end }}
       containers:
         - name: collect
           image: {{ include "qloudpulse-collect.image" . | quote }}
@@ -60,17 +100,19 @@ spec:
             {{- end }}
           env:
             - name: QLOUDPULSE_COLLECT_CONFIG
-              value: /etc/qloudpulse/qloudpulse-collect.toml
+              value: {{ include "qloudpulse-collect.configPath" . }}
             - name: XDG_STATE_HOME
               value: /var/lib
             - name: QLOUDPULSE_NO_UPDATE_CHECK
               value: "1"
+            {{- if not .Values.setup.code }}
             - name: QLOUDPULSE_TOKEN
               valueFrom:
                 secretKeyRef:
                   name: {{ include "qloudpulse-collect.uploadSecretName" . }}
                   key: token
                   optional: true
+            {{- end }}
             {{- with .Values.extraEnv }}
             {{- toYaml . | nindent 12 }}
             {{- end }}
@@ -82,12 +124,15 @@ spec:
           resources:
             {{- toYaml .Values.resources | nindent 12 }}
           volumeMounts:
+            {{- if not .Values.setup.code }}
             - name: config
               mountPath: /etc/qloudpulse
               readOnly: true
+            {{- end }}
             - name: state
               mountPath: /var/lib/qloudpulse
       volumes:
+        {{- if not .Values.setup.code }}
         # The config with the key and the view token beside it, where the config looks for them. Read-only: the UI's
         # rules editor offers the file to download, to put back into the ConfigMap, instead of saving it.
         - name: config
@@ -98,6 +143,7 @@ spec:
                   name: {{ include "qloudpulse-collect.configMapName" . }}
               - secret:
                   name: {{ include "qloudpulse-collect.secretName" . }}
+        {{- end }}
         - name: state
           {{- if .Values.persistence.enabled }}
           persistentVolumeClaim:

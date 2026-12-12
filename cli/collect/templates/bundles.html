@@ -12,6 +12,13 @@
     {% if !progress.is_empty() %}<p><b>After an upload</b><br>qloudpulse checks each bundle, then reads it into your reports when its hour is replayed. Follow each one by its reference under <a href="{{ progress }}" target="_blank" rel="noopener noreferrer">Bundles arrived on qloudpulse ↗</a></p>{% endif %}
   </div>
 </div>
+{% if held %}
+<div class="panel">
+  <h2>The first bundle waits for you</h2>
+  <p>This source was set up to hold its first bundle until someone has looked at it (<code>[deliver.qloudpulse] hold_first</code>). Open it below to see exactly what would leave. Approving sends it, and every bundle after it is sent without asking. Until then they stay here, owed to qloudpulse; <code>qloudpulse-collect approve</code> does the same at a terminal.</p>
+  <form method="post" action="/bundles/approve"><input type="hidden" name="csrf" value="{{ head.csrf }}"><button class="primary"{% if rows.is_empty() %} disabled title="No bundle yet: run packs the first one"{% endif %}>Approve and send to qloudpulse</button></form>
+</div>
+{% endif %}
 <div class="panel">
   {% if rows.is_empty() %}<p class="muted">No bundles yet. <code>pack</code> or <code>run</code> writes them here.</p>{% else %}
   <div class="scroll"><table>

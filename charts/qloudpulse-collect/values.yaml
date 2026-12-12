@@ -1,3 +1,18 @@
+# A setup code (qpsc_…) from the Offline collection page in qloudpulse: the one way that needs nothing else.
+#
+#   helm upgrade --install qloudpulse-collect qloudpulse-collect-chart-<version>.tgz --namespace qloudpulse \
+#     --set setup.code=<code>
+#
+# On its first start the pod exchanges the code for the config the admin's page built and an upload token of the
+# source's own, makes its pseudonym key and view token, and keeps all of it on its volume (persistence), the token,
+# the key and the view token readable by the client alone. From then on that config is the company's file, which the
+# UI's rules editor saves in place. The code works once, for 24 hours: later starts find the config and never try it
+# again, and a new code (helm upgrade --set setup.code=<new code>) sets the source up again with the same key. The
+# code reaches the pod through a Secret, never a ConfigMap. Leave config, existingConfigMap and existingSecret empty
+# with a code.
+setup:
+  code: ""
+
 # The config, qloudpulse-collect.toml, set up with `init` as on any machine, rules included. Leave `work_dir` and
 # `output_dir` out of it: the pod keeps both in its state directory, since the config is mounted read-only. One of:
 #

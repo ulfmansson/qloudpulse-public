@@ -30,6 +30,14 @@ pub fn info(message: &str, fields: &[(&str, String)]) {
     event("info", message, fields);
 }
 
+/// Only with `QLOUDPULSE_COLLECT_LOG=debug`: what no one needs to read unless something is being looked into, such
+/// as qloudpulse's answers to the setup step reports.
+pub fn debug(message: &str, fields: &[(&str, String)]) {
+    if std::env::var("QLOUDPULSE_COLLECT_LOG").is_ok_and(|v| v.eq_ignore_ascii_case("debug")) {
+        event("debug", message, fields);
+    }
+}
+
 pub fn warn(message: &str, fields: &[(&str, String)]) {
     event("warn", message, fields);
 }

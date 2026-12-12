@@ -75,9 +75,52 @@ pub fn token(endpoint: &str) -> Result<String> {
     )
 }
 
+/// The token for an upload to `target`: the source's own token when `token_file` names one (see
+/// [`crate::config::QloudpulseTarget::token_file`]), else [`token`]'s.
+pub fn token_for(target: &QloudpulseTarget) -> Result<String> {
+    match &target.token_file {
+        Some(file) => read_token_file(file),
+        None => token(&target.endpoint),
+    }
+}
+
+/// The source's token from its file, trimmed.
+pub fn read_token_file(file: &std::path::Path) -> Result<String> {
+    let text = std::fs::read_to_string(file).with_context(|| {
+        format!(
+            "reading the source's upload token {} ([deliver.qloudpulse] token_file); an admin makes a new setup \
+             code on the Offline collection page if it is lost",
+            file.display()
+        )
+    })?;
+    let token = text.trim().to_string();
+    anyhow::ensure!(!token.is_empty(), "{} is empty", file.display());
+    Ok(token)
+}
+
+/// The token an upload to `target` would use, found without asking anything: the source's file, else
+/// `QLOUDPULSE_TOKEN`, else the token `login` kept. For the step reports, which never stop a run to sign in.
+pub fn quiet_token(target: &QloudpulseTarget) -> Option<String> {
+    if let Some(file) = &target.token_file {
+        return read_token_file(file).ok();
+    }
+    if let Some(env) = std::env::var(TOKEN_ENV)
+        .ok()
+        .map(|t| t.trim().to_string())
+        .filter(|t| !t.is_empty())
+    {
+        return Some(env);
+    }
+    let origin = login::origin(&target.endpoint).ok()?;
+    credentials::system().load(&origin, credentials::now()).map(|s| s.token)
+}
+
 /// How an upload would sign in, and to which company. Never the token.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SignIn {
+    /// The source's own token, from `[deliver.qloudpulse] token_file` (`init --setup`). `company` is `None` when
+    /// the file is missing or holds no qloudpulse token.
+    Source { company: Option<String> },
     /// `QLOUDPULSE_TOKEN`. `company` is `None` when the value is not shaped like a qloudpulse token, which
     /// qloudpulse then refuses.
     Env { company: Option<String> },
@@ -91,7 +134,7 @@ impl SignIn {
     /// The company the upload goes to, when it is known.
     pub fn company(&self) -> Option<&str> {
         match self {
-            SignIn::Env { company } => company.as_deref(),
+            SignIn::Env { company } | SignIn::Source { company } => company.as_deref(),
             SignIn::Kept { company, .. } => Some(company),
             SignIn::None => None,
         }
@@ -112,6 +155,21 @@ pub fn signed_in(endpoint: &str) -> Result<SignIn> {
     Ok(signed_in_with(std::env::var(TOKEN_ENV).ok(), || {
         credentials::system().load(&origin, credentials::now())
     }))
+}
+
+/// How an upload to `target` would sign in: [`SignIn::Source`] when it names a token file, else [`signed_in`].
+pub fn signed_in_to(target: &QloudpulseTarget, signed_in: fn(&str) -> Result<SignIn>) -> Result<SignIn> {
+    match &target.token_file {
+        Some(file) => {
+            login::origin(&target.endpoint)?;
+            Ok(SignIn::Source {
+                company: read_token_file(file)
+                    .ok()
+                    .and_then(|t| company_of(&t).map(str::to_string)),
+            })
+        }
+        None => signed_in(&target.endpoint),
+    }
 }
 
 /// [`signed_in`] with the environment's value and the kept token given: `kept` is not called when `env` decides.
@@ -163,7 +221,7 @@ pub fn request(target: &QloudpulseTarget, token: &str, name: &str, bytes: &[u8])
 }
 
 pub fn upload(transport: &dyn Transport, target: &QloudpulseTarget, name: &str, bytes: &[u8]) -> Result<String> {
-    let token = token(&target.endpoint)?;
+    let token = token_for(target)?;
     upload_with(transport, target, &token, name, bytes)
 }
 
@@ -189,14 +247,45 @@ pub fn upload_with(
             Ok(format!("{name} accepted, reference {reference}{follow}"))
         }
         409 => Ok(format!("{name} was already delivered{follow}")),
-        401 | 403 => Err(anyhow::anyhow!(
-            "qloudpulse refused the token ({}): {}",
-            response.status,
-            send::missing_token(&target.endpoint)
+        // A member's own token: the bundle waits for an admin to confirm it. Not delivered yet, so it is sent
+        // again at the next cycle, as are the hours after it, which qloudpulse refuses (403) until then.
+        202 => {
+            let answer = serde_json::from_str::<serde_json::Value>(&text).unwrap_or_default();
+            let status_url = answer["statusUrl"].as_str().unwrap_or_default();
+            Err(anyhow::anyhow!(
+                "{name} waits for an admin of the company to confirm it{}; until then it and the hours after it \
+                 are not delivered, and they are sent again at the next cycle",
+                if status_url.is_empty() {
+                    follow.clone()
+                } else {
+                    format!("; follow it at {status_url}")
+                }
+            ))
+        }
+        401 => Err(anyhow::anyhow!(
+            "qloudpulse refused the token (401): {}",
+            refused_token(target)
+        )),
+        403 => Err(anyhow::anyhow!(
+            "qloudpulse refused the bundle (403): {}; if an earlier bundle waits for an admin to confirm it, this \
+             one is sent again once they have",
+            refused_token(target)
         )),
         status => Err(anyhow::anyhow!("qloudpulse answered {status}: {text}")),
     };
     outcome.context("uploading to qloudpulse")
+}
+
+/// What to say of a token qloudpulse refused: for the source's own, that setting the source up again replaced it.
+fn refused_token(target: &QloudpulseTarget) -> String {
+    match &target.token_file {
+        Some(file) => format!(
+            "the source's token in {} no longer works; setting the same source up again elsewhere replaces it, and \
+             an admin makes a new setup code on the Offline collection page",
+            file.display()
+        ),
+        None => send::missing_token(&target.endpoint),
+    }
 }
 
 #[cfg(test)]
@@ -220,9 +309,7 @@ mod tests {
     const TOKEN: &str = "qpev_acme.0a1b2c3d.abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQ";
 
     fn target() -> QloudpulseTarget {
-        QloudpulseTarget {
-            endpoint: "https://api.example.test".into(),
-        }
+        QloudpulseTarget::at("https://api.example.test")
     }
 
     #[test]
@@ -253,14 +340,45 @@ mod tests {
     }
 
     #[test]
+    fn a_bundle_waiting_for_an_admin_is_not_delivered_yet() {
+        let held = Answer(
+            202,
+            r#"{"reference":"r1","outcome":"requested","statusUrl":"https://app.example.test/s/r1"}"#,
+            Mutex::new(vec![]),
+        );
+        let err = upload_with(&held, &target(), TOKEN, "b.tgz", b"x").unwrap_err();
+        let err = format!("{err:#}");
+        assert!(err.contains("https://app.example.test/s/r1"), "{err}");
+        assert!(err.contains("sent again"), "{err}");
+        let refused = upload_with(&Answer(403, "", Mutex::new(vec![])), &target(), TOKEN, "b.tgz", b"x").unwrap_err();
+        assert!(format!("{refused:#}").contains("waits for an admin"), "{refused:#}");
+    }
+
+    #[test]
+    fn the_sources_own_token_wins_and_names_its_company() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("t");
+        let mut t = target();
+        t.token_file = Some(file.clone());
+        let never = |_: &str| -> Result<SignIn> { panic!("the person's sign-in is not looked at") };
+        assert_eq!(signed_in_to(&t, never).unwrap(), SignIn::Source { company: None });
+        assert!(token_for(&t).is_err(), "a missing file is an error, not a fall-back");
+        std::fs::write(&file, format!("{TOKEN}\n")).unwrap();
+        assert_eq!(token_for(&t).unwrap(), TOKEN);
+        assert_eq!(quiet_token(&t).as_deref(), Some(TOKEN));
+        assert_eq!(
+            signed_in_to(&t, never).unwrap(),
+            SignIn::Source {
+                company: Some("acme".into())
+            }
+        );
+    }
+
+    #[test]
     fn refuses_plain_http_but_not_localhost() {
-        let t = QloudpulseTarget {
-            endpoint: "http://api.example.test".into(),
-        };
+        let t = QloudpulseTarget::at("http://api.example.test");
         assert!(request(&t, "x", "b.tgz", b"").is_err());
-        let t = QloudpulseTarget {
-            endpoint: "http://127.0.0.1:8080".into(),
-        };
+        let t = QloudpulseTarget::at("http://127.0.0.1:8080");
         assert!(request(&t, "x", "b.tgz", b"").is_ok());
     }
 

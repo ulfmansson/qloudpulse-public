@@ -21,6 +21,23 @@ use std::path::{Path, PathBuf};
 
 const STATE: &str = ".delivered.json";
 
+/// In `output_dir`: there once the first bundle was approved (`approve`, the UI, or an `upload` by hand).
+pub const APPROVED: &str = ".first-bundle-approved";
+
+/// Whether the qloudpulse delivery waits for someone to approve the first bundle.
+pub fn first_held(config: &Config) -> bool {
+    config.deliver.qloudpulse.as_ref().is_some_and(|q| q.hold_first) && !config.output_dir.join(APPROVED).exists()
+}
+
+/// Notes that the first bundle is approved: from now on every bundle is sent without asking.
+pub fn approve(config: &Config) -> Result<()> {
+    crate::paths::create_data_dir(&config.output_dir)
+        .with_context(|| format!("creating {}", config.output_dir.display()))?;
+    let mark = config.output_dir.join(APPROVED);
+    crate::private::write(&mark, jiff::Timestamp::now().to_string().as_bytes())
+        .with_context(|| format!("writing {}", mark.display()))
+}
+
 /// The targets the config turns on, by name.
 pub fn targets(config: &Config) -> Vec<&'static str> {
     let d = &config.deliver;
@@ -77,6 +94,7 @@ impl Deliverer<'_> {
         let mut state = load_state(&self.config.output_dir);
         let mut failed = Vec::new();
         let mut details = BTreeMap::new();
+        let held = first_held(self.config);
         for target in targets(self.config) {
             if only.is_some_and(|o| !o.iter().any(|t| t == target)) {
                 continue;
@@ -84,8 +102,28 @@ impl Deliverer<'_> {
             if state.get(&name).is_some_and(|d| d.contains(target)) {
                 continue;
             }
+            // Not a failure: the bundle stays, owed, until someone approves the first one.
+            if held && target == "qloudpulse" {
+                log::info(
+                    "held for approval",
+                    &[
+                        ("bundle", name.clone()),
+                        ("target", target.into()),
+                        (
+                            "approve",
+                            "qloudpulse-collect approve, or Bundles in the UI; every later bundle is then sent without asking"
+                                .into(),
+                        ),
+                    ],
+                );
+                continue;
+            }
             match self.send(target, bundle, &name) {
                 Ok(detail) => {
+                    #[cfg(feature = "upload")]
+                    if target == "qloudpulse" {
+                        crate::setup::reached(self.config, crate::setup::Step::BundleSent);
+                    }
                     log::info(
                         "delivered",
                         &[
@@ -455,6 +493,46 @@ mod tests {
         assert_eq!(gone[0].targets, ["command"]);
         assert_eq!(gone[0].details["command"], "true exited 0");
         assert_eq!(gone[0].records, None, "not a real bundle: no manifest to read");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_first_bundle_waits_for_qloudpulse_until_approved_and_the_others_go() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("out");
+        std::fs::create_dir_all(&out).unwrap();
+        let bundle = out.join("qloudpulse-main-20261121T0100Z.tgz");
+        std::fs::write(&bundle, b"x").unwrap();
+        let text = format!(
+            "source_id = \"main\"\noutput_dir = \"{}\"\n[deliver.command]\nargv = [\"true\", \"{{bundle}}\"]\n\
+             [deliver.qloudpulse]\nendpoint = \"https://api.example.test\"\nhold_first = true\n",
+            out.display()
+        );
+        let config: Config = toml::from_str(&text).unwrap();
+        assert!(first_held(&config));
+        let deliverer = Deliverer {
+            config: &config,
+            transport: &Never,
+            credentials: None,
+        };
+        deliverer.deliver(&bundle, None).unwrap();
+        assert!(bundle.exists(), "held for qloudpulse, so not everywhere yet");
+        assert_eq!(
+            load_state(&out)["qloudpulse-main-20261121T0100Z.tgz"],
+            BTreeSet::from(["command".to_string()])
+        );
+        assert_eq!(
+            deliverer.pending().unwrap(),
+            std::slice::from_ref(&bundle),
+            "still owed"
+        );
+        approve(&config).unwrap();
+        assert!(!first_held(&config));
+        // Approved: qloudpulse is tried (and here, with no network, fails and is owed for the next run).
+        assert!(deliverer.deliver(&bundle, None).is_err());
+        // Without hold_first nothing is held.
+        let config: Config = toml::from_str(&text.replace("hold_first = true", "")).unwrap();
+        assert!(!first_held(&config));
     }
 
     /// A config whose only target is a command that writes the path it was given into `said`.

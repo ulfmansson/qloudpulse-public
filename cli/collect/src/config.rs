@@ -317,9 +317,30 @@ pub struct S3Target {
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct QloudpulseTarget {
-    /// The token is found as the qloudpulse CLI finds it: `QLOUDPULSE_TOKEN`, else the one `login` kept.
+    /// The token is found as the qloudpulse CLI finds it: `QLOUDPULSE_TOKEN`, else the one `login` kept, unless
+    /// `token_file` names one.
     #[serde(default = "default_endpoint")]
     pub endpoint: String,
+    /// The source's own upload token (`qpev_…`), which `init --setup` writes beside the config. When set, it is the
+    /// token every upload and step report uses, whatever `QLOUDPULSE_TOKEN` or `login` hold: it is the source's, not
+    /// a person's. A relative path is relative to the config.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token_file: Option<PathBuf>,
+    /// Hold the first bundle until someone approves it (`approve`, or the UI's Bundles page); every bundle after it
+    /// is sent without asking. `init --setup` sets it as the admin chose on the setup page.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hold_first: bool,
+}
+
+impl QloudpulseTarget {
+    /// The target at `endpoint`, signed in as the CLI is, nothing held.
+    pub fn at(endpoint: &str) -> QloudpulseTarget {
+        QloudpulseTarget {
+            endpoint: endpoint.to_string(),
+            token_file: None,
+            hold_first: false,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -466,6 +487,11 @@ impl Config {
             && e.public_key_file.is_relative()
         {
             e.public_key_file = base.join(&e.public_key_file);
+        }
+        if let Some(f) = self.deliver.qloudpulse.as_mut().and_then(|q| q.token_file.as_mut())
+            && f.is_relative()
+        {
+            *f = base.join(&*f);
         }
         for p in [
             &mut self.key_file,

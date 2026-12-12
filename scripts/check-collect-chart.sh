@@ -97,6 +97,20 @@ render no-network-policy --set networkPolicy.enabled=false
 lacks no-network-policy "kind: NetworkPolicy"
 render own-tag --set image.tag=0.2.4
 has own-tag 'image: "public.ecr.aws/m6u7u4v9/qloudpulse-collect:0.2.4"'
+render setup --set setup.code=qpsc_check-Code_1 --set image.tag=0.2.5
+has setup "kind: Secret"
+has setup "name: qloudpulse-collect-setup"
+has setup "- name: setup"
+has setup "- --replace"
+has setup "name: QLOUDPULSE_SETUP_CODE"
+has setup "value: /var/lib/qloudpulse/config/qloudpulse-collect.toml"
+has setup "checksum/setup:"
+lacks setup "kind: ConfigMap"
+lacks setup "mountPath: /etc/qloudpulse"
+lacks setup "name: QLOUDPULSE_TOKEN"
+# The code is in the Secret alone.
+[ "$(grep -c 'qpsc_check-Code_1' "$TMP/setup.yaml")" = 1 ] || fail "the setup code is somewhere other than its Secret"
+refuse_saying "a setup code before the client takes one" "after 0.2.4" --set setup.code=qpsc_abc
 # Each refusal twice: by the schema, and by the template for a render that skips the schema.
 for skip in "" --skip-schema-validation; do
   # shellcheck disable=SC2086
@@ -109,6 +123,13 @@ refuse_saying "a digest that is not one, with the schema skipped" "is not sha256
   --skip-schema-validation
 refuse_saying "a role that is not an ARN" "serviceAccount/roleArn" --set serviceAccount.roleArn=qloudpulse-collect
 refuse_saying "a value the chart does not have" "additional properties" --set persistence.sise=2Gi
+refuse_saying "a setup code that is not one" "setup/code" --set setup.code=qpev_abc --set image.tag=0.2.5
+refuse_saying "a setup code that is not one, with the schema skipped" "setup.code is qpsc_" --set setup.code=qpev_abc \
+  --set image.tag=0.2.5 --skip-schema-validation
+refuse_saying "a setup code with a config" "leave config" --set setup.code=qpsc_abc --set image.tag=0.2.5 \
+  --set existingConfigMap=mine
+refuse_saying "a setup code without a volume" "needs persistence" --set setup.code=qpsc_abc --set image.tag=0.2.5 \
+  --set persistence.enabled=false
 
 step "the plain YAML is the chart"
 sh "$root/scripts/render-collect-manifest.sh" --check

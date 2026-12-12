@@ -179,6 +179,11 @@ impl Client {
             seen.clone_from(&organization);
         }
         anyhow::ensure!(!accounts.is_empty(), "no account could be read");
+        // Every role of the config assumed, the organization's members' included.
+        #[cfg(feature = "upload")]
+        if failures.is_empty() && organization.as_ref().is_none_or(|o| o.no_role.is_empty()) {
+            crate::setup::reached(&self.config, crate::setup::Step::RoleWorks);
+        }
         let regions = match &self.config.regions {
             Some(r) => r.clone(),
             None => collect::enabled_regions(&caller, &accounts[0], home).context("listing enabled regions")?,
@@ -418,6 +423,8 @@ impl Client {
     /// Delivers every bundle a target still lacks, then prunes.
     fn deliver_pending(&self) -> Result<()> {
         self.at(Phase::Delivering);
+        #[cfg(feature = "upload")]
+        crate::setup::reached(&self.config, crate::setup::Step::Connected);
         let deliverer = self.deliverer();
         for pending in deliverer.pending()? {
             // Each failure is logged and retried next cycle.

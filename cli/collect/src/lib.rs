@@ -1,7 +1,7 @@
 //! `qloudpulse-collect`: reads cloud accounts with the customer's own credentials, records the raw API responses,
 //! redacts them by a local config and packs them into a bundle. See `docs/offline-collection.md`.
 //!
-//! The only qloudpulse code is [`deliver::qloudpulse`], behind the `upload` feature.
+//! The only qloudpulse code is [`deliver::qloudpulse`] and [`setup`], behind the `upload` feature.
 
 pub mod analyze;
 pub mod aws;
@@ -23,6 +23,8 @@ pub mod record;
 pub mod redact;
 pub mod run;
 pub mod scan;
+#[cfg(feature = "upload")]
+pub mod setup;
 pub mod snapshot;
 pub mod stop;
 pub mod template;

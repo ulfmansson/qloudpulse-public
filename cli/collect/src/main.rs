@@ -14,8 +14,9 @@ use std::path::{Path, PathBuf};
 
 /// Collects cloud cost data with your own credentials into a bundle you inspect, redact and deliver.
 ///
-/// Nothing is read from qloudpulse. The only time the client contacts qloudpulse is `upload`, or `run` with
-/// [deliver.qloudpulse] configured, and then it sends a finished bundle and nothing else.
+/// The client contacts qloudpulse only for `init --setup`, which exchanges a setup code for the source's config and
+/// token, and for `upload`, or `run` with [deliver.qloudpulse] configured, which send a finished bundle and say how
+/// far a setup got (a step's name, nothing collected).
 #[derive(Parser)]
 #[command(version = env!("QLOUDPULSE_LONG_VERSION"), name = "qloudpulse-collect")]
 struct Cli {
@@ -40,12 +41,40 @@ enum Command {
     /// is the source `acme` with its own `acme.key` and `acme.view-token`; one in a folder of its own, such as
     /// `--config ~/.config/qloudpulse-acme/`, is the source named after that folder. So a second config never
     /// shares a source, a key or a view token with the first.
+    ///
+    /// With --setup, the config comes from qloudpulse instead: an admin makes a setup code on the Offline collection
+    /// page, and this one command leaves the machine ready to `run`, with nothing typed. The code works once, for 24
+    /// hours.
     Init {
         /// Read a whole AWS Organization through this hub role, as the organization stack's output prints it:
         /// writes [organization] role_arn into the config, a new one or the one there.
         #[arg(long, value_name = "ROLE_ARN")]
         organization: Option<String>,
+        /// Set the source up from this setup code (qpsc_…): the config the admin's page built, with
+        /// [deliver.qloudpulse] and an upload token of the source's own beside it. The key and the view token are
+        /// made here, as without a code, and never leave the machine.
+        #[arg(
+            long,
+            value_name = "CODE",
+            env = "QLOUDPULSE_SETUP_CODE",
+            hide_env_values = true,
+            conflicts_with = "organization"
+        )]
+        #[cfg_attr(not(feature = "upload"), arg(hide = true))]
+        setup: Option<String>,
+        /// With --setup: replace a config that is there (its key and view token are kept). Without it, init --setup
+        /// refuses to touch one, unless this same code set it up, which it then leaves as it is.
+        #[arg(long, requires = "setup")]
+        #[cfg_attr(not(feature = "upload"), arg(hide = true))]
+        replace: bool,
+        /// With --setup: the qloudpulse API the code is exchanged with and bundles go to.
+        #[arg(long, requires = "setup", default_value = qloudpulse_collect::config::QLOUDPULSE_ENDPOINT)]
+        #[cfg_attr(not(feature = "upload"), arg(hide = true))]
+        endpoint: String,
     },
+    /// Approve the first bundle, which a setup holds until someone looks at it ([deliver.qloudpulse] hold_first),
+    /// and deliver what waits. Every later bundle is sent without asking.
+    Approve,
     /// Read the accounts into a raw snapshot (local only, never delivered).
     Collect {
         /// Also read the daily parts (the bill, the 90-day spot history) whatever the hour.
@@ -213,6 +242,7 @@ fn checks_for_update(cli: &Cli) -> bool {
     use std::io::IsTerminal as _;
     let asked_by_a_person = match cli.command {
         Command::Init { .. }
+        | Command::Approve
         | Command::Analyze { .. }
         | Command::Verify { .. }
         | Command::Policy
@@ -290,6 +320,7 @@ fn reads_config(command: &Command) -> bool {
         #[cfg(feature = "upload")]
         Command::Login { .. } | Command::Logout { .. } | Command::Update { .. } => false,
         Command::Init { .. }
+        | Command::Approve
         | Command::Collect { .. }
         | Command::Analyze { .. }
         | Command::Pack { .. }
@@ -462,6 +493,64 @@ fn newest_to_upload(config_path: &Path) -> Result<PathBuf> {
     }
 }
 
+/// `init --setup <code>`: the config from qloudpulse, with everything the machine needs to `run`.
+#[cfg(feature = "upload")]
+fn init_from_code(config_path: &Path, code: &str, endpoint: &str, replace: bool) -> Result<()> {
+    use qloudpulse_collect::setup;
+    let done = setup::init(
+        &UreqTransport::new(),
+        config_path,
+        code,
+        endpoint,
+        replace,
+        std::thread::sleep,
+    )?;
+    let (config, _) = load(config_path)?;
+    match done {
+        setup::Done::AlreadySetUp { source_id } => {
+            println!(
+                "{} was set up with this code already (source {source_id}); left as it is. A code works once: \
+                 to set the source up again, an admin makes a new one.",
+                config_path.display()
+            );
+            return Ok(());
+        }
+        setup::Done::SetUp { company, source_id } => {
+            println!(
+                "set up source {source_id} of {company}: wrote {}",
+                config_path.display()
+            );
+        }
+    }
+    if let Some(file) = config.deliver.qloudpulse.as_ref().and_then(|q| q.token_file.as_ref()) {
+        println!(
+            "the source's upload token is in {}, which only you can read. It uploads this source's bundles only.",
+            file.display()
+        );
+    }
+    let accounts = config.accounts.len();
+    println!(
+        "it reads {accounts} account{} through the role{} named in the config",
+        if accounts == 1 { "" } else { "s" },
+        if accounts == 1 { "" } else { "s" }
+    );
+    warn_if_in_git(&[&config.key_file, &config.view_token_file]);
+    if deliver::first_held(&config) {
+        println!(
+            "next: `qloudpulse-collect run`. Its first bundle is held until you approve it (`qloudpulse-collect \
+             approve`, or Bundles in the UI); every later one is sent without asking."
+        );
+    } else {
+        println!("next: `qloudpulse-collect run`, which sends a bundle every hour.");
+    }
+    Ok(())
+}
+
+#[cfg(not(feature = "upload"))]
+fn init_from_code(_: &Path, _: &str, _: &str, _: bool) -> Result<()> {
+    bail!("this build cannot contact qloudpulse, so it cannot take a setup code: run `init` without one")
+}
+
 /// Says so when a key or the view token sits inside a git repository: a warning, not a refusal, since a config kept
 /// in a repository with its secrets ignored is a setup that works. Whether the repository ignores the file is not
 /// looked up (that would mean running git), so the line says what to check.
@@ -505,7 +594,13 @@ fn run(cli: Cli, config_from_env: bool) -> Result<()> {
         PathBuf::new()
     };
     match cli.command {
-        Command::Init { organization } => {
+        Command::Init {
+            setup: Some(code),
+            replace,
+            endpoint,
+            ..
+        } => init_from_code(&config_path, &code, &endpoint, replace)?,
+        Command::Init { organization, .. } => {
             let wrote_config = !config_path.exists();
             if wrote_config {
                 paths::create_parent(&config_path)
@@ -557,6 +652,44 @@ fn run(cli: Cli, config_from_env: bool) -> Result<()> {
                 );
             }
             warn_if_in_git(&[&config.key_file, &config.view_token_file]);
+        }
+        Command::Approve => {
+            let client = client(&config_path)?;
+            let config = &client.config;
+            if !config.deliver.qloudpulse.as_ref().is_some_and(|q| q.hold_first) {
+                println!("nothing to approve: this config holds no bundle ([deliver.qloudpulse] hold_first is off)");
+                return Ok(());
+            }
+            if !deliver::first_held(config) {
+                println!("the first bundle was approved already: every bundle is sent without asking");
+                return Ok(());
+            }
+            let deliverer = client.deliverer();
+            let pending = deliverer.pending()?;
+            // The hold is for looking at a bundle: with none yet, there is nothing to approve.
+            let Some(first) = pending.first() else {
+                bail!(
+                    "no bundle yet: `qloudpulse-collect run` packs the first one and holds it; look at it, then approve it"
+                );
+            };
+            deliver::approve(config)?;
+            println!(
+                "approved: {} and every bundle after it go to qloudpulse, now and from now on",
+                first.display()
+            );
+            let mut failed = 0;
+            for b in &pending {
+                if let Err(e) = deliverer.deliver(b, None) {
+                    eprintln!("{e:#}");
+                    failed += 1;
+                }
+            }
+            if failed > 0 {
+                bail!(
+                    "{failed} of {} bundles were not delivered; `run` tries again",
+                    pending.len()
+                );
+            }
         }
         Command::Collect { daily } => {
             let mut client = client(&config_path)?;
@@ -653,9 +786,9 @@ fn run(cli: Cli, config_from_env: bool) -> Result<()> {
             let loaded = load(&config_path).ok().map(|(c, _)| c);
             let encrypted = loaded.as_ref().is_some_and(|c| c.encrypt.is_some());
             let configured = loaded.as_ref().and_then(|c| c.deliver.qloudpulse.clone());
-            let mut target = configured.unwrap_or(qloudpulse_collect::config::QloudpulseTarget {
-                endpoint: qloudpulse_collect::config::QLOUDPULSE_ENDPOINT.into(),
-            });
+            let mut target = configured.unwrap_or(qloudpulse_collect::config::QloudpulseTarget::at(
+                qloudpulse_collect::config::QLOUDPULSE_ENDPOINT,
+            ));
             if let Some(e) = endpoint {
                 target.endpoint = e;
             }
@@ -666,7 +799,15 @@ fn run(cli: Cli, config_from_env: bool) -> Result<()> {
             } else {
                 bundles
             };
-            let token = deliver::qloudpulse::token(&target.endpoint)?;
+            let token = deliver::qloudpulse::token_for(&target)?;
+            // Sending a bundle by hand is looking at it first: the hold is over.
+            if let Some(config) = loaded.as_ref().filter(|c| deliver::first_held(c)) {
+                deliver::approve(config)?;
+                eprintln!(
+                    "qloudpulse-collect: uploading by hand approves the first bundle: from now on `run` sends every bundle \
+                     without asking"
+                );
+            }
             for b in &bundles {
                 // Either name will do: the bundle, or the encrypted copy that may be all there is of it.
                 let b = &qloudpulse_collect::encrypt::bundle_of(b);
@@ -749,6 +890,13 @@ fn run(cli: Cli, config_from_env: bool) -> Result<()> {
                 client.config.run.every_hours = n;
             }
             client.pseudonyms().context("the pseudonym key or the view token")?;
+            if deliver::first_held(&client.config) {
+                eprintln!(
+                    "qloudpulse-collect: the first bundle is held until you approve it: look at it (`qloudpulse-collect \
+                     analyze <bundle>`, or Bundles in `qloudpulse-collect ui`), then run `qloudpulse-collect approve`. \
+                     Every later bundle is sent without asking."
+                );
+            }
             if once {
                 let path = client.cycle(jiff::Timestamp::now())?;
                 println!("{}", path.display());
