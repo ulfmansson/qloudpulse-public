@@ -7,9 +7,9 @@ version: 0.1.0
 # public.ecr.aws/m6u7u4v9/qloudpulse-collect:<appVersion>. The two change together, in one commit, and
 # scripts/collect-image-digest.sh --write sets the digest once it has checked the image's provenance
 # (docs/collect.md, "The Helm chart").
-appVersion: "0.2.4"
+appVersion: "0.2.5"
 annotations:
-  qloudpulse.com/image-digest: sha256:86a938b19b1ba6f4b5138f4ce769d7ef0d98acc76bb45628df80518a74c4fd62
+  qloudpulse.com/image-digest: sha256:ef0d84a2414cb26b1ead6b8dac24a251d80b6af3ef6b909467154bd6d127989c
 home: https://github.com/ulfmansson/qloudpulse-public
 sources:
   - https://github.com/ulfmansson/qloudpulse-public
