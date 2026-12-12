@@ -10,6 +10,8 @@ whose section has no date, or while Unreleased still has lines.
 
 ## [Unreleased]
 
+## [0.2.5] - 2026-12-12
+
 - **Accounts and regions are read in parallel**: `[run] parallel` (default 8, 1-64) pairs of an account and a region
   at the same time, instead of one by one, so a cycle over many accounts and regions takes a fraction of the time.
   Each pair's collectors keep their order, ECS still follows all inventory, and failures are listed in account and
