@@ -512,7 +512,8 @@ rules editor saves in place. Later starts find it and never try the used code ag
 sets the source up again with the same key. The first bundle waits for approval on the UI's Bundles page (step 5)
 unless the admin chose not to hold it. Back up the key and the view token from the volume. `config`,
 `existingConfigMap` and `existingSecret` are for a config you manage yourself, as below, and cannot be given with a
-code; the chart needs a client release that takes a code, so it refuses one with a client of 0.2.4 or before.
+code. A code needs a client of 0.2.5 or later, which the chart runs; an `image.tag` of 0.2.4 or before does not take
+one.
 
 **1. The image.** Each release, from the first after 0.2.2, publishes one for `linux/amd64` and `linux/arm64`:
 `public.ecr.aws/m6u7u4v9/qloudpulse-collect:<version>`. It is distroless `static`, which holds the CA

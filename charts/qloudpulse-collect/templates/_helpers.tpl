@@ -90,9 +90,6 @@ config, and files beside it only where the chart makes the ConfigMap.
 {{- if not (regexMatch "^qpsc_[A-Za-z0-9_-]+$" .Values.setup.code) -}}
 {{- fail "setup.code is qpsc_ followed by letters, digits, - and _, as the Offline collection page shows it" -}}
 {{- end -}}
-{{- if and (not .Values.image.tag) (semverCompare "<=0.2.4" .Chart.AppVersion) -}}
-{{- fail (printf "setup.code needs a qloudpulse-collect release that takes a setup code, after 0.2.4; this chart runs %s" .Chart.AppVersion) -}}
-{{- end -}}
 {{- end -}}
 {{- with .Values.image.digest -}}
 {{- if not (regexMatch "^sha256:[0-9a-f]{64}$" .) -}}
