@@ -13,7 +13,8 @@ signed build provenance, so you can check what you run before you run it.
 
 Everything the agent does is in a config you can read, in
 [`templates/configmap.yaml`](charts/qloudpulse-agent/templates/configmap.yaml). It reads the cluster through a
-read-only ClusterRole and sends seven metrics on CPU and memory requests and usage, nothing else.
+read-only ClusterRole and sends seven metrics on CPU and memory requests and usage, nothing else, unless you turn on
+`images` to add which image each container runs.
 [docs/agent.md](docs/agent.md) has the install with Helm or plain YAML, how to verify what you install, what it reads
 and sends, and how to remove it.
 

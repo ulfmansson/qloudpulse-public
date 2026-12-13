@@ -55,6 +55,13 @@ render pod-settings "$@" --set token=check --set 'nodeSelector.kubernetes\.io/os
   --set 'tolerations[0].operator=Exists' --set priorityClassName=system-cluster-critical \
   --set 'imagePullSecrets[0].name=pull' --set 'podAnnotations.example\.com/a=b'
 render own-tag "$@" --set token=check --set image.tag=0.1.0
+# The image leaves the cluster only when asked for, and then on k8s.container.ready alone.
+render images "$@" --set token=check --set images=true
+grep -qF 'container\\.ready|' "$TMP/images.yaml" || fail "images=true does not let k8s.container.ready through the filter"
+[ "$(grep -c 'container_image_.*where metric.name == "k8s.container.ready"' "$TMP/images.yaml")" = 2 ] ||
+  fail "images=true does not set the image's name and tag on k8s.container.ready alone"
+if grep -qF -e 'container\\.ready' -e 'container_image' "$TMP/defaults.yaml"; then fail "the image is sent without images=true"; fi
+refuse "images that is not true or false" "$@" --set token=check --set-string images=yes
 refuse "no clusterName" --set endpoint=https://qloudpulse.invalid/api/v1/write --set token=check
 refuse "no endpoint" --set clusterName=check --set token=check
 refuse "no token and no existingSecret" "$@"

@@ -63,6 +63,7 @@
         "namespace": { "type": "array", "items": { "type": "string" } }
       }
     },
+    "images": { "type": "boolean" },
     "image": {
       "type": "object",
       "properties": {

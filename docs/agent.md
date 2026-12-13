@@ -193,6 +193,7 @@ that names a kubelet is [the kubelet's certificate](#the-kubelets-certificate).
 | `environment` | `default` | What reports call this cluster's environment |
 | `environmentNamespaceLabel` | none | A namespace label that holds the environment, for clusters that share several |
 | `labels.pod`, `labels.namespace` | none | The labels to send, for grouping costs |
+| `images` | `false` | Whether to send which image each container runs |
 | `collectionInterval` | `30s` | How often to read the cluster |
 | `kubelet.insecureSkipVerify` | `false` | Do not check the kubelet's certificate before sending it the service account token. See [The kubelet's certificate](#the-kubelets-certificate) |
 | `resources`, `goMemLimit` | see [`values.yaml`](../charts/qloudpulse-agent/values.yaml) | Raise them together for clusters of more than about 100 nodes |
@@ -202,8 +203,8 @@ that names a kubelet is [the kubelet's certificate](#the-kubelets-certificate).
 
 ## What it sends
 
-Seven metrics, every 30 seconds, for each pod and node. Nothing else leaves the cluster, because a filter in the config
-drops everything else.
+Seven metrics, every 30 seconds, for each pod and node, and one more if you turn `images` on. Nothing else leaves the
+cluster, because a filter in the config drops everything else.
 
 | Metric | From | Says |
 |---|---|---|
@@ -211,9 +212,11 @@ drops everything else.
 | `k8s_pod_phase` | Kubernetes API | Whether each pod is running |
 | `k8s_node_allocatable_cpu`, `k8s_node_allocatable_memory_bytes` | Kubernetes API | What each node has to give |
 | `k8s_pod_cpu_usage`, `k8s_pod_memory_working_set_bytes` | Kubelet | What each pod used |
+| `k8s_container_ready` | Kubernetes API | Which image each container runs, only if `images` is on |
 
 Each carries the names of its cluster, namespace, pod, container, node and owning workload. Pod and namespace labels are
-sent only if you list them, on `k8s_pod_phase` alone. No logs, traces, environment variables, images or Secrets are sent.
+sent only if you list them, on `k8s_pod_phase` alone. Image names and tags are sent only if `images` is on, on
+`k8s_container_ready` alone. No logs, traces, environment variables or Secrets are sent.
 
 ## What it may read
 
@@ -233,9 +236,10 @@ workloads it lists.
 
 So what the agent's service account can read is wider than what the agent sends. From a pod, the config puts these on
 a metric and nothing else: the names of its namespace, node, containers and owning workload, its own name, its phase,
-each container's CPU and memory request, and the labels you listed. Environment values, command lines, images and
-annotations stay in the agent's memory and never leave the cluster: no receiver or processor in the config copies
-them onto a metric, the filter drops every metric but the seven above, and the exporter sends data points, not the
+each container's CPU and memory request, the labels you listed, and each container's image if `images` is on.
+Environment values, command lines, annotations, and images unless `images` is on, stay in the agent's memory and
+never leave the cluster: no receiver or processor in the config copies them onto a metric, the filter drops every
+metric but the ones above, and the exporter sends data points, not the
 resource attributes the Collector keeps beside them (`target_info` is off, and resource attributes are not turned
 into labels). What follows is that whoever can use the agent's service account, by reading its token from the pod or
 by running a pod with it, can read every pod spec. Give the `qloudpulse` namespace to the people you would give that
