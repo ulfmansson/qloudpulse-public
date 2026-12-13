@@ -587,6 +587,43 @@ mod tests {
     }
 
     #[test]
+    fn the_status_strip_says_in_red_that_the_first_bundle_is_not_approved_yet() {
+        use super::super::state::{Cycle, lock};
+        use crate::run::Phase;
+        let (s, app) = under_run();
+        let out = s.config_path.parent().unwrap().join("bundles");
+        std::fs::create_dir_all(&out).unwrap();
+        let config = crate::config::starter().replacen(
+            "source_id",
+            &format!("output_dir = {:?}\nsource_id", out.display().to_string()),
+            1,
+        ) + "\n[deliver.qloudpulse]\nendpoint = \"https://api.qp.example.com\"\nhold_first = true\n";
+        std::fs::write(&s.config_path, config).unwrap();
+        let name = "qloudpulse-main-20261126T1600Z.tgz";
+        std::fs::write(out.join(name), b"packed").unwrap();
+        lock(s.run.as_ref().unwrap()).cycles.push_front(Cycle {
+            started: at("2026-11-26T17:27:00Z"),
+            phase: Phase::Delivering,
+            finished: Some(at("2026-11-26T17:28:10Z")),
+            bundle: Some(name.into()),
+            already_collected: false,
+            error: None,
+            pending: vec![format!("{name}: qloudpulse")],
+            no_role: String::new(),
+        });
+        let status = || body(call(app.clone(), get("/status", "127.0.0.1:7781", Some(&s.token))));
+        let p = status();
+        assert!(p.contains(r#"<b class="bad">first bundle not approved yet</b>"#), "{p}");
+        assert!(p.contains(r#"<b class="bad">held for approval</b>"#), "{p}");
+        assert!(p.contains(r#"href="/bundles""#), "{p}");
+
+        crate::deliver::approve(&crate::config::Config::load(&s.config_path).unwrap().0).unwrap();
+        let p = status();
+        assert!(!p.contains("not approved yet"), "{p}");
+        assert!(p.contains(r#"<b class="warn">delivery pending</b>"#), "{p}");
+    }
+
+    #[test]
     fn a_cycles_bundle_links_while_it_is_there_and_reads_delivered_once_deleted() {
         use super::super::state::{Cycle, lock};
         use crate::run::Phase;

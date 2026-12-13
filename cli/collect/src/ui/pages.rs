@@ -260,6 +260,9 @@ pub struct Status {
     pub sample: String,
     pub sample_step: usize,
     pub sample_steps: usize,
+    /// The first bundle waits for someone to approve it ([deliver.qloudpulse] hold_first): shown in red, since
+    /// nothing reaches qloudpulse until then.
+    pub held: bool,
     /// Changes when a cycle or the sample starts or ends.
     pub rev: String,
 }
@@ -315,6 +318,7 @@ pub fn status_of(s: &Shared, config: Option<&Config>) -> Status {
         sample: String::new(),
         sample_step: 0,
         sample_steps: 0,
+        held: config.is_some_and(crate::deliver::first_held),
         rev: String::new(),
     };
     let mut rev = String::new();
@@ -342,7 +346,13 @@ pub fn status_of(s: &Shared, config: Option<&Config>) -> Status {
         }
         st.last = r.cycles.iter().find_map(|c| {
             let finished = c.finished?;
-            let (result, class) = cycle_result(c);
+            let (result, class) = match cycle_result(c) {
+                // What it waits for is the approval, not a retry: say so, in red.
+                ("delivery pending", _) if st.held && c.pending.iter().any(|p| p.ends_with(": qloudpulse")) => {
+                    ("held for approval", "bad")
+                }
+                other => other,
+            };
             Some(LastCycle {
                 result,
                 class,

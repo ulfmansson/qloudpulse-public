@@ -10,6 +10,10 @@ whose section has no date, or while Unreleased still has lines.
 
 ## [Unreleased]
 
+- **The UI's status strip says in red when the first bundle is not approved yet** (`[deliver.qloudpulse] hold_first`):
+  `first bundle not approved yet` with a link to Bundles, and the last cycle reads `held for approval` instead of
+  `delivery pending`, since no retry sends it until someone approves it.
+
 ## [0.2.5] - 2026-12-12
 
 - **Accounts and regions are read in parallel**: `[run] parallel` (default 8, 1-64) pairs of an account and a region
