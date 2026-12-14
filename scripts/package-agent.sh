@@ -20,8 +20,10 @@ out=$(cd "$1" && pwd)
 version=$(sed -n 's/^version: *\([0-9][0-9.]*\) *$/\1/p' "$chart/Chart.yaml")
 app_version=$(sed -n 's/^appVersion: *"\{0,1\}\([^"]*\)"\{0,1\} *$/\1/p' "$chart/Chart.yaml")
 digest=$(sed -n 's/^ *qloudpulse\.com\/image-digest: *\(sha256:[0-9a-f]\{64\}\) *$/\1/p' "$chart/Chart.yaml")
-[ -n "$version" ] && [ -n "$app_version" ] && [ -n "$digest" ] ||
-  { echo "package-agent: Chart.yaml needs version, appVersion and the image digest" >&2; exit 1; }
+alloy_version=$(sed -n 's/^ *qloudpulse\.com\/alloy-version: *"\{0,1\}\([^"]*\)"\{0,1\} *$/\1/p' "$chart/Chart.yaml")
+alloy_digest=$(sed -n 's/^ *qloudpulse\.com\/alloy-image-digest: *\(sha256:[0-9a-f]\{64\}\) *$/\1/p' "$chart/Chart.yaml")
+[ -n "$version" ] && [ -n "$app_version" ] && [ -n "$digest" ] && [ -n "$alloy_version" ] && [ -n "$alloy_digest" ] ||
+  { echo "package-agent: Chart.yaml needs version, appVersion, the image digest, and Alloy's version and digest" >&2; exit 1; }
 tag="qloudpulse-agent-$version"
 
 sh "$root/scripts/render-manifest.sh" --check >/dev/null
@@ -37,6 +39,10 @@ install the same thing. docs/agent.md at this tag says how to install it and wha
 
 It runs the OpenTelemetry Collector $app_version, pulled by digest:
 \`otel/opentelemetry-collector-contrib:$app_version@$digest\`
+
+With \`profiles.enabled=true\` (off by default, and never in the plain YAML) it also runs Grafana Alloy $alloy_version
+on every node, for Cost by code, pulled by digest:
+\`grafana/alloy:$alloy_version@$alloy_digest\`
 
 ## Check a download
 

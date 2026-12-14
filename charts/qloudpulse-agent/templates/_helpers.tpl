@@ -32,3 +32,41 @@ set never gets that digest, since it is another image's: it gets image.digest if
 {{- define "qloudpulse-agent.secretName" -}}
 {{- default .Release.Name .Values.existingSecret -}}
 {{- end }}
+
+{{/* The port `endpoint` names, or its scheme's own. */}}
+{{- define "qloudpulse-agent.endpointPort" -}}
+{{- $url := urlParse .Values.endpoint -}}
+{{- regexFind "[0-9]+$" (regexFind ":[0-9]+$" $url.host) | default (ternary "80" "443" (eq $url.scheme "http")) -}}
+{{- end }}
+
+{{/*
+The profiles DaemonSet's labels. Its own app.kubernetes.io/name, so that the Deployment's selector, the metrics pod's
+NetworkPolicy and `kubectl logs deploy/...` never take its pods for the metrics pod's.
+*/}}
+{{- define "qloudpulse-agent.profiles.selectorLabels" -}}
+app.kubernetes.io/name: qloudpulse-agent-profiles
+app.kubernetes.io/instance: {{ .Release.Name }}
+{{- end }}
+
+{{- define "qloudpulse-agent.profiles.labels" -}}
+{{ include "qloudpulse-agent.profiles.selectorLabels" . }}
+app.kubernetes.io/part-of: qloudpulse-agent
+app.kubernetes.io/version: {{ index .Chart.Annotations "qloudpulse.com/alloy-version" | quote }}
+app.kubernetes.io/managed-by: {{ .Release.Service }}
+helm.sh/chart: {{ printf "%s-%s" .Chart.Name .Chart.Version }}
+{{- end }}
+
+{{/*
+Alloy's image, as qloudpulse-agent.image does it for the Collector: with no tag set, the version and digest Chart.yaml
+pins (qloudpulse.com/alloy-version and qloudpulse.com/alloy-image-digest); a tag you set gets profiles.image.digest or
+none, never the chart's digest.
+*/}}
+{{- define "qloudpulse-agent.profiles.image" -}}
+{{- $image := .Values.profiles.image -}}
+{{- $digest := $image.digest -}}
+{{- if and (not $image.tag) (not $digest) -}}
+{{- $digest = index .Chart.Annotations "qloudpulse.com/alloy-image-digest" -}}
+{{- end -}}
+{{- printf "%s:%s" $image.repository ($image.tag | default (index .Chart.Annotations "qloudpulse.com/alloy-version")) -}}
+{{- with $digest }}@{{ . }}{{- end -}}
+{{- end }}

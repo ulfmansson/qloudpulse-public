@@ -110,3 +110,39 @@ networkPolicy:
   # Egress rules of your own, added as they are: for an `endpoint` inside the cluster, which is chosen by namespace
   # and pod labels and not by address, or for a proxy the pod sends through.
   extraEgress: []
+
+# Profiles for Cost by code (qloudpulse's Enterprise plan): a DaemonSet of Grafana Alloy that profiles the CPU use of
+# every pod on its node with eBPF, and sends the profiles to `endpoint` with the same token. Off by default. Each pod
+# runs as root in the host's PID namespace, with seven capabilities and not privileged. docs/agent.md, "Profiles for
+# Cost by code", says what that allows and how to check it runs. Without Cost by code, qloudpulse refuses the profiles.
+profiles:
+  enabled: false
+  image:
+    repository: grafana/alloy
+    # Leave this empty for the chart's Alloy version, pulled by the digest Chart.yaml pins beside it
+    # (qloudpulse.com/alloy-version and qloudpulse.com/alloy-image-digest). A tag you set is pulled by tag alone, unless
+    # you give its digest here as sha256:<64 hex digits>.
+    tag: ""
+    digest: ""
+    pullPolicy: IfNotPresent
+  imagePullSecrets: []
+  # Starting points until the cost per node is measured on qloudpulse's own cluster before release. The profiler's
+  # memory grows with the number and size of the binaries it reads. goMemLimit is about 80% of the memory limit.
+  resources:
+    requests:
+      cpu: 100m
+      memory: 256Mi
+    limits:
+      memory: 1Gi
+  goMemLimit: 800MiB
+  # Linux nodes only: eBPF profiling is Linux's.
+  nodeSelector:
+    kubernetes.io/os: linux
+  # Every node, tainted or not, so that every pod's code is priced. Narrow this to keep the profiler off some nodes.
+  tolerations:
+    - operator: Exists
+  priorityClassName: ""
+  # The pod's seccomp profile. RuntimeDefault lets the bpf and perf_event_open calls through to a container that has
+  # CAP_BPF and CAP_PERFMON. If the log says "operation not permitted" when the profiler starts, try Unconfined.
+  seccompProfile:
+    type: RuntimeDefault

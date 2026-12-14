@@ -1,0 +1,66 @@
+{{- if and .Values.profiles.enabled .Values.networkPolicy.enabled }}
+{{- /* networkpolicy.yaml has already refused networkPolicy.enabled without the addresses this needs. */ -}}
+{{- $np := .Values.networkPolicy }}
+# What the profiles pods may connect to, and nothing else: DNS, the Kubernetes API (to list the pods on their node) and
+# the address they send to. No kubelet: they read their own node through eBPF and /proc, not over the network. Nothing
+# may connect to them; the kubelet's probes come from the pod's own node, which a NetworkPolicy never stops. It has an
+# effect only where the cluster's network plugin enforces NetworkPolicies.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ .Release.Name }}-profiles
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "qloudpulse-agent.profiles.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "qloudpulse-agent.profiles.selectorLabels" . | nindent 6 }}
+  policyTypes: [Ingress, Egress]
+  ingress: []
+  egress:
+    # DNS, to find the address it sends to.
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ $np.dns.namespace | quote }}
+          podSelector:
+            matchLabels:
+              {{- toYaml $np.dns.podLabels | nindent 14 }}
+        {{- range $np.dns.cidrs }}
+        - ipBlock:
+            cidr: {{ . | quote }}
+        {{- end }}
+      ports:
+        {{- range $np.dns.ports }}
+        - protocol: UDP
+          port: {{ . }}
+        - protocol: TCP
+          port: {{ . }}
+        {{- end }}
+    # The Kubernetes API: the pods on this node.
+    - to:
+        {{- range $np.apiServer.cidrs }}
+        - ipBlock:
+            cidr: {{ . | quote }}
+        {{- end }}
+      ports:
+        {{- range $np.apiServer.ports }}
+        - protocol: TCP
+          port: {{ . }}
+        {{- end }}
+    {{- if $np.endpoint.cidrs }}
+    # Where the profiles go: the port of `endpoint`.
+    - to:
+        {{- range $np.endpoint.cidrs }}
+        - ipBlock:
+            cidr: {{ . | quote }}
+        {{- end }}
+      ports:
+        - protocol: TCP
+          port: {{ include "qloudpulse-agent.endpointPort" . }}
+    {{- end }}
+    {{- with $np.extraEgress }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+{{- end }}

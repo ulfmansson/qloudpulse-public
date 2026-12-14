@@ -21,3 +21,21 @@ account token. Turn it off once your kubelets have certificates signed by the cl
 "x509" or "failed to verify certificate" means a kubelet's certificate is not signed by the cluster CA. docs/agent.md
 says which clusters that is, and what kubelet.insecureSkipVerify=true costs.
 {{- end }}
+
+Profiles for Cost by code: {{ if .Values.profiles.enabled }}on{{ else }}off{{ end }} (profiles.enabled).
+{{- if .Values.profiles.enabled }}
+A DaemonSet of Grafana Alloy profiles the CPU use of the pods on every node with eBPF: native code, HotSpot JVM,
+Python, Ruby, PHP, Node.js, V8 and Perl. Each of its pods runs as root in the host's PID namespace, not privileged,
+with the capabilities BPF, PERFMON, SYS_PTRACE, CHECKPOINT_RESTORE, SYS_RESOURCE, DAC_READ_SEARCH and SYSLOG, and
+reads the host's /sys/kernel/tracing. It needs qloudpulse's Enterprise plan; without it qloudpulse refuses the profiles.
+Check that it runs, one pod per node:
+
+  kubectl -n {{ .Release.Namespace }} get daemonset {{ .Release.Name }}-profiles
+  kubectl -n {{ .Release.Namespace }} logs ds/{{ .Release.Name }}-profiles --tail=20
+
+Turn it off with --set profiles.enabled=false. docs/agent.md, "Profiles for Cost by code", says more.
+{{- else }}
+With qloudpulse's Enterprise plan, --set profiles.enabled=true adds a DaemonSet that profiles which code uses the CPU.
+It runs as root in the host's PID namespace with seven capabilities: read docs/agent.md, "Profiles for Cost by code",
+first.
+{{- end }}

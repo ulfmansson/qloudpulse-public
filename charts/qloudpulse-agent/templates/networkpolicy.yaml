@@ -9,9 +9,7 @@
 {{- if not (or $np.endpoint.cidrs $np.extraEgress) }}
 {{- fail "networkPolicy.enabled needs networkPolicy.endpoint.cidrs: where `endpoint` resolves, as CIDRs (or a rule of your own for it in networkPolicy.extraEgress). Without one the pod could not send anything." }}
 {{- end }}
-{{- /* The port `endpoint` names, or its scheme's own. */ -}}
-{{- $url := urlParse .Values.endpoint }}
-{{- $endpointPort := regexFind "[0-9]+$" (regexFind ":[0-9]+$" $url.host) | default (ternary "80" "443" (eq $url.scheme "http")) }}
+{{- $endpointPort := include "qloudpulse-agent.endpointPort" . }}
 # What the agent's pod may connect to, and nothing else: DNS, the Kubernetes API, the kubelets' port and the address
 # it sends to. Nothing may connect to the pod; the kubelet's probes come from the pod's own node, which a
 # NetworkPolicy never stops. It has an effect only where the cluster's network plugin enforces NetworkPolicies.

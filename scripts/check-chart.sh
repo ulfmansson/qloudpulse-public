@@ -85,6 +85,47 @@ grep -q '^kind: NetworkPolicy$' "$TMP/network-policy.yaml" || fail "networkPolic
 if grep -q '^kind: NetworkPolicy$' "$TMP/defaults.yaml"; then fail "a NetworkPolicy was rendered without networkPolicy.enabled"; fi
 refuse "a NetworkPolicy with no addresses" "$@" --set token=check --set networkPolicy.enabled=true
 
+# Profiles for Cost by code: nothing of them renders unless profiles.enabled is true. On, a DaemonSet of Alloy, root
+# in the host's PID namespace but not privileged, with exactly the capabilities pyroscope.ebpf's reference lists.
+if grep -q 'qloudpulse-agent-profiles' "$TMP/defaults.yaml"; then fail "profiles rendered without profiles.enabled"; fi
+alloy_pinned=$(sed -n 's/^ *qloudpulse\.com\/alloy-image-digest: *\(sha256:[0-9a-f]\{64\}\) *$/\1/p' "$chart/Chart.yaml")
+[ -n "$alloy_pinned" ] || fail "Chart.yaml pins no Alloy digest (annotations, qloudpulse.com/alloy-image-digest)"
+render profiles "$@" --set token=check --set profiles.enabled=true
+[ "$(grep -c '^kind: DaemonSet$' "$TMP/profiles.yaml")" = 1 ] || fail "profiles.enabled did not render one DaemonSet"
+grep -q '^  name: qloudpulse-agent-profiles-config$' "$TMP/profiles.yaml" || fail "profiles.enabled rendered no Alloy config"
+grep -q '^  name: qloudpulse-agent-profiles$' "$TMP/profiles.yaml" || fail "profiles.enabled rendered no RBAC of its own"
+grep -qF "image: \"grafana/alloy:" "$TMP/profiles.yaml" || fail "the DaemonSet does not run grafana/alloy"
+grep -qF "@$alloy_pinned\"" "$TMP/profiles.yaml" || fail "the DaemonSet's image is not pinned by the digest Chart.yaml holds"
+grep -q '^      hostPID: true$' "$TMP/profiles.yaml" || fail "the DaemonSet is not in the host's PID namespace"
+if grep -q '^ *privileged: true' "$TMP/profiles.yaml"; then fail "something is privileged"; fi
+caps=$(sed -n '/^              add:$/,/^          [a-z]/s/^ *- \([A-Z_]*\).*/\1/p' "$TMP/profiles.yaml" | sort | tr '\n' ' ')
+[ "$caps" = "BPF CHECKPOINT_RESTORE DAC_READ_SEARCH PERFMON SYSLOG SYS_PTRACE SYS_RESOURCE " ] ||
+  fail "the DaemonSet adds the capabilities $caps, not pyroscope.ebpf's seven"
+grep -qF 'url          = "https://qloudpulse.invalid"' "$TMP/profiles.yaml" ||
+  fail "pyroscope.write does not send to the origin of endpoint"
+grep -qF '"k8s_cluster_name" = "check",' "$TMP/profiles.yaml" || fail "the profiles do not carry k8s_cluster_name"
+if grep -q '^ *off_cpu_threshold *=' "$TMP/profiles.yaml"; then fail "off-CPU profiling is set"; fi
+render profiles-pod-settings "$@" --set existingSecret=my-secret --set profiles.enabled=true \
+  --set 'profiles.nodeSelector.kubernetes\.io/arch=arm64' --set 'profiles.tolerations[0].key=dedicated' \
+  --set 'profiles.tolerations[0].operator=Exists' --set profiles.priorityClassName=system-node-critical \
+  --set 'profiles.imagePullSecrets[0].name=pull' --set profiles.seccompProfile.type=Unconfined
+render profiles-own-tag "$@" --set token=check --set profiles.enabled=true --set profiles.image.tag=v1.22.0
+if grep -q "@$alloy_pinned" "$TMP/profiles-own-tag.yaml"; then fail "a tag that is not the chart's was given the chart's Alloy digest"; fi
+# shellcheck disable=SC2086
+render profiles-insecure-opt-in $insecure --set allowInsecureEndpoint=true --set profiles.enabled=true
+grep -qF 'url          = "http://qloudpulse.invalid"' "$TMP/profiles-insecure-opt-in.yaml" ||
+  fail "pyroscope.write does not follow an http:// endpoint that allowInsecureEndpoint lets through"
+# shellcheck disable=SC2086
+refuse_saying "profiles to an http:// endpoint" "^https://" $insecure --set profiles.enabled=true
+render profiles-network-policy "$@" --set token=check --set profiles.enabled=true --set networkPolicy.enabled=true \
+  --set 'networkPolicy.apiServer.cidrs={10.0.0.0/16}' --set 'networkPolicy.nodes.cidrs={10.0.0.0/16}' \
+  --set 'networkPolicy.endpoint.cidrs={203.0.113.0/24}'
+[ "$(grep -c '^kind: NetworkPolicy$' "$TMP/profiles-network-policy.yaml")" = 2 ] ||
+  fail "profiles with networkPolicy.enabled did not render a NetworkPolicy of their own"
+refuse "a profiles digest that is not one" "$@" --set token=check --set profiles.enabled=true \
+  --set profiles.image.digest=sha256:abc
+refuse "a profiles value the chart does not know" "$@" --set token=check --set profiles.privileged=true
+
 step "the plain YAML is the chart"
 sh "$root/scripts/render-manifest.sh" --check
 

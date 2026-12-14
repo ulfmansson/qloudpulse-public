@@ -15,6 +15,9 @@ Everything the agent does is in a config you can read, in
 [`templates/configmap.yaml`](charts/qloudpulse-agent/templates/configmap.yaml). It reads the cluster through a
 read-only ClusterRole and sends seven metrics on CPU and memory requests and usage, nothing else, unless you turn on
 `images` to add which image each container runs.
+With qloudpulse's Enterprise plan you can also turn on `profiles`: a DaemonSet of Grafana Alloy that profiles which code
+uses the CPU, for Cost by code. It is off by default, and runs as root in each node's PID namespace with seven
+capabilities, which docs/agent.md lists.
 [docs/agent.md](docs/agent.md) has the install with Helm or plain YAML, how to verify what you install, what it reads
 and sends, and how to remove it.
 

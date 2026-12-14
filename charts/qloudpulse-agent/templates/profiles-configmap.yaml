@@ -1,0 +1,87 @@
+{{- if .Values.profiles.enabled }}
+{{- /* Where pyroscope.write sends: the origin of `endpoint`, without its path. Pyroscope's client adds its own push
+path, /push.v1.PusherService/Push, and qloudpulse's vmauth routes on that path. settings.yaml has already refused an
+endpoint that is not https://, unless allowInsecureEndpoint lets http:// through, so this is the same scheme the
+metrics pod sends over. */ -}}
+{{- $url := urlParse .Values.endpoint }}
+{{- $origin := printf "%s://%s" $url.scheme $url.host }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ .Release.Name }}-profiles-config
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "qloudpulse-agent.profiles.labels" . | nindent 4 }}
+data:
+  # Grafana Alloy's own syntax, run by its default engine (`alloy run`). Each component is described in Alloy's
+  # reference: https://grafana.com/docs/alloy/latest/reference/components/
+  config.alloy: |
+    // The pods on this pod's own node. NODE_NAME is the node's name, from the downward API (spec.nodeName).
+    discovery.kubernetes "pods" {
+      role = "pod"
+      selectors {
+        role  = "pod"
+        field = "spec.nodeName=" + sys.env("NODE_NAME")
+      }
+    }
+
+    // The labels Cost by code finds a workload's profiles by: the same rules qloudpulse's Clusters page gives a
+    // company's own Alloy. qloudpulse selects on k8s_cluster_name, k8s_namespace_name and the kind's label, so keep
+    // these names. A Deployment's pods belong to a ReplicaSet named after it with a hash added; a CronJob's to a Job
+    // named after it with the scheduled minute added, so a CronJob's pod carries both the Job's and the CronJob's name.
+    discovery.relabel "pods" {
+      targets = discovery.kubernetes.pods.targets
+
+      rule {
+        source_labels = ["__meta_kubernetes_namespace"]
+        target_label  = "k8s_namespace_name"
+      }
+      rule {
+        source_labels = ["__meta_kubernetes_pod_name"]
+        target_label  = "k8s_pod_name"
+      }
+      rule {
+        source_labels = ["__meta_kubernetes_pod_controller_kind", "__meta_kubernetes_pod_controller_name"]
+        regex         = "ReplicaSet;(.+)-[a-z0-9]+"
+        target_label  = "k8s_deployment_name"
+      }
+      rule {
+        source_labels = ["__meta_kubernetes_pod_controller_kind", "__meta_kubernetes_pod_controller_name"]
+        regex         = "StatefulSet;(.+)"
+        target_label  = "k8s_statefulset_name"
+      }
+      rule {
+        source_labels = ["__meta_kubernetes_pod_controller_kind", "__meta_kubernetes_pod_controller_name"]
+        regex         = "DaemonSet;(.+)"
+        target_label  = "k8s_daemonset_name"
+      }
+      rule {
+        source_labels = ["__meta_kubernetes_pod_controller_kind", "__meta_kubernetes_pod_controller_name"]
+        regex         = "Job;(.+)"
+        target_label  = "k8s_job_name"
+      }
+      rule {
+        source_labels = ["__meta_kubernetes_pod_controller_kind", "__meta_kubernetes_pod_controller_name"]
+        regex         = "Job;(.+)-[0-9]{8,}"
+        target_label  = "k8s_cronjob_name"
+      }
+    }
+
+    // CPU profiles of every process in those pods' containers, from eBPF. Off-CPU profiling stays off
+    // (off_cpu_threshold unset, which is 0).
+    pyroscope.ebpf "pods" {
+      targets    = discovery.relabel.pods.output
+      forward_to = [pyroscope.write.qloudpulse.receiver]
+    }
+
+    // To qloudpulse, with the same token as the metrics pod and this cluster's name on every profile.
+    pyroscope.write "qloudpulse" {
+      endpoint {
+        url          = {{ $origin | quote }}
+        bearer_token = sys.env("QLOUDPULSE_TOKEN")
+      }
+      external_labels = {
+        "k8s_cluster_name" = {{ .Values.clusterName | quote }},
+      }
+    }
+{{- end }}
