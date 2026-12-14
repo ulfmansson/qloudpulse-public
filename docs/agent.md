@@ -2,7 +2,9 @@
 
 The agent is one pod running the upstream [OpenTelemetry Collector](https://opentelemetry.io/docs/collector/), with
 no code of ours in it. Everything it does is in the config you can read in
-[`templates/configmap.yaml`](../charts/qloudpulse-agent/templates/configmap.yaml).
+[`templates/configmap.yaml`](../charts/qloudpulse-agent/templates/configmap.yaml). With qloudpulse's Enterprise plan
+you can add a second part, off by default: a DaemonSet of Grafana Alloy that profiles which code uses the CPU, described
+in [Profiles for Cost by code](#profiles-for-cost-by-code).
 
 ## What you need
 
@@ -18,14 +20,14 @@ no code of ours in it. Everything it does is in the config you can read in
 ## Install with Helm
 
 Download the chart of a release, [check it](#verify-what-you-install), and install it from the file. These commands
-are for release 0.2.0, the first one that can be checked.
+are for release 0.3.0. Releases from 0.2.0 on can be checked.
 
 ```bash
-curl -fsSLO https://github.com/ulfmansson/qloudpulse-public/releases/download/qloudpulse-agent-0.2.0/qloudpulse-agent-0.2.0.tgz
+curl -fsSLO https://github.com/ulfmansson/qloudpulse-public/releases/download/qloudpulse-agent-0.3.0/qloudpulse-agent-0.3.0.tgz
 ```
 
 ```bash
-helm upgrade --install qloudpulse-agent qloudpulse-agent-0.2.0.tgz \
+helm upgrade --install qloudpulse-agent qloudpulse-agent-0.3.0.tgz \
   --namespace qloudpulse --create-namespace \
   --set clusterName=<eks-cluster-name> \
   --set endpoint=<address-from-qloudpulse> \
@@ -42,7 +44,7 @@ committed sooner or later. To keep it out of all three, create the Secret yourse
 Download the YAML of a release and [check it](#verify-what-you-install).
 
 ```bash
-curl -fsSLO https://github.com/ulfmansson/qloudpulse-public/releases/download/qloudpulse-agent-0.2.0/qloudpulse-agent.yaml
+curl -fsSLO https://github.com/ulfmansson/qloudpulse-public/releases/download/qloudpulse-agent-0.3.0/qloudpulse-agent.yaml
 ```
 
 Replace the two `REPLACE-WITH` values the top of the file names, the cluster's name and the address, then:
@@ -90,10 +92,15 @@ by digest, `<version>@sha256:…`: the digest is beside `appVersion` in
 another image under that name. If you pull through a registry of your own, set `image.repository`, and `image.digest`
 if your registry gives the image another digest.
 
+The [profiles DaemonSet](#profiles-for-cost-by-code), when you turn it on, runs the upstream `grafana/alloy` the same
+way, by tag and digest: both are beside the Collector's in `Chart.yaml`, as `qloudpulse.com/alloy-version` and
+`qloudpulse.com/alloy-image-digest`. `profiles.image.repository` and `profiles.image.digest` do for it what
+`image.repository` and `image.digest` do for the Collector.
+
 **The download is whole.** A release's `SHA256SUMS` has the SHA-256 of the chart and of the YAML:
 
 ```bash
-curl -fsSLO https://github.com/ulfmansson/qloudpulse-public/releases/download/qloudpulse-agent-0.2.0/SHA256SUMS
+curl -fsSLO https://github.com/ulfmansson/qloudpulse-public/releases/download/qloudpulse-agent-0.3.0/SHA256SUMS
 ```
 
 ```bash
@@ -110,9 +117,9 @@ Sigstore's public transparency log. Nothing packaged on a laptop can carry it. W
 [GitHub CLI](https://cli.github.com), signed in to any GitHub account:
 
 ```bash
-gh attestation verify qloudpulse-agent-0.2.0.tgz --repo ulfmansson/qloudpulse-public \
+gh attestation verify qloudpulse-agent-0.3.0.tgz --repo ulfmansson/qloudpulse-public \
   --signer-workflow ulfmansson/qloudpulse-public/.github/workflows/agent-release.yml \
-  --source-ref refs/tags/qloudpulse-agent-0.2.0
+  --source-ref refs/tags/qloudpulse-agent-0.3.0
 ```
 
 The same command checks `qloudpulse-agent.yaml`. Without the GitHub CLI, or offline, use Sigstore's own
@@ -120,11 +127,11 @@ The same command checks `qloudpulse-agent.yaml`. Without the GitHub CLI, or offl
 
 ```bash
 cosign verify-blob-attestation \
-  --bundle qloudpulse-agent-0.2.0.provenance.sigstore.json \
+  --bundle qloudpulse-agent-0.3.0.provenance.sigstore.json \
   --type slsaprovenance1 \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com \
-  --certificate-identity "https://github.com/ulfmansson/qloudpulse-public/.github/workflows/agent-release.yml@refs/tags/qloudpulse-agent-0.2.0" \
-  qloudpulse-agent-0.2.0.tgz
+  --certificate-identity "https://github.com/ulfmansson/qloudpulse-public/.github/workflows/agent-release.yml@refs/tags/qloudpulse-agent-0.3.0" \
+  qloudpulse-agent-0.3.0.tgz
 ```
 
 Then read what you are about to apply. The YAML is about three hundred lines, and
@@ -135,6 +142,10 @@ Then read what you are about to apply. The YAML is about three hundred lines, an
 Either install works as it is under OpenShift's default `restricted-v2` SCC, with no extra SCC grant. The pod does not
 name a user, so OpenShift gives it one from the namespace's range. That needs a release newer than 0.1.0, which still
 names user 10001. This has not been tried on an OpenShift cluster yet; tell us if the pod does not start.
+
+The [profiles DaemonSet](#profiles-for-cost-by-code) is another matter: it runs as root in the host's PID namespace
+with added capabilities, which `restricted-v2` refuses. Turning it on under OpenShift needs an SCC of your own that
+allows exactly that.
 
 ## The kubelet's certificate
 
@@ -200,6 +211,10 @@ that names a kubelet is [the kubelet's certificate](#the-kubelets-certificate).
 | `image.repository`, `image.tag`, `image.digest` | the upstream image at the chart's version, by digest | A registry of your own, and the digest it gives the image. See [Verify what you install](#verify-what-you-install) |
 | `nodeSelector`, `tolerations`, `affinity`, `podAnnotations`, `priorityClassName`, `imagePullSecrets` | none | The usual pod settings |
 | `networkPolicy.enabled` and the addresses under `networkPolicy` | off | Limits what the pod may connect to. See [An optional NetworkPolicy](#an-optional-networkpolicy) |
+| `profiles.enabled` | `false` | A DaemonSet that profiles which code uses the CPU, for Cost by code. See [Profiles for Cost by code](#profiles-for-cost-by-code) |
+| `profiles.resources`, `profiles.goMemLimit`, `profiles.nodeSelector`, `profiles.tolerations`, `profiles.priorityClassName`, `profiles.imagePullSecrets` | see [`values.yaml`](../charts/qloudpulse-agent/values.yaml): Linux nodes, every taint tolerated | The profiles pods' own settings |
+| `profiles.image.repository`, `profiles.image.tag`, `profiles.image.digest` | the upstream `grafana/alloy` at the chart's version, by digest | As `image.*`, for the profiles pods |
+| `profiles.seccompProfile` | `type: RuntimeDefault` | The profiles pods' seccomp profile. See [Profiles for Cost by code](#profiles-for-cost-by-code) |
 
 ## What it sends
 
@@ -224,7 +239,9 @@ The [ClusterRole](../charts/qloudpulse-agent/templates/rbac.yaml) is read-only: 
 nodes, pods, replication controllers, resource quotas, services, DaemonSets, Deployments, ReplicaSets, StatefulSets,
 CronJobs, Jobs and HorizontalPodAutoscalers, and `get` on `nodes/stats`.
 
-It cannot read a Secret or a ConfigMap, read a pod's logs or exec into a pod. It does not use `nodes/proxy`, because
+It cannot read a Secret or a ConfigMap, read a pod's logs or exec into a pod. This is the metrics pod; the
+[profiles DaemonSet](#profiles-for-cost-by-code), when it is on, has a service account of its own that can only list
+and watch pods, and reads its node in other ways that section lists. It does not use `nodes/proxy`, because
 `get` on that can run commands in pods through the kubelet. The pod runs as a non-root user, the image's own 10001 or
 the one OpenShift assigns, with a read-only filesystem and no capabilities.
 
@@ -284,6 +301,95 @@ The plain YAML has no NetworkPolicy in it. To add one, render it from the chart 
 `helm template qloudpulse-agent <chart> --namespace qloudpulse --set clusterName=… --set endpoint=… --set
 existingSecret=qloudpulse-agent --set networkPolicy.enabled=true … --show-only templates/networkpolicy.yaml`.
 
+With [profiles](#profiles-for-cost-by-code) on as well, the profiles pods get a NetworkPolicy of their own from the
+same addresses: DNS, the Kubernetes API and the address they send to, and not the kubelets, which they do not use.
+
+## Profiles for Cost by code
+
+Cost by code, part of qloudpulse's **Enterprise plan**, prices a workload's functions: which code in which pod used the
+CPU you pay for. It needs CPU profiles from your nodes. `profiles.enabled=true` adds them to this chart, so you need no
+profiler or Pyroscope of your own. It is **off by default**: nothing of it is installed until you turn it on, and the
+plain YAML never has it.
+
+**What it adds.** A DaemonSet of the upstream [Grafana Alloy](https://grafana.com/docs/alloy/latest/), one pod on
+every Linux node, running Alloy's [`pyroscope.ebpf`](https://grafana.com/docs/alloy/latest/reference/components/pyroscope/pyroscope.ebpf/).
+It samples the stacks of the processes in the pods on its node with eBPF, about 19 times a second, and sends them as
+profiles to the host of the same address, with the same token as the metrics pod, every 15 seconds. It profiles native code
+(C, C++, Rust, Go and the like), HotSpot JVM, Python, Ruby, PHP, Node.js, V8 and Perl. Off-CPU profiling stays off.
+Its whole config is in [`templates/profiles-configmap.yaml`](../charts/qloudpulse-agent/templates/profiles-configmap.yaml).
+
+**What each profile carries.** The cluster's name (`k8s_cluster_name`), the pod's namespace and name
+(`k8s_namespace_name`, `k8s_pod_name`), its owning workload (`k8s_deployment_name`, `k8s_statefulset_name`,
+`k8s_daemonset_name`, `k8s_job_name` or `k8s_cronjob_name`), a `service_name` Alloy makes from the namespace and the
+container's name, and the stacks: function names, file names and how often each was on the CPU. Function and file names
+can say what your code does, the way a stack trace in a log does. Without the Enterprise plan, qloudpulse refuses the
+profiles: the address answers them with an error, and nothing is kept. The metrics go on as before.
+
+**What it is allowed.** Profiling a node's processes from outside them takes more than the metrics pod's nothing, so
+read this before you turn it on. Each profiles pod:
+
+- runs on **every node** (`profiles.tolerations` tolerates every taint by default; narrow it to leave nodes out);
+- runs **as root, in the host's PID namespace** (`hostPID: true`), so it sees every process on the node, inside and
+  outside pods, and can read their memory and binaries to unwind and name their stacks;
+- is **not privileged**: every capability is dropped and these seven are added back, the least-privilege set in
+  Alloy's reference for
+  [`pyroscope.ebpf`, "Required privileges"](https://grafana.com/docs/alloy/latest/reference/components/pyroscope/pyroscope.ebpf/#required-privileges):
+  `BPF` and `PERFMON` to load eBPF programs and attach to performance events, `SYS_PTRACE` to read `/proc/<pid>/`,
+  `CHECKPOINT_RESTORE` to read binaries' symbols through `/proc/<pid>/map_files/` (kernel 5.9 or later),
+  `SYS_RESOURCE` to lock memory for eBPF maps, `DAC_READ_SEARCH` to read binaries and `/proc` whatever their
+  permissions, and `SYSLOG` for the kernel's eBPF verifier messages;
+- mounts the host's tracing filesystem, `/sys/kernel/tracing`, **read-only**, to attach tracepoints, and nothing else
+  from the host. Its own filesystem is read-only, with an `emptyDir` at `/tmp` for its symbol cache;
+- has a service account of its own that can **list and watch pods** and nothing else, to find the pods on its node;
+- keeps Alloy's web UI on the pod's loopback, out of reach of the rest of the cluster, and sends Grafana no usage
+  statistics (`--disable-reporting`).
+
+The token is in the pod's environment, as in the metrics pod. A process that can read the profiles pod's memory can
+read it, which on the node is root.
+
+**What it needs from the node.** A Linux kernel on amd64 or arm64 that the profiler supports: the upstream
+OpenTelemetry eBPF profiler, which Alloy embeds a fork of, asks for 5.10 or later, and `CHECKPOINT_RESTORE` needs 5.9.
+It also needs tracefs at `/sys/kernel/tracing`; the pod does not start on a node without that directory. `profiles.seccompProfile` is `RuntimeDefault`. If the log says
+`operation not permitted` as the profiler starts, try `--set profiles.seccompProfile.type=Unconfined`, and tell us.
+On OpenShift it needs an SCC of its own (see [On OpenShift](#on-openshift)).
+
+**What it costs.** Measured on qloudpulse's own cluster before release. It asks for 100m CPU and 256 Mi of memory per
+node, with a memory limit of 1 Gi and no CPU limit; `profiles.resources` and `profiles.goMemLimit` change that.
+
+**Turn it on**, with the release you installed:
+
+```bash
+helm upgrade qloudpulse-agent <the chart you installed> --namespace qloudpulse --reuse-values \
+  --set profiles.enabled=true
+```
+
+**Check that it runs**: one pod per node, ready, and a log without errors.
+
+```bash
+kubectl -n qloudpulse get daemonset qloudpulse-agent-profiles
+```
+
+```bash
+kubectl -n qloudpulse logs ds/qloudpulse-agent-profiles --tail=20
+```
+
+An error from `pyroscope.write` in the log means qloudpulse refused the profiles: the token is wrong, or your
+company's plan does not include Cost by code. An error from `pyroscope.ebpf` as it starts means the node refused the
+profiler: its kernel, seccomp or SELinux. To see what it finds,
+`kubectl -n qloudpulse port-forward ds/qloudpulse-agent-profiles 12345` and open http://localhost:12345: Alloy's UI
+shows each component's health and the pods it profiles. Then the cluster's workloads show in qloudpulse's Cost by
+code.
+
+**Turn it off**, which removes the DaemonSet, its config, its service account and its role:
+
+```bash
+helm upgrade qloudpulse-agent <the chart you installed> --namespace qloudpulse --reuse-values \
+  --set profiles.enabled=false
+```
+
+The plain YAML has no profiles in it. To add them without Helm, render the chart with the same values and
+`--set profiles.enabled=true`, and apply what it renders.
+
 ## Remove it
 
 ```bash
@@ -323,6 +429,21 @@ version may lay the same objects out differently.
 
 The Agent checks ask the registry on every pull request and once a week whether the tag still has the pinned digest:
 `scripts/image-digest.sh --check`.
+
+**A new Alloy version**, for the profiles DaemonSet, changes `qloudpulse.com/alloy-version` and
+`qloudpulse.com/alloy-image-digest` in `Chart.yaml` together, in one commit:
+
+1. `scripts/alloy-image-digest.sh <version>`, such as `v1.23.0`, asks Docker Hub for the digest of that tag's
+   multi-platform image.
+2. Grafana does not sign Alloy's images. Its index carries build provenance, though, which names the commit it was
+   built from. Check that it is the commit of the release's tag, with
+   `docker buildx imagetools inspect grafana/alloy@sha256:<digest> --format '{{json .Provenance}}'`, and compare the
+   `revision` it shows with `git ls-remote https://github.com/grafana/alloy refs/tags/<version>`.
+3. Read the release notes for changes to `pyroscope.ebpf`, `pyroscope.write`, `discovery.kubernetes` and
+   `discovery.relabel`, and to the [required privileges](https://grafana.com/docs/alloy/latest/reference/components/pyroscope/pyroscope.ebpf/#required-privileges).
+4. Put the version and the digest in `Chart.yaml`, and commit. The plain YAML does not change: it has no profiles.
+
+`scripts/alloy-image-digest.sh --check` runs beside `scripts/image-digest.sh --check`.
 
 **A release** is a tag. Set `version` in `Chart.yaml` and the version in this page's install commands, merge, and push
 the tag `qloudpulse-agent-<version>` from the commit that is `origin/main`. The

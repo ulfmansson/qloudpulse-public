@@ -42,7 +42,7 @@ jobs:
         run: sh scripts/check-chart.sh
 
   image:
-    # Asks Docker Hub what the pinned tag is today. Apart from the chart job, so that a registry that is down
+    # Asks Docker Hub what the pinned tags (the Collector's, and Alloy's for profiles) are today. Apart from the chart job, so that a registry that is down
     # does not hide what the chart job found.
     name: image digest
     runs-on: ubuntu-24.04
@@ -53,3 +53,6 @@ jobs:
           persist-credentials: false
       - name: The registry's digest is the one Chart.yaml pins
         run: sh scripts/image-digest.sh --check
+      - name: The registry's digest for Alloy is the one Chart.yaml pins
+        if: ${{ !cancelled() }}
+        run: sh scripts/alloy-image-digest.sh --check

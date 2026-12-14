@@ -1,0 +1,118 @@
+{{- if .Values.profiles.enabled }}
+{{- $p := .Values.profiles }}
+# Profiles for Cost by code: Grafana Alloy on every node, profiling the node's pods with eBPF (pyroscope.ebpf) and
+# sending the profiles to qloudpulse. Off unless profiles.enabled is true. docs/agent.md, "Profiles for Cost by code".
+#
+# What the pod is allowed, and why, follows Alloy's reference page for pyroscope.ebpf, "Required privileges":
+# https://grafana.com/docs/alloy/latest/reference/components/pyroscope/pyroscope.ebpf/#required-privileges
+# The profiler must run as root in the host's PID namespace. Instead of `privileged: true`, the page's least-privilege
+# set: seven capabilities and a read-only mount of the host's tracing filesystem.
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: {{ .Release.Name }}-profiles
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "qloudpulse-agent.profiles.labels" . | nindent 4 }}
+spec:
+  selector:
+    matchLabels:
+      {{- include "qloudpulse-agent.profiles.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "qloudpulse-agent.profiles.selectorLabels" . | nindent 8 }}
+      annotations:
+        checksum/config: {{ include (print $.Template.BasePath "/profiles-configmap.yaml") . | sha256sum }}
+        checksum/settings: {{ include (print $.Template.BasePath "/settings.yaml") . | sha256sum }}
+    spec:
+      serviceAccountName: {{ .Release.Name }}-profiles
+      # The profiler sees and reads every process on the node through /proc, which needs the host's PID namespace.
+      hostPID: true
+      {{- with $p.priorityClassName }}
+      priorityClassName: {{ . }}
+      {{- end }}
+      {{- with $p.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        seccompProfile:
+          {{- toYaml $p.seccompProfile | nindent 10 }}
+      containers:
+        - name: alloy
+          image: {{ include "qloudpulse-agent.profiles.image" . | quote }}
+          imagePullPolicy: {{ $p.image.pullPolicy }}
+          # Alloy's default engine. --disable-reporting: Alloy sends no usage statistics to Grafana. The symbol cache
+          # (/tmp/symb-cache) and Alloy's storage go to the emptyDir at /tmp. Alloy's HTTP server, with its UI and
+          # every discovered pod's labels and annotations, listens on the pod's loopback only: nothing else in the
+          # cluster can reach it, and `kubectl port-forward` still can. So there are no HTTP probes, which the kubelet
+          # would send to the pod's own address; Alloy exits on a config it cannot load, and the pod restarts.
+          args:
+            - run
+            - /conf/config.alloy
+            - --storage.path=/tmp/alloy
+            - --server.http.listen-addr=127.0.0.1:12345
+            - --disable-reporting
+          securityContext:
+            # Root, as pyroscope.ebpf requires, but not privileged: every capability is dropped and only the seven
+            # the reference page lists are added back.
+            runAsUser: 0
+            runAsGroup: 0
+            runAsNonRoot: false
+            privileged: false
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+              add:
+                - BPF                 # load and manage eBPF programs and maps
+                - PERFMON             # attach performance events, read performance counters
+                - SYS_PTRACE          # read /proc/<pid>/ entries
+                - CHECKPOINT_RESTORE  # follow /proc/<pid>/map_files/* to read ELF symbols (kernel 5.9 or later)
+                - SYS_RESOURCE        # raise RLIMIT_MEMLOCK for eBPF maps
+                - DAC_READ_SEARCH     # read ELF binaries and /proc entries whatever their permission bits
+                - SYSLOG              # read the kernel ring buffer for eBPF verifier diagnostics
+          env:
+            - name: NODE_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: spec.nodeName
+            - name: QLOUDPULSE_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "qloudpulse-agent.secretName" . }}
+                  key: token
+            - name: GOMEMLIMIT
+              value: {{ $p.goMemLimit | quote }}
+          resources:
+            {{- toYaml $p.resources | nindent 12 }}
+          volumeMounts:
+            - name: config
+              mountPath: /conf
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
+            # The tracing filesystem, so the profiler can attach its tracepoints. Read-only.
+            - name: tracing
+              mountPath: /sys/kernel/tracing
+              readOnly: true
+      volumes:
+        - name: config
+          configMap:
+            name: {{ .Release.Name }}-profiles-config
+        - name: tmp
+          emptyDir: {}
+        - name: tracing
+          hostPath:
+            path: /sys/kernel/tracing
+            type: Directory
+      {{- with $p.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with $p.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+{{- end }}

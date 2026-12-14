@@ -66,6 +66,8 @@ jobs:
       # A release pins the image the registry gives today, not one whose tag has moved since.
       - name: The registry's digest is the one Chart.yaml pins
         run: sh scripts/image-digest.sh --check
+      - name: The registry's digest for Alloy is the one Chart.yaml pins
+        run: sh scripts/alloy-image-digest.sh --check
       - name: Package
         run: sh scripts/package-agent.sh "$RUNNER_TEMP/dist"
       # The packaged chart has to install the pinned image too: `helm package` writes Chart.yaml again.
@@ -76,6 +78,12 @@ jobs:
             --set clusterName=check --set endpoint=https://qloudpulse.invalid/api/v1/write --set token=check \
             | grep -F "@$digest" >/dev/null \
             || { echo "::error::the packaged chart does not render the pinned digest"; exit 1; }
+          alloy=$(sed -n 's/^ *qloudpulse\.com\/alloy-image-digest: *\(sha256:[0-9a-f]\{64\}\) *$/\1/p' charts/qloudpulse-agent/Chart.yaml)
+          helm template qloudpulse-agent "$RUNNER_TEMP"/dist/qloudpulse-agent-*.tgz --namespace qloudpulse \
+            --set clusterName=check --set endpoint=https://qloudpulse.invalid/api/v1/write --set token=check \
+            --set profiles.enabled=true \
+            | grep -F "@$alloy" >/dev/null \
+            || { echo "::error::the packaged chart does not render the pinned Alloy digest"; exit 1; }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: agent-package
