@@ -10,6 +10,8 @@ whose section has no date, or while Unreleased still has lines.
 
 ## [Unreleased]
 
+## [0.2.6] - 2026-12-14
+
 - **The UI's status strip says in red when the first bundle is not approved yet** (`[deliver.qloudpulse] hold_first`):
   `first bundle not approved yet` with a link to Bundles, and the last cycle reads `held for approval` instead of
   `delivery pending`, since no retry sends it until someone approves it.
