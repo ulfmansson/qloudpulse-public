@@ -1,6 +1,7 @@
 //! Credentials from the standard AWS chain (environment, profiles, SSO, instance and container roles, web identity),
 //! and roles assumed from them in other accounts. This is AWS's own `aws-config`; nothing here reaches qloudpulse.
 
+use crate::access::OwnCredentials;
 use anyhow::{Context, Result};
 use aws_config::{BehaviorVersion, Region, SdkConfig};
 use aws_credential_types::Credentials;
@@ -75,10 +76,11 @@ impl Roles for Chain {
         let provider = self
             .config
             .credentials_provider()
-            .context("no AWS credentials found in the standard chain")?;
+            .context("no AWS credentials found in the standard chain")
+            .context(OwnCredentials)?;
         self.runtime
             .block_on(provider.provide_credentials())
-            .context("reading AWS credentials")
+            .context(OwnCredentials)
     }
 
     fn assume(&self, from: Option<&Credentials>, role_arn: &str, external_id: Option<&str>) -> Result<Credentials> {
@@ -88,10 +90,12 @@ impl Roles for Chain {
         if let Some(id) = external_id {
             builder = builder.external_id(id);
         }
-        let provider = match from {
-            None => self.runtime.block_on(builder.build()),
-            Some(from) => self.runtime.block_on(builder.build_from_provider(from.clone())),
+        // The client's own credentials are read first, so that their failing is not taken for the role's.
+        let from = match from {
+            Some(from) => from.clone(),
+            None => self.ambient()?,
         };
+        let provider = self.runtime.block_on(builder.build_from_provider(from));
         self.runtime
             .block_on(provider.provide_credentials())
             .with_context(|| format!("assuming {role_arn}"))

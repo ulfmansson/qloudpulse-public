@@ -1,5 +1,6 @@
 //! One cycle (collect, pack, deliver, prune) and the clock-aligned loop around it.
 
+use crate::access::{Access, Purpose};
 use crate::aws::caller::Account;
 use crate::aws::credentials::CredentialSource;
 use crate::aws::{Caller, Transport};
@@ -32,6 +33,13 @@ pub struct Client {
     pub progress: Option<Progress>,
     /// What the last collection's `[organization]` listing found, for the local UI's status strip.
     pub organization: std::sync::Mutex<Option<OrganizationOutcome>>,
+    /// What the last collection lacked, until [`crate::access_report`] takes it.
+    pub access: std::sync::Mutex<Option<Access>>,
+}
+
+/// `AWS_ENDPOINT_URL`, as the AWS SDKs (and aws-config, for STS) honour it: everything goes there instead of AWS.
+pub(crate) fn endpoint() -> Option<String> {
+    std::env::var("AWS_ENDPOINT_URL").ok().filter(|e| !e.trim().is_empty())
 }
 
 pub type Progress = Box<dyn Fn(Phase) + Send + Sync>;
@@ -129,56 +137,109 @@ impl Client {
 
     /// The same reading as [`Client::collect`], kept in memory: the local UI's sample never touches the disk.
     pub fn collect_in_memory(&self, now: Timestamp) -> Result<(SnapshotMeta, Vec<crate::record::Record>)> {
-        let window = Window::last_full_hour(now);
         let mut caller = Caller::new(CallPlan::embedded(), self.transport.as_ref(), self.config.options());
-        // As the AWS SDKs (and aws-config, for STS) honour it: everything goes to that endpoint instead of AWS.
-        caller.endpoint = std::env::var("AWS_ENDPOINT_URL").ok().filter(|e| !e.trim().is_empty());
+        caller.endpoint = endpoint();
+        let mut access = Access::default();
+        let read = self.read(&caller, now, &mut access);
+        let records = caller.into_records();
+        access.refused_calls(&records, CallPlan::embedded());
+        access.finished = read.is_ok();
+        access.unknown |= read.is_err();
+        if let Ok(mut last) = self.access.lock() {
+            *last = Some(access);
+        }
+        Ok((read?, records))
+    }
+
+    /// Warns that the client's own credentials failed, in `words` first and as AWS put it after.
+    fn no_credentials(words: &str, e: &anyhow::Error) {
+        log::warn(words, &[("error", format!("{e:#}"))]);
+    }
+
+    /// Reads everything through `caller`, which records it, and notes in `access` what was missing.
+    fn read(&self, caller: &Caller, now: Timestamp, access: &mut Access) -> Result<SnapshotMeta> {
+        let window = Window::last_full_hour(now);
+        let profile = self.config.profile.as_deref();
+        // Set once the client's own credentials have failed: no other role is tried with them.
+        let mut no_credentials: Option<String> = None;
         let home = &self.config.home_region;
         self.at(Phase::Starting);
         let mut failures = Vec::new();
         let mut accounts = Vec::new();
         for a in &self.config.accounts {
             match self.credentials.assume(&a.role_arn, a.external_id.as_deref()) {
-                Ok(credentials) => accounts.push(Account {
-                    id: a.id.clone(),
-                    credentials,
-                }),
+                Ok(credentials) => {
+                    access.roles.insert(a.id.clone(), a.role_arn.clone());
+                    accounts.push(Account {
+                        id: a.id.clone(),
+                        credentials,
+                    });
+                }
                 Err(e) => {
+                    failures.push(format!("{}: could not assume {}: {e:#}", a.id, a.role_arn));
+                    if let Some(words) = access.not_assumed(Purpose::Account, &a.role_arn, &e, true, profile) {
+                        Self::no_credentials(&words, &e);
+                        no_credentials = Some(words);
+                        break;
+                    }
                     log::warn(
                         "account skipped",
                         &[("account", a.id.clone()), ("error", format!("{e:#}"))],
                     );
-                    failures.push(format!("{}: could not assume {}: {e:#}", a.id, a.role_arn));
                 }
             }
         }
         let mut organization = None;
         let mut hub = None;
-        if let Some(org) = &self.config.organization {
-            match self.organization(&caller, org, &mut accounts) {
+        if let Some(org) = self.config.organization.as_ref().filter(|_| no_credentials.is_none()) {
+            match self.organization(caller, org, &mut accounts, access) {
                 Ok((listed, h)) => {
                     organization = Some(listed);
                     hub = h;
                 }
                 Err(e) => {
-                    log::warn(
-                        "organization not listed",
-                        &[("role", org.role_arn.clone()), ("error", format!("{e:#}"))],
-                    );
                     failures.push(format!("organization through {}: {e:#}", org.role_arn));
+                    // With `hub` set the role was assumed, and listing failed: `refused_calls` finds why.
+                    if access.hub.is_none() {
+                        no_credentials = access.not_assumed(Purpose::Organization, &org.role_arn, &e, true, profile);
+                    } else {
+                        access.unknown = true;
+                    }
+                    match &no_credentials {
+                        Some(words) => Self::no_credentials(words, &e),
+                        None => log::warn(
+                            "organization not listed",
+                            &[("role", org.role_arn.clone()), ("error", format!("{e:#}"))],
+                        ),
+                    }
                 }
             }
         }
         if self.config.accounts.is_empty() && self.config.organization.is_none() {
-            let credentials = self.credentials.ambient()?;
-            let id =
-                collect::caller_account(&caller, &credentials, home).context("finding the credentials' account")?;
-            accounts.push(Account { id, credentials });
+            let own = self.credentials.ambient().and_then(|credentials| {
+                let id =
+                    collect::caller_account(caller, &credentials, home).context("finding the credentials' account")?;
+                Ok(Account { id, credentials })
+            });
+            match own {
+                Ok(account) => accounts.push(account),
+                Err(e) => match access.own_failed(&e, profile) {
+                    Some(words) => {
+                        Self::no_credentials(&words, &e);
+                        no_credentials = Some(words);
+                    }
+                    None => return Err(e),
+                },
+            }
         }
         if let Ok(mut seen) = self.organization.lock() {
             seen.clone_from(&organization);
         }
-        anyhow::ensure!(!accounts.is_empty(), "no account could be read");
+        anyhow::ensure!(
+            !accounts.is_empty(),
+            "{}",
+            no_credentials.as_deref().unwrap_or("no account could be read")
+        );
         // Every role of the config assumed, the organization's members' included.
         #[cfg(feature = "upload")]
         if failures.is_empty() && organization.as_ref().is_none_or(|o| o.no_role.is_empty()) {
@@ -186,11 +247,12 @@ impl Client {
         }
         let regions = match &self.config.regions {
             Some(r) => r.clone(),
-            None => collect::enabled_regions(&caller, &accounts[0], home).context("listing enabled regions")?,
+            None => collect::enabled_regions(caller, &accounts[0], home).context("listing enabled regions")?,
         };
         let daily = self.force_daily || utc_hour(now) == self.config.run.daily_hour;
+        access.daily = daily;
         let run = Run {
-            caller: &caller,
+            caller,
             window,
             spot_history: daily,
             progress: self.progress.as_deref(),
@@ -208,10 +270,29 @@ impl Client {
         let mut outcome = run.collect(&accounts, &regions);
         if daily && let Some(c) = &self.config.cur {
             match self.payer(c, &accounts, hub.as_ref()) {
-                Err(e) => failures.push(format!("{} {} cur: {e:#}", c.account, c.region)),
+                Err(e) => {
+                    let words = c
+                        .role_arn
+                        .as_ref()
+                        .and_then(|role| access.not_assumed(Purpose::Bill, role, &e, true, profile));
+                    match words {
+                        Some(words) => Self::no_credentials(&words, &e),
+                        None => log::warn(
+                            "bill not read",
+                            &[("account", c.account.clone()), ("error", format!("{e:#}"))],
+                        ),
+                    }
+                    failures.push(format!("{} {} cur: {e:#}", c.account, c.region));
+                }
                 Ok(payer) => {
+                    access.bill = match &c.role_arn {
+                        Some(role) => Some(role.clone()),
+                        // Not among the accounts read: through the hub.
+                        None if !accounts.iter().any(|a| a.id == payer.id) => access.hub.clone(),
+                        None => access.roles.get(&payer.id).cloned(),
+                    };
                     self.at(Phase::Reading("the bill"));
-                    match self.read_bill(&caller, c, &payer, now) {
+                    match self.read_bill(caller, c, &payer, now) {
                         Ok((cur, rows)) => {
                             outcome.cur = Some(cur);
                             self.at(Phase::Reading("the resources on the bill"));
@@ -232,7 +313,7 @@ impl Client {
                     }
                     if c.forecast {
                         self.at(Phase::Reading("the forecast"));
-                        match collect::forecast::collect(&caller, &payer, now, collect::forecast::PREDICTION_INTERVAL) {
+                        match collect::forecast::collect(caller, &payer, now, collect::forecast::PREDICTION_INTERVAL) {
                             Ok(f) => outcome.forecast = Some(f),
                             Err(e) => failures.push(format!("{} forecast: {e:#}", c.account)),
                         }
@@ -243,22 +324,20 @@ impl Client {
         if daily && self.config.carbon {
             self.at(Phase::Reading("the carbon estimate"));
             for account in &accounts {
-                if let Err(e) = collect::carbon::collect(&caller, account, now) {
+                if let Err(e) = collect::carbon::collect(caller, account, now) {
                     failures.push(format!("{} carbon: {e:#}", account.id));
                 }
             }
         }
         outcome.failures.splice(0..0, failures);
         outcome.organization = organization;
-        let records = caller.into_records();
-        let meta = SnapshotMeta {
+        Ok(SnapshotMeta {
             tool_version: env!("CARGO_PKG_VERSION").into(),
             call_plan_version: CallPlan::embedded().version.clone(),
             window,
             collected_at: now,
             outcome,
-        };
-        Ok((meta, records))
+        })
     }
 
     /// The payer account's credentials: the `[cur]` role when set, else the payer among the accounts read, else the
@@ -291,6 +370,7 @@ impl Client {
         caller: &Caller,
         org: &OrganizationConfig,
         accounts: &mut Vec<Account>,
+        access: &mut Access,
     ) -> Result<(OrganizationOutcome, Option<Account>)> {
         let management = org.management_account().to_string();
         let hub = Account {
@@ -300,6 +380,7 @@ impl Client {
                 .assume(&org.role_arn, None)
                 .context("assuming the organization's hub role")?,
         };
+        access.hub = Some(org.role_arn.clone());
         let pages = caller
             .call(
                 "aws-organization",
@@ -330,6 +411,7 @@ impl Client {
             }
         }
         let own_role = org.member_role.is_some();
+        let mut no_credentials = false;
         for id in &outcome.accounts {
             if org.exclude.contains(id) {
                 outcome.excluded.push(id.clone());
@@ -339,7 +421,12 @@ impl Client {
                 continue;
             }
             if *id == management && !own_role {
+                access.roles.insert(id.clone(), org.role_arn.clone());
                 accounts.push(hub.clone());
+                continue;
+            }
+            if no_credentials {
+                outcome.no_role.push(id.clone());
                 continue;
             }
             let role = org.member_role_arn(id);
@@ -349,15 +436,25 @@ impl Client {
                 self.credentials.assume_from(&hub.credentials, &role)
             };
             match assumed {
-                Ok(credentials) => accounts.push(Account {
-                    id: id.clone(),
-                    credentials,
-                }),
+                Ok(credentials) => {
+                    access.roles.insert(id.clone(), role);
+                    accounts.push(Account {
+                        id: id.clone(),
+                        credentials,
+                    });
+                }
                 Err(e) => {
-                    log::warn(
-                        "account without the role",
-                        &[("account", id.clone()), ("role", role), ("error", format!("{e:#}"))],
-                    );
+                    let profile = self.config.profile.as_deref();
+                    match access.not_assumed(Purpose::Account, &role, &e, own_role, profile) {
+                        Some(words) => {
+                            Self::no_credentials(&words, &e);
+                            no_credentials = true;
+                        }
+                        None => log::warn(
+                            "account without the role",
+                            &[("account", id.clone()), ("role", role), ("error", format!("{e:#}"))],
+                        ),
+                    }
                     outcome.no_role.push(id.clone());
                 }
             }
@@ -414,6 +511,18 @@ impl Client {
             config: &self.config,
             transport: self.transport.as_ref(),
             credentials: Some(&self.credentials),
+        }
+    }
+
+    /// The last thing after a run, failed or not: tells qloudpulse what access it lacked, and prints the page that
+    /// says what to change.
+    pub fn tell_access(&self) {
+        // Unit tests never reach the network, nor the keychain the token may be in.
+        #[cfg(feature = "upload")]
+        if !cfg!(test)
+            && let Some(url) = crate::access_report::after_run(self)
+        {
+            log::what_to_change(&url);
         }
     }
 
@@ -512,6 +621,7 @@ impl Client {
             if let Err(e) = self.turn(started) {
                 log::warn("cycle failed", &[("error", format!("{e:#}"))]);
             }
+            self.tell_access();
         }
         log::info("stopped", &[]);
     }
@@ -609,6 +719,7 @@ mod tests {
             force_daily: false,
             progress: None,
             organization: Default::default(),
+            access: Default::default(),
         };
         // The pod started at 17:27, packed 16:00-17:00, and starts again at 17:40.
         let now = at("2026-11-26T17:40:00Z");
@@ -644,6 +755,7 @@ mod tests {
             force_daily: false,
             progress: None,
             organization: Default::default(),
+            access: Default::default(),
         };
         // The pod started at 17:27, packed 16:00-17:00, every target took it and it was deleted
         // ([run] delete_delivered); the pod starts again at 17:40.

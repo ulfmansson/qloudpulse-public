@@ -1,0 +1,553 @@
+//! What access a run lacked, worked out from its errors: the client's own credentials, a role it could not assume, an
+//! IAM action that was refused. The log says it in plain words, and [`crate::access_report`] sends it to qloudpulse
+//! where the config allows that.
+//!
+//! A [`Problem`] holds account ids, role ARNs and IAM action names, each checked for its shape, and never an error's
+//! text, a session's ARN or an IAM user's name.
+
+use crate::callplan::CallPlan;
+use crate::record::Record;
+use regex::Regex;
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::OnceLock;
+
+/// Marks an error as the client's own credentials failing, before any role was tried with them.
+#[derive(Debug)]
+pub struct OwnCredentials;
+
+impl std::fmt::Display for OwnCredentials {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("reading AWS credentials")
+    }
+}
+
+/// In the order they are worth fixing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Kind {
+    Credentials,
+    AssumeRole,
+    Permission,
+}
+
+/// What a role is for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Purpose {
+    Organization,
+    Account,
+    Bill,
+}
+
+/// One thing missing, as `POST /v1/collect-source-access` takes it. The field order is the order they are sorted in.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Problem {
+    pub kind: Kind,
+    pub purpose: Option<Purpose>,
+    pub account_id: Option<String>,
+    pub role: Option<String>,
+    pub action: Option<String>,
+}
+
+/// Why credentials could not be had.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Cause {
+    /// The client's own are missing or expired, in words for the log.
+    Own(String),
+    /// AWS refused the role: it is not there, or does not let the caller in.
+    Refused,
+    /// Anything else, such as no network: no access to change.
+    Unknown,
+}
+
+/// The codes AWS refuses a call with for want of a permission.
+const REFUSED: &[&str] = &["AccessDenied", "AccessDeniedException", "UnauthorizedOperation"];
+
+/// Whether `e` or one of its causes says any of `words`.
+fn says(e: &anyhow::Error, words: &[&str]) -> bool {
+    e.chain().any(|cause| {
+        let text = cause.to_string();
+        words.iter().any(|w| text.contains(w))
+    })
+}
+
+/// Sorts an error from reading credentials, assuming a role or asking whose credentials they are. `own`: the call was
+/// made with the client's own credentials, not from the hub's session. `profile`: the config's, to name in the words.
+pub fn cause(e: &anyhow::Error, own: bool, profile: Option<&str>) -> Cause {
+    let unreachable = [
+        "dispatch failure",
+        "request has timed out",
+        "provider timed out",
+        "response error",
+        "TooManyRequests",
+        "Throttl",
+    ];
+    if says(e, &unreachable) {
+        return Cause::Unknown;
+    }
+    let login = match profile {
+        Some(p) => format!("run aws sso login --profile {p}"),
+        None => "run aws sso login".to_string(),
+    };
+    let expired = || Cause::Own("your AWS credentials have expired: renew them, then run again".into());
+    if e.downcast_ref::<OwnCredentials>().is_some() {
+        return if says(e, &["UnauthorizedException", "the SSO token has expired"]) {
+            Cause::Own(format!("your AWS sign-in has expired: {login}"))
+        } else if says(e, &["cached SSO token", "sso/cache", "sso\\cache"]) {
+            Cause::Own(format!("you are not signed in to AWS: {login}"))
+        } else if says(e, &["ExpiredToken"]) {
+            expired()
+        } else if says(
+            e,
+            &["the credential provider was not enabled", "no AWS credentials found"],
+        ) {
+            Cause::Own(
+                "no AWS credentials were found: sign in to AWS, or give the machine the client runs on a role".into(),
+            )
+        } else {
+            Cause::Own("your AWS credentials could not be read".into())
+        };
+    }
+    if own && says(e, &["ExpiredToken"]) {
+        return expired();
+    }
+    if own && says(e, &["InvalidClientTokenId", "UnrecognizedClientException"]) {
+        return Cause::Own("AWS does not know your credentials: they were removed or are mistyped".into());
+    }
+    if says(e, &["AccessDenied"]) {
+        return Cause::Refused;
+    }
+    Cause::Unknown
+}
+
+/// What one run lacked, gathered as it goes.
+#[derive(Debug, Default)]
+pub struct Access {
+    pub problems: Vec<Problem>,
+    /// Something failed for another reason than access, so an empty list does not say that nothing is missing.
+    pub unknown: bool,
+    /// The run got through its reading, whatever was refused on the way.
+    pub finished: bool,
+    /// The run read the daily parts too (the bill, the forecast, carbon).
+    pub daily: bool,
+    /// The role each account was read through. One that is not here was read with the client's own credentials.
+    pub roles: BTreeMap<String, String>,
+    /// The organization's hub role.
+    pub hub: Option<String>,
+    /// The role the bill was read through; `None` with the client's own credentials.
+    pub bill: Option<String>,
+    /// What the run asked for, refused or not.
+    tried: BTreeSet<(Purpose, String, String)>,
+}
+
+impl Access {
+    /// Adds `problem` unless it is there already.
+    pub fn add(&mut self, problem: Problem) {
+        if !self.problems.contains(&problem) {
+            self.problems.push(problem);
+        }
+    }
+
+    /// Notes that the client's own credentials failed with `e`, and returns what to tell the person; `None` when the
+    /// cause is another.
+    pub fn own_failed(&mut self, e: &anyhow::Error, profile: Option<&str>) -> Option<String> {
+        self.note(cause(e, true, profile), || None)
+    }
+
+    /// Notes that `role` was not assumed. `own`: with the client's own credentials, not from the hub. Returns what to
+    /// tell the person when those credentials are what failed: no role is to blame then.
+    pub fn not_assumed(
+        &mut self,
+        purpose: Purpose,
+        role: &str,
+        e: &anyhow::Error,
+        own: bool,
+        profile: Option<&str>,
+    ) -> Option<String> {
+        self.note(cause(e, own, profile), || {
+            Some(Problem {
+                kind: Kind::AssumeRole,
+                purpose: Some(purpose),
+                account_id: Some(role_account(role)?),
+                role: Some(role.to_string()),
+                action: None,
+            })
+        })
+    }
+
+    fn note(&mut self, cause: Cause, refused: impl Fn() -> Option<Problem>) -> Option<String> {
+        match cause {
+            Cause::Own(words) => {
+                self.add(Problem {
+                    kind: Kind::Credentials,
+                    purpose: None,
+                    account_id: None,
+                    role: None,
+                    action: None,
+                });
+                return Some(words);
+            }
+            Cause::Refused => match refused() {
+                Some(problem) => self.add(problem),
+                None => self.unknown = true,
+            },
+            Cause::Unknown => self.unknown = true,
+        }
+        None
+    }
+
+    /// Adds every call among `records` that AWS refused. An answer often names the action it wanted, which is the one
+    /// to allow: Cloud Control and Athena read other services as the caller.
+    pub fn refused_calls(&mut self, records: &[Record], plan: &CallPlan) {
+        for r in records {
+            let Ok((_, op)) = plan.operation(&r.service, &r.operation) else {
+                continue;
+            };
+            let (purpose, role) = match r.collector.as_str() {
+                "aws-organization" => (Purpose::Organization, self.hub.as_ref()),
+                "aws-cur-collect" | "aws-forecast-collect" => (Purpose::Bill, self.bill.as_ref()),
+                _ => (Purpose::Account, self.roles.get(&r.account)),
+            };
+            self.tried.insert((purpose, r.account.clone(), op.iam_action.clone()));
+            let refused = r.error_code.as_deref().is_some_and(|c| REFUSED.contains(&c));
+            let named = named_action(&r.response.body);
+            let action = match named {
+                Some(named) if refused => named,
+                None if refused => op.iam_action.clone(),
+                // The query ran, and failed on what Athena could not read for the caller.
+                Some(named) if r.operation == "GetQueryExecution" => named,
+                _ => continue,
+            };
+            let account_id = match role {
+                Some(role) => role_account(role),
+                None => crate::config::is_account_id(&r.account).then(|| r.account.clone()),
+            };
+            let Some(account_id) = account_id else { continue };
+            let problem = Problem {
+                kind: Kind::Permission,
+                purpose: Some(purpose),
+                account_id: Some(account_id),
+                role: role.cloned(),
+                action: Some(action),
+            };
+            self.add(problem);
+        }
+    }
+
+    /// Whether this run looked again at what `earlier` says was missing, so that its own answer counts.
+    pub fn checked_again(&self, earlier: &Problem) -> bool {
+        match (earlier.kind, earlier.purpose, &earlier.account_id, &earlier.action) {
+            (Kind::Permission, Some(purpose), Some(account), Some(action)) => {
+                self.tried.contains(&(purpose, account.clone(), action.clone()))
+            }
+            // Every run assumes the hub and the accounts' roles; only a daily one the bill's.
+            (Kind::AssumeRole, purpose, ..) => self.daily || purpose != Some(Purpose::Bill),
+            _ => true,
+        }
+    }
+}
+
+/// The IAM action an answer's message says the caller may not perform. Nothing else of the message is kept.
+fn named_action(body: &str) -> Option<String> {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(r"not authorized to perform: ([a-z0-9-]{1,64}:[A-Za-z0-9]{1,128})\b").expect("a valid pattern")
+    })
+    .captures(body)
+    .map(|c| c[1].to_string())
+}
+
+fn role_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(
+            r"^arn:aws(?:-cn|-us-gov)?:iam::([0-9]{12}):role/((?:[A-Za-z0-9_+=,.@-]+/)*)([A-Za-z0-9_+=,.@-]{1,64})$",
+        )
+        .expect("a valid pattern")
+    })
+}
+
+/// The account of a role's ARN; `None` for what is not one, as qloudpulse checks it (a path of at most 512
+/// characters with the `/` on both sides).
+fn role_account(arn: &str) -> Option<String> {
+    role_re()
+        .captures(arn)
+        .filter(|c| c[2].len() <= 511)
+        .map(|c| c[1].to_string())
+}
+
+/// What the client runs as, from the ARN `GetCallerIdentity` answers: an IAM role, or the account's root for
+/// anything else, since a session's name is often an email address and a user's name a person's.
+///
+/// A session's ARN leaves the role's path out. It is taken from `known` (a role ARN the environment names) or
+/// `aws_config` (the text of the AWS config file) when one of them names the role. An IAM Identity Center role's path
+/// holds the region Identity Center is in, which the profile that signs in to it says; without one the account's root
+/// is the answer. Another role is given without a path, as most have none.
+pub fn runs_as(arn: &str, known: Option<&str>, aws_config: &str) -> Option<String> {
+    let parts: Vec<&str> = arn.splitn(6, ':').collect();
+    let ["arn", partition, _, _, account, resource] = parts[..] else {
+        return None;
+    };
+    if !["aws", "aws-cn", "aws-us-gov"].contains(&partition) || !crate::config::is_account_id(account) {
+        return None;
+    }
+    let root = format!("arn:{partition}:iam::{account}:root");
+    let Some(name) = resource
+        .strip_prefix("assumed-role/")
+        .and_then(|r| r.split('/').next())
+        .filter(|n| !n.is_empty())
+    else {
+        return Some(root);
+    };
+    let sections = sections(aws_config);
+    if let Some(set) = name
+        .strip_prefix("AWSReservedSSO_")
+        .and_then(|n| n.rsplit_once('_'))
+        .map(|(set, _)| set)
+    {
+        let region = sections.values().find_map(|s| {
+            let signs_in = s.get("sso_account_id").is_some_and(|a| a == account)
+                && s.get("sso_role_name").is_some_and(|r| r == set);
+            if !signs_in {
+                return None;
+            }
+            let session = s
+                .get("sso_session")
+                .and_then(|n| sections.get(&format!("sso-session {n}")));
+            session.and_then(|x| x.get("sso_region")).or(s.get("sso_region"))
+        });
+        let path = match region.map(String::as_str) {
+            None => return Some(root),
+            Some("us-east-1") => String::new(),
+            Some(region) => format!("{region}/"),
+        };
+        let role = format!("arn:{partition}:iam::{account}:role/aws-reserved/sso.amazonaws.com/{path}{name}");
+        return Some(if role_account(&role).is_some() { role } else { root });
+    }
+    let same = |role: &&str| {
+        role_re()
+            .captures(role)
+            .is_some_and(|c| &c[1] == account && &c[3] == name)
+    };
+    let plain = format!("arn:{partition}:iam::{account}:role/{name}");
+    let role = known
+        .into_iter()
+        .chain(sections.values().filter_map(|s| s.get("role_arn")).map(String::as_str))
+        .find(same)
+        .unwrap_or(&plain);
+    Some(if role_account(role).is_some() {
+        role.to_string()
+    } else {
+        root
+    })
+}
+
+/// The AWS config file's sections by the name in their brackets, each with its keys.
+fn sections(text: &str) -> BTreeMap<String, BTreeMap<String, String>> {
+    let mut out: BTreeMap<String, BTreeMap<String, String>> = BTreeMap::new();
+    let mut section = None;
+    for line in text.lines().map(str::trim) {
+        if let Some(name) = line.strip_prefix('[').and_then(|l| l.split(']').next()) {
+            section = Some(name.split_whitespace().collect::<Vec<_>>().join(" "));
+        } else if let (Some(section), Some((key, value))) = (&section, line.split_once('='))
+            && !line.starts_with(['#', ';'])
+        {
+            out.entry(section.clone())
+                .or_default()
+                .insert(key.trim().to_lowercase(), value.trim().to_string());
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use anyhow::anyhow;
+
+    const ROLE: &str = "arn:aws:iam::111122223333:role/qloudpulse-collect";
+
+    fn own(text: &'static str) -> anyhow::Error {
+        anyhow!(text)
+            .context("service error")
+            .context(OwnCredentials)
+            .context(format!("assuming {ROLE}"))
+    }
+
+    fn words(e: &anyhow::Error, profile: Option<&str>) -> String {
+        match cause(e, true, profile) {
+            Cause::Own(words) => words,
+            other => panic!("{other:?} for {e:#}"),
+        }
+    }
+
+    #[test]
+    fn an_expired_sign_in_is_said_in_plain_words() {
+        let expired = own("UnauthorizedException: Session token not found or invalid");
+        assert_eq!(words(&expired, None), "your AWS sign-in has expired: run aws sso login");
+        assert_eq!(
+            words(&expired, Some("acme")),
+            "your AWS sign-in has expired: run aws sso login --profile acme"
+        );
+        let stale = own("the SSO token has expired and cannot be refreshed");
+        assert!(words(&stale, None).starts_with("your AWS sign-in has expired"));
+        assert!(words(&own("failed to load the cached SSO token"), None).starts_with("you are not signed in"));
+        assert!(words(&own("the credential provider was not enabled"), None).starts_with("no AWS credentials"));
+        // Keys from the environment are read without a word, and refused by STS.
+        let keys = anyhow!("unhandled error (ExpiredToken)").context("service error");
+        assert!(words(&keys, None).starts_with("your AWS credentials have expired"));
+        assert!(words(&anyhow!("AWS answered 403 InvalidClientTokenId"), None).contains("does not know"));
+    }
+
+    #[test]
+    fn a_refused_role_and_a_network_that_is_down_are_told_apart() {
+        let refused = anyhow!("unhandled error (AccessDenied)").context("service error");
+        assert_eq!(cause(&refused, true, None), Cause::Refused);
+        assert_eq!(cause(&own("dispatch failure"), true, None), Cause::Unknown);
+        assert_eq!(cause(&anyhow!("dispatch failure"), true, None), Cause::Unknown);
+        // The hub's session ran out, which is not the client's own sign-in.
+        assert_eq!(cause(&anyhow!("ExpiredToken"), false, None), Cause::Unknown);
+    }
+
+    #[test]
+    fn one_credentials_failure_is_one_problem() {
+        let mut access = Access::default();
+        let e = own("UnauthorizedException: Session token not found or invalid");
+        assert!(
+            access
+                .not_assumed(Purpose::Organization, ROLE, &e, true, None)
+                .is_some()
+        );
+        assert!(access.not_assumed(Purpose::Account, ROLE, &e, true, None).is_some());
+        assert_eq!(access.problems.len(), 1);
+        assert_eq!(
+            serde_json::to_string(&access.problems[0]).unwrap(),
+            r#"{"kind":"credentials","purpose":null,"accountId":null,"role":null,"action":null}"#
+        );
+        let refused = anyhow!("AccessDenied");
+        assert!(access.not_assumed(Purpose::Bill, ROLE, &refused, true, None).is_none());
+        assert_eq!(
+            serde_json::to_value(&access.problems[1]).unwrap(),
+            serde_json::json!({"kind": "assume_role", "purpose": "bill", "accountId": "111122223333", "role": ROLE, "action": null})
+        );
+        // Not an ARN qloudpulse would take: it would refuse the whole report for it.
+        access.not_assumed(
+            Purpose::Account,
+            "arn:aws:iam::111122223333:role/a b",
+            &refused,
+            true,
+            None,
+        );
+        assert_eq!(access.problems.len(), 2);
+        assert!(access.unknown);
+    }
+
+    fn record(collector: &str, service: &str, operation: &str, code: Option<&str>, body: &str) -> Record {
+        serde_json::from_value(serde_json::json!({
+            "collector": collector, "account": "111122223333", "region": "eu-west-1", "service": service,
+            "operation": operation, "page": 1,
+            "request": {"method": "POST", "host": "h", "path": "/", "query": [], "headers": [], "body": ""},
+            "response": {"status": if code.is_some() { 403 } else { 200 }, "headers": [], "body": body},
+            "error_code": code,
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn refused_calls_name_the_action_and_the_role_they_were_made_through() {
+        let mut access = Access::default();
+        access.roles.insert("111122223333".into(), ROLE.into());
+        let denied = "User: arn:aws:sts::111122223333:assumed-role/x/jane@example.com is not authorized to perform: \
+                      sqs:GetQueueAttributes on resource: q";
+        let records = [
+            record(
+                "aws-cost-collect",
+                "ec2",
+                "DescribeVolumes",
+                Some("UnauthorizedOperation"),
+                "",
+            ),
+            record(
+                "aws-cost-collect",
+                "ec2",
+                "DescribeVolumes",
+                Some("UnauthorizedOperation"),
+                "",
+            ),
+            record(
+                "aws-infra-collect",
+                "cloudcontrol",
+                "GetResource",
+                Some("AccessDeniedException"),
+                denied,
+            ),
+            record("aws-cost-collect", "s3", "ListBuckets", Some("AccessDenied"), ""),
+            record(
+                "aws-cost-collect",
+                "eks",
+                "ListClusters",
+                Some("ThrottlingException"),
+                "",
+            ),
+            record("aws-cost-collect", "kms", "ListKeys", None, denied),
+            record(
+                "aws-cur-collect",
+                "athena",
+                "GetQueryExecution",
+                None,
+                "not authorized to perform: glue:GetTable on",
+            ),
+        ];
+        access.refused_calls(&records, CallPlan::embedded());
+        let got: Vec<_> = access
+            .problems
+            .iter()
+            .map(|p| (p.purpose.unwrap(), p.role.as_deref(), p.action.as_deref().unwrap()))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                (Purpose::Account, Some(ROLE), "ec2:DescribeVolumes"),
+                (Purpose::Account, Some(ROLE), "sqs:GetQueueAttributes"),
+                (Purpose::Account, Some(ROLE), "s3:ListAllMyBuckets"),
+                // Read with the client's own credentials.
+                (Purpose::Bill, None, "glue:GetTable"),
+            ]
+        );
+        assert!(!serde_json::to_string(&access.problems).unwrap().contains("jane"));
+    }
+
+    #[test]
+    fn runs_as_is_a_role_with_its_path_or_the_accounts_root() {
+        let config = "[default]\nregion = eu-west-1\n\
+                      [profile hub]\nsso_session = acme\nsso_account_id = 111122223333\nsso_role_name = Read_Only\n\
+                      [profile old]\nsso_region=us-east-1\nsso_account_id=444455556666\nsso_role_name=Admin\n\
+                      [profile chained]\nrole_arn = arn:aws:iam::111122223333:role/team/reader\n\
+                      [sso-session acme]\nsso_region = eu-north-1\n";
+        let is = |arn: &str| runs_as(arn, Some("arn:aws:iam::111122223333:role/pods/collector"), config).unwrap();
+        let session = |name: &str| format!("arn:aws:sts::111122223333:assumed-role/{name}/jane@example.com");
+        assert_eq!(
+            is(&session("AWSReservedSSO_Read_Only_0123456789abcdef")),
+            "arn:aws:iam::111122223333:role/aws-reserved/sso.amazonaws.com/eu-north-1/AWSReservedSSO_Read_Only_0123456789abcdef"
+        );
+        assert_eq!(
+            is("arn:aws:sts::444455556666:assumed-role/AWSReservedSSO_Admin_0123456789abcdef/jane"),
+            "arn:aws:iam::444455556666:role/aws-reserved/sso.amazonaws.com/AWSReservedSSO_Admin_0123456789abcdef"
+        );
+        // No profile says which region its Identity Center is in.
+        let root = "arn:aws:iam::111122223333:root";
+        assert_eq!(is(&session("AWSReservedSSO_Other_0123456789abcdef")), root);
+        assert_eq!(is(&session("reader")), "arn:aws:iam::111122223333:role/team/reader");
+        assert_eq!(
+            is(&session("collector")),
+            "arn:aws:iam::111122223333:role/pods/collector"
+        );
+        assert_eq!(is(&session("plain")), "arn:aws:iam::111122223333:role/plain");
+        assert_eq!(is("arn:aws:iam::111122223333:user/jane"), root);
+        assert_eq!(is("arn:aws:sts::111122223333:federated-user/jane"), root);
+        assert_eq!(is(root), root);
+        assert_eq!(runs_as("nonsense", None, ""), None);
+    }
+}
