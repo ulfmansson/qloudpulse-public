@@ -10,6 +10,8 @@ whose section has no date, or while Unreleased still has lines.
 
 ## [Unreleased]
 
+## [0.2.7] - 2026-12-15
+
 - **`[organization] member_role`: a whole AWS Organization through a role it has already.** Name a read-only role
   every account has (`devops-infrastructure-reader`, or `devops/reader` with its IAM path), and each listed account,
   the management account included, is read through it, assumed with the client's own credentials (the chain or
