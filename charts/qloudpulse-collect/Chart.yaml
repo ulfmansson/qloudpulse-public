@@ -2,14 +2,14 @@ apiVersion: v2
 name: qloudpulse-collect
 description: Runs qloudpulse-collect in Kubernetes, the hourly collection of your AWS accounts into bundles you inspect before they leave, with its UI
 type: application
-version: 0.1.0
+version: 0.1.1
 # The qloudpulse-collect release the chart runs, and the digest of that release's image: of the multi-platform index of
 # public.ecr.aws/m6u7u4v9/qloudpulse-collect:<appVersion>. The two change together, in one commit, and
 # scripts/collect-image-digest.sh --write sets the digest once it has checked the image's provenance
 # (docs/collect.md, "The Helm chart").
-appVersion: "0.2.5"
+appVersion: "0.2.7"
 annotations:
-  qloudpulse.com/image-digest: sha256:ef0d84a2414cb26b1ead6b8dac24a251d80b6af3ef6b909467154bd6d127989c
+  qloudpulse.com/image-digest: sha256:51164911562336ba5b5db0bfad8e486cb50b377ad26f84edf0d8abb17a8d1f17
 home: https://github.com/ulfmansson/qloudpulse-public
 sources:
   - https://github.com/ulfmansson/qloudpulse-public
