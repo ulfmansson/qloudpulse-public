@@ -11,6 +11,7 @@ pub mod aws;
 pub mod body;
 pub mod bundle;
 pub mod callplan;
+pub mod check;
 pub mod collect;
 pub mod config;
 pub mod deliver;

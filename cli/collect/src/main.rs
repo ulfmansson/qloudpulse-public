@@ -85,6 +85,12 @@ enum Command {
     /// Approve the first bundle, which a setup holds until someone looks at it ([deliver.qloudpulse] hold_first),
     /// and deliver what waits. Every later bundle is sent without asking.
     Approve,
+    /// Try the credentials and every role of the config, and print what fails with AWS's words.
+    ///
+    /// It signs in, lists the organization's accounts and assumes each account's role and the bill's own role, as
+    /// `run` does before it collects. It collects nothing, sends qloudpulse nothing and makes no call AWS charges for,
+    /// so it does not test whether the bill can be read, nor most permissions. Exits 1 when something failed.
+    Check,
     /// Read the accounts into a raw snapshot (local only, never delivered).
     Collect {
         /// Also read the daily parts (the bill, the 90-day spot history) whatever the hour.
@@ -255,6 +261,7 @@ fn checks_for_update(cli: &Cli) -> bool {
     let asked_by_a_person = match cli.command {
         Command::Init { .. }
         | Command::Approve
+        | Command::Check
         | Command::Analyze { .. }
         | Command::Verify { .. }
         | Command::Policy
@@ -333,6 +340,7 @@ fn reads_config(command: &Command) -> bool {
         Command::Login { .. } | Command::Logout { .. } | Command::Update { .. } => false,
         Command::Init { .. }
         | Command::Approve
+        | Command::Check
         | Command::Collect { .. }
         | Command::Analyze { .. }
         | Command::Pack { .. }
@@ -572,6 +580,10 @@ fn init_from_code(config_path: &Path, code: &str, endpoint: &str, replace: bool)
     } else {
         println!("next: `qloudpulse-collect run`, which sends a bundle every hour.");
     }
+    println!(
+        "before that, `qloudpulse-collect check` tries the credentials and each role, and says what fails; it sends \
+         nothing."
+    );
     Ok(())
 }
 
@@ -726,6 +738,13 @@ fn run(cli: Cli, config_from_env: bool) -> Result<()> {
                     "{failed} of {} bundles were not delivered; `run` tries again",
                     pending.len()
                 );
+            }
+        }
+        Command::Check => {
+            let check = client(&config_path)?.check();
+            print!("{}", check.text());
+            if !check.failures.is_empty() {
+                std::process::exit(1);
             }
         }
         Command::Collect { daily } => {

@@ -172,13 +172,14 @@ working whoever made the code. Every upload of that config uses it, whatever `QL
   (`qloudpulse-collect analyze <bundle>`, or Bundles in the UI), then approve it with `qloudpulse-collect approve` or
   the UI's button: it is sent, and every later bundle is sent without asking. An `upload` by hand approves it too.
 - **qloudpulse is told how far the setup got,** so its setup page can show it: `connected` once the client holds the
-  token, `role_works` once a collection assumed every role of the config, `bundle_sent` once a bundle reached
-  qloudpulse. Each is a `POST /v1/collect-setup-progress` with the provider, the source and the step, nothing
+  token, `role_works` once at least one account can be read (the ones that cannot are in the
+  [report of missing access](#what-to-change-in-aws)), `bundle_sent` once a bundle reached qloudpulse. Each is a `POST /v1/collect-setup-progress` with the provider, the source and the step, nothing
   collected, sent at most once each time the client starts. Whatever qloudpulse answers is ignored (logged with
   `QLOUDPULSE_COLLECT_LOG=debug`): a report never fails or slows a run. A config without `[deliver.qloudpulse]`, and
   the build that cannot contact qloudpulse, send none.
 
-The account still needs the role the config names; `policy` prints what it allows.
+The account still needs the role the config names; `policy` prints what it allows, and
+[`check`](#check-access-before-a-run) says whether it works.
 
 ## A whole AWS Organization
 
@@ -476,6 +477,22 @@ Use `run --once` for cron, a systemd timer or a Kubernetes CronJob.
   its credentials' own account, and a qloudpulse that does not answer (404 from one built before the check) are not
   asked about, and nothing here ever stops the run.
 
+### Check access before a run
+
+```bash
+qloudpulse-collect check
+```
+
+`check` does what a cycle does before it collects: it reads the credentials, assumes the organization's hub role and
+lists its accounts, assumes each account's role, and assumes the bill's own role (`[cur] role_arn`). It prints each
+problem once, with the role, the accounts that have it and AWS's words, then the accounts that can be read, and exits
+with 1 when something failed. The local UI has it as **Check access** under **Run history**.
+
+- **It sends qloudpulse nothing**, also with `[deliver.qloudpulse]`. A report replaces the source's last one, and
+  `check` does not test every permission, so its report would clear problems a run had found.
+- **It costs nothing at AWS.** It starts no Athena query, which AWS charges for, so it does not test whether the bill
+  can be read, nor most permissions. A run shows those.
+
 ### What to change in AWS
 
 When a run cannot read something, the log says what, in plain words where it can: `your AWS sign-in has expired: run
@@ -535,6 +552,8 @@ qloudpulse-collect run --ui
 - **Rules**: edit `[tags]` and `[[fields]]` with the raw and redacted answer side by side, run through the same
   redactor as `pack`. Saving goes through the same checks as the CLI, rewrites only what changed (your comments
   stay), and refuses if the file changed on disk meanwhile. Under `run`, a saved rule applies from the next cycle.
+- **Run history** also has **Check access**, which tries the credentials and every role without collecting anything:
+  what [`qloudpulse-collect check`](#check-access-before-a-run) prints.
 - **Bundles**: every bundle, which target has it, its manifest checked against its files, and every record as it
   left. **Run history**: each bundle's window, failures and deliveries, and under `run --ui` each cycle of the
   process, the one at its start included. Once qloudpulse has a bundle, its `qloudpulse ✓` links to **Bundles

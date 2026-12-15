@@ -21,6 +21,15 @@ whose section has no date, or while Unreleased still has lines.
 - **An expired AWS sign-in is said in plain words**: `your AWS sign-in has expired: run aws sso login`, as the warning
   and as the run's error, instead of `organization not listed` and `no account could be read`. No other role is tried
   with credentials that failed. A `[cur]` role that cannot be assumed is now in the log too, not only in the manifest.
+- **`qloudpulse-collect check` says whether the credentials and every role work, before a run**: the hub role and the
+  organization's accounts, each account's role and the bill's own role, as a cycle tries them before it collects. Each
+  problem is printed once, with its accounts and AWS's words, and it exits with 1 when there is one. It sends
+  qloudpulse nothing and makes no call AWS charges for, so it does not test whether the bill can be read, nor most
+  permissions. `init --setup` ends by naming it, and the local UI has it as **Check access** under Run history.
+  [Check access before a run](../../docs/collect.md#check-access-before-a-run).
+- **`role_works` is reported once at least one account can be read**, instead of only when every role of the config
+  could be assumed. A setup where a few accounts lack the role now goes on in qloudpulse; those accounts are in the
+  report of missing access.
 
 ## [0.2.8] - 2026-12-15
 

@@ -357,7 +357,7 @@ fn local_secrets(config: &Config) -> Result<()> {
 pub enum Step {
     /// The client holds a token.
     Connected,
-    /// It assumed the role it collects with, in every account of its config.
+    /// It can read at least one account of its config.
     RoleWorks,
     /// Its first bundle was uploaded.
     BundleSent,

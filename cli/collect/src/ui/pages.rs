@@ -3,7 +3,7 @@
 
 use super::diff::{self, Row};
 use super::rules::{self, Draft, FIELD_ACTIONS, TAG_ACTIONS, sha256_hex};
-use super::state::{Cycle, Sample, Shared, lock};
+use super::state::{Checked, Cycle, Sample, Shared, lock};
 use crate::analyze;
 use crate::bundle;
 use crate::config::{Config, FEATURE_TAGS, REQUIRED_FIELDS};
@@ -377,7 +377,12 @@ pub fn status_of(s: &Shared, config: Option<&Config>) -> Status {
         Sample::Ready { .. } => "ready",
         Sample::Failed { .. } => "failed",
     };
-    st.rev = format!("{rev}-{sample}");
+    let check = match &*lock(&s.check) {
+        Checked::No => "none",
+        Checked::Running { .. } => "checking",
+        Checked::Done { .. } => "checked",
+    };
+    st.rev = format!("{rev}-{sample}-{check}");
     st
 }
 
@@ -1994,6 +1999,11 @@ pub struct HistoryRow {
 #[template(path = "runs.html")]
 struct RunsView {
     head: Head,
+    checking: bool,
+    /// When the last check ended, or the running one began, and what it printed.
+    check_line: String,
+    check_class: &'static str,
+    check_text: String,
     under_run: bool,
     every: u32,
     since: String,
@@ -2152,8 +2162,32 @@ fn runs_page(s: &Shared) -> Result<Response> {
     history.truncate(GONE_SHOWN);
     let mut h = head(s, "Run history", "runs", Some(&config));
     h.live = true;
+    let (checking, check_line, check_class, check_text) = match &*lock(&s.check) {
+        Checked::No => (false, String::new(), "", String::new()),
+        Checked::Running { since } => (
+            true,
+            format!(
+                "Checking since {}. A running cycle or sample finishes first.",
+                when(*since)
+            ),
+            "muted",
+            String::new(),
+        ),
+        Checked::Done { at, ok, text } => {
+            let (class, result) = if *ok {
+                ("ok", "nothing failed")
+            } else {
+                ("bad", "something failed")
+            };
+            (false, format!("Checked {}: {result}.", when(*at)), class, text.clone())
+        }
+    };
     Ok(html(RunsView {
         head: h,
+        checking,
+        check_line,
+        check_class,
+        check_text,
         under_run,
         every,
         since,
