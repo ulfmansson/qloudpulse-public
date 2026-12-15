@@ -189,7 +189,7 @@ with `RUNNER` set to who runs the client: a role ARN (an instance or pod role, C
 choice to that account's own IAM policies.
 
 ```bash
-RUNNER=arn:aws:iam::123456789012:role/qloudpulse-collect-runner; aws cloudformation activate-organizations-access && curl -fsSLO https://github.com/qloudpulse/qloudpulse-public/releases/download/qloudpulse-collect-0.2.5/qloudpulse-collect-organization.yaml && aws cloudformation deploy --stack-name qloudpulse-collect --template-file qloudpulse-collect-organization.yaml --capabilities CAPABILITY_NAMED_IAM --parameter-overrides RunnerPrincipal="$RUNNER" TargetOUs="$(aws organizations list-roots --query 'Roots[0].Id' --output text)"
+RUNNER=arn:aws:iam::123456789012:role/qloudpulse-collect-runner; aws cloudformation activate-organizations-access && curl -fsSLO https://github.com/ulfmansson/qloudpulse-public/releases/download/qloudpulse-collect-0.2.5/qloudpulse-collect-organization.yaml && aws cloudformation deploy --stack-name qloudpulse-collect --template-file qloudpulse-collect-organization.yaml --capabilities CAPABILITY_NAMED_IAM --parameter-overrides RunnerPrincipal="$RUNNER" TargetOUs="$(aws organizations list-roots --query 'Roots[0].Id' --output text)"
 ```
 
 It turns on trusted access for StackSets and deploys the stack `qloudpulse-collect` from the template the release
@@ -222,8 +222,8 @@ exclude = []        # accounts not to read
 Each run then assumes the hub, pages through `organizations:ListAccounts` (active accounts only), reads the management
 account through the hub, and every other account through its own `qloudpulse-collect` role, assumed from the hub's
 session. An account it cannot assume (outside `TargetOUs`, or its stack instance failed) is named in the status strip,
-the log and the manifest's `organization`, and the run goes on without it. `[[accounts]]` still works beside it: those
-accounts are read through their own roles.
+the log and the manifest's `organization`, and the run goes on without it. `[[accounts]]` still works beside it: an
+account listed there is read through its own `role_arn`, and the organization's role is never tried in it.
 
 What `ListAccounts` answers goes in the bundle, with one fixed rule your config cannot change: each account's email
 address is dropped, since it is often a person's. Account names are kept while `[identifiers] account_ids = "keep"`,
@@ -232,6 +232,46 @@ and dropped when account IDs are pseudonymized, since a name would give the acco
 `[cur]` naming the management account with no `role_arn` reads the bill through the hub. The hub allows the Athena
 calls; Glue `GetDatabase` and `GetTable` on the table and the CUR bucket's grants are still yours to add, as in
 [The bill](#the-bill).
+
+### Through a role every account has already
+
+A company that already has a read-only role in every account, such as one its own StackSet or landing zone made,
+can read them all through it instead of the `qloudpulse-collect` roles, from 0.2.7 (older clients refuse the key).
+Name it in `member_role`, after its IAM path if it has one:
+
+```toml
+[organization]
+role_arn = "arn:aws:iam::111122223333:role/qloudpulse-collect"   # the hub: lists the accounts
+member_role = "devops-infrastructure-reader"                       # or "devops/reader" for a role under /devops/
+exclude = []
+
+[[accounts]]                     # one account through another role: never through member_role
+id = "444455556666"
+role_arn = "arn:aws:iam::444455556666:role/something-else"
+```
+
+Each run still lists the organization through the hub. Then it assumes
+`arn:aws:iam::<account>:role/<member_role>` in every listed account, **the management account too**, with the
+client's own credentials (the chain or `profile`, as for `[[accounts]]`), not from the hub. So that role's trust
+policy, which stays yours, has to let the client's credentials in; it never needs to trust the hub. An account
+whose role cannot be assumed is named in the status strip and the log with the role it tried
+(`1 account of the organization without the devops-infrastructure-reader role: …`), and the run goes on. The role
+also needs what `qloudpulse-collect policy` prints: whatever it lacks shows as a failure of that call.
+
+The hub then only lists accounts. The same template makes it alone when its `MemberRole` parameter names the role:
+no stack set, no read policy, no `sts:AssumeRole`, and no `activate-organizations-access`. Its outputs print both
+lines of config:
+
+```bash
+RUNNER=arn:aws:iam::123456789012:role/qloudpulse-collect-runner; curl -fsSLO https://github.com/ulfmansson/qloudpulse-public/releases/download/qloudpulse-collect-0.2.7/qloudpulse-collect-organization.yaml && aws cloudformation deploy --stack-name qloudpulse-collect --template-file qloudpulse-collect-organization.yaml --capabilities CAPABILITY_NAMED_IAM --parameter-overrides RunnerPrincipal="$RUNNER" MemberRole=devops-infrastructure-reader
+```
+
+```bash
+qloudpulse-collect init --organization arn:aws:iam::111122223333:role/qloudpulse-collect --member-role devops-infrastructure-reader
+```
+
+`[cur]` with no `role_arn` reads the bill through the management account's member role when the management account
+is read; the hub alone cannot.
 
 ### More than one source on a machine
 

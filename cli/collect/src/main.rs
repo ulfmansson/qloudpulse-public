@@ -54,6 +54,12 @@ enum Command {
         /// writes [organization] role_arn into the config, a new one or the one there.
         #[arg(long, value_name = "ROLE_ARN")]
         organization: Option<String>,
+        /// With --organization: read every account of the organization through this role, which each has already,
+        /// instead of the qloudpulse-collect roles the stack set makes. Its name, after its IAM path if it has one
+        /// (devops/reader); assumed with these credentials, and the hub only lists the accounts. Writes
+        /// [organization] member_role.
+        #[arg(long, value_name = "NAME", requires = "organization")]
+        member_role: Option<String>,
         /// Set the source up from this setup code (qpsc_…): the config the admin's page built, with
         /// [deliver.qloudpulse] and an upload token of the source's own beside it. The key and the view token are
         /// made here, as without a code, and never leave the machine.
@@ -224,7 +230,9 @@ enum TemplateKind {
     /// The stack for a whole AWS Organization, deployed once in its management account: the hub role
     /// qloudpulse-collect there, and a stack set that makes the same read-only role, trusted only by the hub, in every
     /// account of the OUs it targets. Its roles allow what `policy` prints, plus listing the organization's accounts
-    /// and assuming qloudpulse-collect in them. The release attaches it as qloudpulse-collect-organization.yaml.
+    /// and assuming qloudpulse-collect in them. With its MemberRole parameter set (for [organization] member_role),
+    /// it makes the hub alone, allowed to list the accounts and nothing else. The release attaches it as
+    /// qloudpulse-collect-organization.yaml.
     Organization,
 }
 
@@ -616,14 +624,18 @@ fn run(cli: Cli, config_from_env: bool) -> Result<()> {
             endpoint,
             ..
         } => init_from_code(&config_path, &code, &endpoint, replace)?,
-        Command::Init { organization, .. } => {
+        Command::Init {
+            organization,
+            member_role,
+            ..
+        } => {
             let wrote_config = !config_path.exists();
             if wrote_config {
                 paths::create_parent(&config_path)
                     .with_context(|| format!("creating the directory for {}", config_path.display()))?;
                 let text = new_config(&config_path);
                 let text = match &organization {
-                    Some(arn) => with_organization(&text, arn)?,
+                    Some(arn) => with_organization(&text, arn, member_role.as_deref())?,
                     None => text,
                 };
                 std::fs::write(&config_path, text)?;
@@ -633,8 +645,12 @@ fn run(cli: Cli, config_from_env: bool) -> Result<()> {
                     Some(arn) => {
                         let text = std::fs::read_to_string(&config_path)
                             .with_context(|| format!("reading {}", config_path.display()))?;
-                        std::fs::write(&config_path, with_organization(&text, arn)?)?;
-                        println!("set [organization] role_arn in {}", config_path.display());
+                        std::fs::write(&config_path, with_organization(&text, arn, member_role.as_deref())?)?;
+                        println!(
+                            "set [organization] role_arn{} in {}",
+                            if member_role.is_some() { " and member_role" } else { "" },
+                            config_path.display()
+                        );
                     }
                     None => println!("{} exists; left as it is", config_path.display()),
                 }

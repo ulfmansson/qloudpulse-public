@@ -10,6 +10,18 @@ whose section has no date, or while Unreleased still has lines.
 
 ## [Unreleased]
 
+- **`[organization] member_role`: a whole AWS Organization through a role it has already.** Name a read-only role
+  every account has (`devops-infrastructure-reader`, or `devops/reader` with its IAM path), and each listed account,
+  the management account included, is read through it, assumed with the client's own credentials (the chain or
+  `profile`, as `[[accounts]]` roles are), never from the hub: the role's trust stays the company's. The hub only
+  lists the accounts. An account it cannot assume is named with the role tried, in the status strip, the log and the
+  manifest's `organization` (`member_role`). `[[accounts]]` still wins for an account it names. The config refuses an
+  ARN there, and a name IAM would not take. Without it nothing changes. Clients before this one refuse the key.
+  `init --organization <arn> --member-role <name>` writes it.
+- **The organization template's `MemberRole` parameter** makes the hub alone, for `member_role`: a role that may list
+  the organization's accounts and nothing else, with no stack set, read policy or `sts:AssumeRole`, and no need for
+  `activate-organizations-access`. Its outputs print the `member_role` line too. Left empty, the stack is what it
+  was. [Through a role every account has already](../../docs/collect.md#through-a-role-every-account-has-already).
 - `ecdsa` 0.17.1 (was 0.17.0), for RUSTSEC-2026-0675 (P-521 prehash signing reuses the RFC 6979 nonce). It comes in
   through `p256`, which the client uses only for ECDH when it encrypts bundles: it signs nothing, on P-521 or any
   other curve, so nothing the client does changes.

@@ -158,7 +158,7 @@ impl Client {
             match self.organization(&caller, org, &mut accounts) {
                 Ok((listed, h)) => {
                     organization = Some(listed);
-                    hub = Some(h);
+                    hub = h;
                 }
                 Err(e) => {
                     log::warn(
@@ -262,7 +262,8 @@ impl Client {
     }
 
     /// The payer account's credentials: the `[cur]` role when set, else the payer among the accounts read, else the
-    /// organization's hub when the payer is its management account (one `exclude` leaves out of the reading).
+    /// organization's hub when the payer is its management account (one `exclude` leaves out of the reading) and
+    /// the hub reads, which it does not beside `member_role`.
     fn payer(&self, c: &crate::config::CurConfig, accounts: &[Account], hub: Option<&Account>) -> Result<Account> {
         match &c.role_arn {
             Some(role) => Ok(Account {
@@ -278,16 +279,19 @@ impl Client {
         }
     }
 
-    /// Lists the organization through its hub role and adds each active account to `accounts`: the management
-    /// account through the hub itself, every other one through its own `qloudpulse-collect` role, assumed from the
-    /// hub's session. An account `[[accounts]]` names already is left as it is; one whose role cannot be assumed is
-    /// named in what this returns, and the run goes on without it. Returns the listing and the hub.
+    /// Lists the organization through its hub role and adds each active account to `accounts`. Without
+    /// `member_role`, the management account is read through the hub itself and every other one through its own
+    /// `qloudpulse-collect` role, assumed from the hub's session. With it, every account, the management account
+    /// included, is read through that role, assumed with the client's own credentials as `[[accounts]]` roles are:
+    /// the hub only lists. An account `[[accounts]]` names already is left as it is; one whose role cannot be assumed
+    /// is named in what this returns, and the run goes on without it. Returns the listing, and the hub when it reads
+    /// (the payer's last resort for `[cur]`).
     fn organization(
         &self,
         caller: &Caller,
         org: &OrganizationConfig,
         accounts: &mut Vec<Account>,
-    ) -> Result<(OrganizationOutcome, Account)> {
+    ) -> Result<(OrganizationOutcome, Option<Account>)> {
         let management = org.management_account().to_string();
         let hub = Account {
             id: management.clone(),
@@ -308,6 +312,7 @@ impl Client {
             .context("listing the organization's accounts")?;
         let mut outcome = OrganizationOutcome {
             management_account: management.clone(),
+            member_role: org.member_role.clone(),
             ..OrganizationOutcome::default()
         };
         for page in &pages {
@@ -324,6 +329,7 @@ impl Client {
                 }
             }
         }
+        let own_role = org.member_role.is_some();
         for id in &outcome.accounts {
             if org.exclude.contains(id) {
                 outcome.excluded.push(id.clone());
@@ -332,12 +338,17 @@ impl Client {
             if accounts.iter().any(|a| &a.id == id) {
                 continue;
             }
-            if *id == management {
+            if *id == management && !own_role {
                 accounts.push(hub.clone());
                 continue;
             }
-            let role = org.member_role(id);
-            match self.credentials.assume_from(&hub.credentials, &role) {
+            let role = org.member_role_arn(id);
+            let assumed = if own_role {
+                self.credentials.assume(&role, None)
+            } else {
+                self.credentials.assume_from(&hub.credentials, &role)
+            };
+            match assumed {
                 Ok(credentials) => accounts.push(Account {
                     id: id.clone(),
                     credentials,
@@ -345,7 +356,7 @@ impl Client {
                 Err(e) => {
                     log::warn(
                         "account without the role",
-                        &[("account", id.clone()), ("error", format!("{e:#}"))],
+                        &[("account", id.clone()), ("role", role), ("error", format!("{e:#}"))],
                     );
                     outcome.no_role.push(id.clone());
                 }
@@ -355,12 +366,13 @@ impl Client {
             "organization listed",
             &[
                 ("management_account", management),
+                ("member_role", org.member_role_name().to_string()),
                 ("accounts", outcome.accounts.len().to_string()),
                 ("excluded", outcome.excluded.len().to_string()),
                 ("without_role", outcome.no_role.len().to_string()),
             ],
         );
-        Ok((outcome, hub))
+        Ok((outcome, (!own_role).then_some(hub)))
     }
 
     fn read_bill(

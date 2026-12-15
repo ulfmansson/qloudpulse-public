@@ -22,7 +22,7 @@ pub struct Config {
     /// Accounts to read, each through a role. Empty, with no `[organization]`: the credentials' own account.
     #[serde(default)]
     pub accounts: Vec<AccountConfig>,
-    /// A whole AWS Organization, read through the hub role its management account's stack made (`template
+    /// A whole AWS Organization, listed through the hub role its management account's stack made (`template
     /// organization`). Beside `accounts`, those are read through their own roles.
     #[serde(default)]
     pub organization: Option<OrganizationConfig>,
@@ -90,6 +90,12 @@ pub const ORGANIZATION_ROLE: &str = "qloudpulse-collect";
 pub struct OrganizationConfig {
     /// The hub: `arn:aws:iam::<management account>:role/qloudpulse-collect`, as the stack's output prints it.
     pub role_arn: String,
+    /// A role the company has in every account already, by name, with its IAM path if it has one
+    /// (`devops/reader`). Each listed account, the management account included, is then read through it, assumed
+    /// with the client's own credentials (as `[[accounts]]` roles are), and the hub only lists the accounts. Absent:
+    /// the hub reads the management account and assumes `qloudpulse-collect` in every other.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub member_role: Option<String>,
     /// Accounts of the organization not to read.
     #[serde(default)]
     pub exclude: Vec<String>,
@@ -101,11 +107,38 @@ impl OrganizationConfig {
         self.role_arn.split(':').nth(4).unwrap_or_default()
     }
 
-    /// The role to assume in member account `id`, in the hub's partition.
-    pub fn member_role(&self, id: &str) -> String {
-        let partition = self.role_arn.split(':').nth(1).unwrap_or("aws");
-        format!("arn:{partition}:iam::{id}:role/{ORGANIZATION_ROLE}")
+    /// The name, with its path, of the role read in each member account: `member_role`, else `qloudpulse-collect`.
+    pub fn member_role_name(&self) -> &str {
+        self.member_role.as_deref().unwrap_or(ORGANIZATION_ROLE)
     }
+
+    /// The role to assume in member account `id`, in the hub's partition.
+    pub fn member_role_arn(&self, id: &str) -> String {
+        let partition = self.role_arn.split(':').nth(1).unwrap_or("aws");
+        format!("arn:{partition}:iam::{id}:role/{}", self.member_role_name())
+    }
+}
+
+/// Why `role` is not an IAM role's name, optionally after its path (`devops/reader`): `None` when it is one. The
+/// name is 1-64 of `A-Za-z0-9_+=,.@-`; each path segment is made of the same characters.
+pub fn member_role_error(role: &str) -> Option<String> {
+    if role.starts_with("arn:") {
+        return Some(format!(
+            "[organization] member_role is the role's name, not its ARN: for {role:?} write {:?}; the client puts \
+             each account's ID in it",
+            role.split_once(":role/").map(|(_, n)| n).unwrap_or("<name>")
+        ));
+    }
+    let allowed = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || b"_+=,.@-".contains(&b));
+    let (path, name) = role.rsplit_once('/').unwrap_or(("", role));
+    let path_ok = path.is_empty() || (path.len() <= 510 && path.split('/').all(allowed));
+    if !allowed(name) || name.len() > 64 || !path_ok {
+        return Some(format!(
+            "[organization] member_role {role:?} is not an IAM role's name: 1-64 of A-Z a-z 0-9 _+=,.@-, after its \
+             path if it has one, as in \"devops/reader\" (no leading or trailing /)"
+        ));
+    }
+    None
 }
 
 /// Whether `arn` is an IAM role's ARN: `arn:<partition>:iam::<12 digits>:role/<name>`.
@@ -560,6 +593,9 @@ impl Config {
             if let Some(bad) = o.exclude.iter().find(|a| !is_account_id(a)) {
                 bail!("[organization] exclude lists {bad:?}, not a 12-digit account ID");
             }
+            if let Some(e) = o.member_role.as_deref().and_then(member_role_error) {
+                bail!("{e}");
+            }
         }
         if let Some(e) = &self.environment {
             crate::derive::Deriver::new(e).context("an [environment] rule pattern")?;
@@ -707,9 +743,14 @@ home_region = "eu-west-1"
 
 # A whole AWS Organization: every active account it lists, each through the qloudpulse-collect role the stack in the
 # management account made (`qloudpulse-collect template organization`; its output prints this line). An account that
-# joins is read from the next run. Works alone or beside [[accounts]].
+# joins is read from the next run. Works alone or beside [[accounts]]: an account listed there is read through its
+# own role_arn instead.
 # [organization]
 # role_arn = "arn:aws:iam::111122223333:role/qloudpulse-collect"
+# member_role = "devops-infrastructure-reader"   # optional: a role every account has already, by its name (after
+#                     # its path, if any: "devops/reader"), instead of the stack set's. Each account, the management
+#                     # account too, is then read through it, assumed with these credentials; the hub only lists the
+#                     # accounts (the template's MemberRole parameter makes that hub alone).
 # exclude = []        # accounts not to read, e.g. ["444455556666"]
 
 key_file = "qloudpulse-collect.key"      # created by `init`; back it up: losing it changes every pseudonym
@@ -841,9 +882,11 @@ pub fn starter() -> String {
     STARTER_TEMPLATE.replace("{qloudpulse}", upload).replace("{app}", app)
 }
 
-/// `text`, a config, with `[organization] role_arn` set to `arn`, its comments and everything else kept: what
-/// `init --organization` writes. Refuses an ARN that is not a role's, or a result that would not load.
-pub fn with_organization(text: &str, arn: &str) -> Result<String> {
+/// `text`, a config, with `[organization] role_arn` set to `arn`, and `member_role` to `member_role` when given (one
+/// there is kept when not), its comments and everything else kept: what `init --organization [--member-role]`
+/// writes. Refuses an ARN that is not a role's, a member role that is not a role's name, or a result that would not
+/// load.
+pub fn with_organization(text: &str, arn: &str, member_role: Option<&str>) -> Result<String> {
     if !is_role_arn(arn) {
         bail!("--organization takes the hub role's ARN, arn:aws:iam::<management account>:role/{ORGANIZATION_ROLE}");
     }
@@ -854,6 +897,12 @@ pub fn with_organization(text: &str, arn: &str) -> Result<String> {
         .as_table_mut()
         .context("organization in the config is not a table")?;
     table["role_arn"] = toml_edit::value(arn);
+    if let Some(role) = member_role {
+        if let Some(e) = member_role_error(role) {
+            bail!("--member-role: {e}");
+        }
+        table["member_role"] = toml_edit::value(role);
+    }
     let out = doc.to_string();
     let config: Config = toml::from_str(&out).context("the config with [organization]")?;
     config.check()?;
@@ -906,7 +955,7 @@ mod tests {
         let org = config.organization.as_ref().unwrap();
         assert_eq!(org.management_account(), "111122223333");
         assert_eq!(
-            org.member_role("444455556666"),
+            org.member_role_arn("444455556666"),
             "arn:aws:iam::444455556666:role/qloudpulse-collect"
         );
         assert!(org.exclude.is_empty());
@@ -924,7 +973,7 @@ mod tests {
         ))
         .unwrap();
 
-        let written = with_organization(&starter(), arn).unwrap();
+        let written = with_organization(&starter(), arn, None).unwrap();
         let config = parse(&written).unwrap();
         assert_eq!(config.organization.unwrap().role_arn, arn);
         assert!(written.contains("# [organization]"), "the starter's comments are kept");
@@ -932,11 +981,87 @@ mod tests {
         let again = with_organization(
             "source_id = \"a\"\n[organization]\nrole_arn = \"arn:aws:iam::123456789012:role/qloudpulse-collect\"\nexclude = [\"444455556666\"]\n",
             arn,
+            None,
         )
         .unwrap();
         let org = parse(&again).unwrap().organization.unwrap();
         assert_eq!((org.role_arn.as_str(), org.exclude.len()), (arn, 1));
-        assert!(with_organization(&starter(), "111122223333").is_err());
+        assert!(org.member_role.is_none());
+        assert!(with_organization(&starter(), "111122223333", None).is_err());
+    }
+
+    #[test]
+    fn a_member_role_is_a_name_with_its_path_and_never_an_arn() {
+        let hub = "arn:aws:iam::111122223333:role/qloudpulse-collect";
+        let org = |role: &str| {
+            parse(&format!(
+                "source_id = \"a\"\n[organization]\nrole_arn = \"{hub}\"\nmember_role = \"{role}\"\n"
+            ))
+            .map(|c| c.organization.unwrap())
+        };
+        let plain = org("devops-infrastructure-reader").unwrap();
+        assert_eq!(plain.member_role_name(), "devops-infrastructure-reader");
+        assert_eq!(
+            plain.member_role_arn("444455556666"),
+            "arn:aws:iam::444455556666:role/devops-infrastructure-reader"
+        );
+        assert_eq!(
+            plain.member_role_arn("111122223333"),
+            "arn:aws:iam::111122223333:role/devops-infrastructure-reader",
+            "the management account too"
+        );
+        assert_eq!(
+            org("devops/team.a/reader+x@1").unwrap().member_role_arn("444455556666"),
+            "arn:aws:iam::444455556666:role/devops/team.a/reader+x@1"
+        );
+        // The hub's partition.
+        let china = parse(
+            "source_id = \"a\"\n[organization]\nrole_arn = \"arn:aws-cn:iam::111122223333:role/qloudpulse-collect\"\n\
+             member_role = \"devops/reader\"\n",
+        )
+        .unwrap();
+        assert_eq!(
+            china.organization.unwrap().member_role_arn("444455556666"),
+            "arn:aws-cn:iam::444455556666:role/devops/reader"
+        );
+        assert!(org(&"r".repeat(64)).is_ok());
+
+        let arn = org("arn:aws:iam::444455556666:role/devops/reader").unwrap_err();
+        let message = format!("{arn:#}");
+        assert!(message.contains("not its ARN"), "{message}");
+        assert!(message.contains("\"devops/reader\""), "says what to write: {message}");
+        for bad in [
+            "",
+            "/devops/reader",
+            "devops/reader/",
+            "devops//reader",
+            "dev ops",
+            "reader*",
+            "devops:reader",
+            &"r".repeat(65),
+        ] {
+            assert!(org(bad).is_err(), "{bad:?}");
+        }
+        // Unknown keys are still refused beside it.
+        assert!(
+            parse(&format!(
+                "source_id = \"a\"\n[organization]\nrole_arn = \"{hub}\"\nmember_roles = \"x\"\n"
+            ))
+            .is_err()
+        );
+
+        // init --organization --member-role writes it; again without --member-role keeps it.
+        let written = with_organization(&starter(), hub, Some("devops/reader")).unwrap();
+        assert_eq!(
+            parse(&written).unwrap().organization.unwrap().member_role.as_deref(),
+            Some("devops/reader")
+        );
+        let again = with_organization(&written, hub, None).unwrap();
+        assert_eq!(
+            parse(&again).unwrap().organization.unwrap().member_role.as_deref(),
+            Some("devops/reader")
+        );
+        assert!(with_organization(&starter(), hub, Some("arn:aws:iam::444455556666:role/r")).is_err());
     }
 
     #[test]

@@ -81,7 +81,11 @@ Without our database the client plans its own calls:
   listed each run with `organizations:ListAccounts` through a hub role in the management account. One CloudFormation
   stack there, from the template the release attaches (`qloudpulse-collect template organization`), makes the hub and
   a service-managed StackSet that puts the same read-only role, trusted only by the hub, in every account of the
-  targeted OUs; the client assumes it in each from the hub's session. See "A whole AWS Organization" in
+  targeted OUs; the client assumes it in each from the hub's session. A company with a read-only role of its own in
+  every account names it in `[organization] member_role` instead: the client assumes that role in every listed
+  account, the management account included, with its own credentials (never from the hub), and the stack makes the
+  hub alone, allowed to list the accounts and nothing else (its `MemberRole` parameter). An account `[[accounts]]`
+  names is read through its own role either way. See "A whole AWS Organization" in
   [`docs/collect.md`](collect.md#a-whole-aws-organization). There is no `ExternalId`, because there is no third party.
 - The binary **refuses any operation not on its compiled-in read-only allow-list**. The published IAM policy is
   generated from the same list.

@@ -1,7 +1,8 @@
 //! A run with `[organization]` against a fake AWS and fake STS: the hub lists the organization, the client reads the
 //! management account through the hub and every member through its own role, counts the account it could not
 //! assume, leaves out the excluded and the suspended ones, and the bundle carries the listing without email
-//! addresses. No network.
+//! addresses. With `member_role`, every account is read through that role, assumed by the runner itself, and the hub
+//! only lists. An account `[[accounts]]` names is read through its own role either way. No network.
 //!
 //! The account ids are AWS's three documentation ones, the only ones `scripts/secret-scan.sh` lets into this public
 //! repository. Three accounts cannot hold every case at once, so each [`Scenario`] lists the same three in two
@@ -32,24 +33,46 @@ struct Scenario {
     other: &'static str,
     /// The config's `[organization] exclude`.
     exclude: &'static [&'static str],
+    /// The config's `[organization] member_role`: a role of the company's own in every account but [`OTHER`].
+    member_role: Option<&'static str>,
+    /// Whether `[[accounts]]` names [`MEMBER`], through [`OVERRIDE`].
+    override_member: bool,
 }
 
 /// [`MEMBER`] is read through its role; [`OTHER`] is active and has none.
 const ROLES: Scenario = Scenario {
     other: "ACTIVE",
     exclude: &[],
+    member_role: None,
+    override_member: false,
 };
 
 /// [`MEMBER`] is excluded and [`OTHER`] suspended: the hub reads only its own account.
 const LEFT_OUT: Scenario = Scenario {
     other: "SUSPENDED",
     exclude: &[MEMBER],
+    member_role: None,
+    override_member: false,
 };
 
+/// The company's own role, with a path, in every account but [`OTHER`]; [`MEMBER`] is read through [`OVERRIDE`].
+const OWN_ROLE: Scenario = Scenario {
+    other: "ACTIVE",
+    exclude: &[],
+    member_role: Some("devops/infrastructure-reader"),
+    override_member: true,
+};
+
+/// [`MEMBER`]'s role in `[[accounts]]`, which wins over the organization's.
+const OVERRIDE: &str = "arn:aws:iam::123456789012:role/something-else";
+
 /// STS as the stack makes it: the runner assumes the hub, the hub assumes each member's role, except [`OTHER`]'s.
-/// Each set of credentials has its account as its access key, so the transport can tell who signed.
+/// With `member_role`, as the company has it: the runner assumes that role in each account but [`OTHER`], and the
+/// hub assumes nothing. The runner may always assume [`OVERRIDE`]. Each set of credentials has its account as its
+/// access key, so the transport can tell who signed.
 struct FakeSts {
     assumed: Arc<Mutex<Vec<(String, String)>>>,
+    member_role: Option<&'static str>,
 }
 
 impl Roles for FakeSts {
@@ -63,9 +86,15 @@ impl Roles for FakeSts {
             .unwrap_or_else(|| "runner".into());
         self.assumed.lock().unwrap().push((by.clone(), role_arn.to_string()));
         let account = role_arn.split(':').nth(4).unwrap().to_string();
+        let own = self
+            .member_role
+            .is_some_and(|r| role_arn == format!("arn:aws:iam::{account}:role/{r}"));
         match (by.as_str(), role_arn) {
-            ("runner", HUB) => {}
-            ("runner", _) => bail!("the runner may assume only the hub"),
+            ("runner", HUB | OVERRIDE) => {}
+            ("runner", _) if own && account == OTHER => bail!("AccessDenied: no role {role_arn}"),
+            ("runner", _) if own => {}
+            ("runner", _) => bail!("the runner may assume only the hub, the override and the company's own role"),
+            (MANAGEMENT, _) if self.member_role.is_some() => bail!("beside member_role, the hub assumes nothing"),
             (MANAGEMENT, _) if account == OTHER => bail!("AccessDenied: no role {role_arn}"),
             (MANAGEMENT, _) => {}
             _ => bail!("only the hub may assume a member's role"),
@@ -132,9 +161,19 @@ fn config(dir: &std::path::Path, ids: &str, scenario: Scenario) -> (Config, Stri
         .map(|id| format!("\"{id}\""))
         .collect::<Vec<_>>()
         .join(", ");
+    let member_role = scenario
+        .member_role
+        .map(|r| format!("member_role = \"{r}\"\n"))
+        .unwrap_or_default();
+    let accounts = if scenario.override_member {
+        format!("[[accounts]]\nid = \"{MEMBER}\"\nrole_arn = \"{OVERRIDE}\"\n")
+    } else {
+        String::new()
+    };
     let text = format!(
         "source_id = \"main\"\nregions = [\"eu-west-1\"]\noutput_dir = \"{}\"\nwork_dir = \"{}\"\n\
-         [organization]\nrole_arn = \"{HUB}\"\nexclude = [{exclude}]\n\
+         {accounts}\
+         [organization]\nrole_arn = \"{HUB}\"\n{member_role}exclude = [{exclude}]\n\
          [identifiers]\naccount_ids = \"{ids}\"\n",
         dir.join("out").display(),
         dir.join("work").display()
@@ -154,7 +193,10 @@ fn client(
     let client = Client {
         config,
         config_bytes: text.clone().into_bytes(),
-        credentials: CredentialSource::from_roles(Box::new(FakeSts { assumed })),
+        credentials: CredentialSource::from_roles(Box::new(FakeSts {
+            assumed,
+            member_role: scenario.member_role,
+        })),
         transport: Box::new(FakeAws {
             other: scenario.other,
             seen: Mutex::new(vec![]),
@@ -320,4 +362,97 @@ fn pseudonymized_ids_drop_the_names_and_hide_the_listing() {
 
     let org = pack(LEFT_OUT).manifest.organization.unwrap();
     assert_eq!(org.excluded, [pseudonyms.account_id(MEMBER)]);
+}
+
+#[test]
+fn a_member_role_is_assumed_by_the_runner_in_every_account_and_the_hub_only_lists() {
+    let dir = tempfile::tempdir().unwrap();
+    let assumed = Arc::new(Mutex::new(Vec::new()));
+    let (client, text) = client(dir.path(), "keep", OWN_ROLE, assumed.clone());
+    let snapshot = client.collect("2026-12-11T07:05:00Z".parse().unwrap()).unwrap();
+    let outcome = &snapshot.meta.outcome;
+
+    // [[accounts]] first, then the organization's management account through the company's role.
+    assert_eq!(outcome.accounts, [MEMBER, MANAGEMENT]);
+    let org = outcome.organization.as_ref().expect("the listing is in the outcome");
+    assert_eq!(org.accounts, [MANAGEMENT, MEMBER, OTHER], "both pages");
+    assert_eq!(org.member_role.as_deref(), Some("devops/infrastructure-reader"));
+    assert_eq!(org.no_role, [OTHER], "counted, and the run went on");
+    assert_eq!(
+        org.no_role_line(),
+        "1 account of the organization without the devops/infrastructure-reader role: 444455556666",
+        "names the role it tried"
+    );
+    assert!(outcome.failures.is_empty(), "{:?}", outcome.failures);
+
+    let assumed = assumed.lock().unwrap().clone();
+    assert!(
+        assumed.iter().all(|(by, _)| by == "runner"),
+        "every role from the runner's own credentials, none from the hub: {assumed:?}"
+    );
+    let roles: Vec<&str> = assumed.iter().map(|(_, role)| role.as_str()).collect();
+    assert_eq!(
+        roles,
+        [
+            OVERRIDE,
+            HUB,
+            "arn:aws:iam::111122223333:role/devops/infrastructure-reader",
+            "arn:aws:iam::444455556666:role/devops/infrastructure-reader",
+        ],
+        "the management account through the member role too; MEMBER through its override alone"
+    );
+    // The hub listed, and nothing but the listing was signed before the accounts were read.
+    let list = snapshot
+        .records
+        .iter()
+        .filter(|r| r.operation == "ListAccounts")
+        .collect::<Vec<_>>();
+    assert_eq!(list.len(), 2, "both pages recorded");
+    assert!(
+        list.iter()
+            .all(|r| r.account == MANAGEMENT && r.collector == "aws-organization")
+    );
+    for account in [MANAGEMENT, MEMBER] {
+        assert!(read(&snapshot, account), "{account}");
+    }
+    assert!(!snapshot.records.iter().any(|r| r.account == OTHER));
+
+    let pseudonyms = Pseudonymizer::new(vec![3; 32], false);
+    let path = bundle::pack(&client.config, text.as_bytes(), &pseudonyms, &snapshot, false).unwrap();
+    let opened = bundle::open(&path).unwrap();
+    assert_eq!(opened.manifest.organization.as_ref(), Some(org));
+}
+
+#[test]
+fn an_account_in_accounts_is_read_through_its_own_role_beside_the_hub_too() {
+    let dir = tempfile::tempdir().unwrap();
+    let assumed = Arc::new(Mutex::new(Vec::new()));
+    let scenario = Scenario {
+        override_member: true,
+        ..ROLES
+    };
+    let (client, _) = client(dir.path(), "keep", scenario, assumed.clone());
+    let snapshot = client.collect("2026-12-11T07:05:00Z".parse().unwrap()).unwrap();
+    let outcome = &snapshot.meta.outcome;
+
+    assert_eq!(outcome.accounts, [MEMBER, MANAGEMENT]);
+    let org = outcome.organization.as_ref().unwrap();
+    assert!(org.member_role.is_none());
+    assert_eq!(org.no_role, [OTHER]);
+    assert!(
+        org.no_role_line()
+            .starts_with("1 account of the organization without the qloudpulse-collect role")
+    );
+    assert_eq!(
+        *assumed.lock().unwrap(),
+        [
+            ("runner".to_string(), OVERRIDE.to_string()),
+            ("runner".to_string(), HUB.to_string()),
+            (
+                MANAGEMENT.to_string(),
+                "arn:aws:iam::444455556666:role/qloudpulse-collect".to_string()
+            ),
+        ],
+        "MEMBER's qloudpulse-collect role is never tried"
+    );
 }
