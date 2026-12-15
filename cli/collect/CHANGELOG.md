@@ -10,6 +10,10 @@ whose section has no date, or while Unreleased still has lines.
 
 ## [Unreleased]
 
+- `ecdsa` 0.17.1 (was 0.17.0), for RUSTSEC-2026-0675 (P-521 prehash signing reuses the RFC 6979 nonce). It comes in
+  through `p256`, which the client uses only for ECDH when it encrypts bundles: it signs nothing, on P-521 or any
+  other curve, so nothing the client does changes.
+
 ## [0.2.6] - 2026-12-14
 
 - **The UI's status strip says in red when the first bundle is not approved yet** (`[deliver.qloudpulse] hold_first`):
