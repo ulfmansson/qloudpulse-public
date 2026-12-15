@@ -24,10 +24,10 @@ aes-kw = { version = "0.2", features = ["alloc"] }
 anstream = "1"
 anstyle = "1"
 anyhow = "1"
-# No default features: its default HTTPS client is rustls on aws-lc (a C build). The client below uses ring, the
-# same TLS crypto as ureq, so the whole binary has one TLS stack.
+# No default features: the HTTPS client is the one below, rustls on aws-lc, the same TLS crypto as ureq (its default
+# from 3.6), so the whole binary has one TLS stack, and ring is not in it (a test in src/aws/credentials.rs checks).
 aws-config = { version = "1", default-features = false, features = ["behavior-version-latest", "rt-tokio", "credentials-process", "sso"] }
-aws-smithy-http-client = { version = "1", features = ["rustls-ring"] }
+aws-smithy-http-client = { version = "1", features = ["rustls-aws-lc"] }
 aws-credential-types = "1"
 aws-sigv4 = "1"
 jiff = { version = "1.0", features = ["serde"] }
@@ -49,7 +49,7 @@ tar = "0.4"
 # signal: SIGTERM and SIGINT stop `run` and `ui` (src/stop.rs); in a container the client is PID 1.
 tokio = { version = "1", features = ["rt", "time", "net", "signal"] }
 toml = "1.2"
-ureq = "3.5"
+ureq = "3.6"
 url = "2"
 axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio", "form", "query"] }
 askama = "0.16.1"

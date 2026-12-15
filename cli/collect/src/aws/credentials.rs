@@ -32,10 +32,10 @@ impl CredentialSource {
             .enable_all()
             .build()
             .context("async runtime")?;
-        // rustls on ring, for IMDS, SSO and STS: the only HTTP aws-config makes.
+        // rustls on aws-lc, as ureq is, for IMDS, SSO and STS: the only HTTP aws-config makes.
         let http = aws_smithy_http_client::Builder::new()
             .tls_provider(aws_smithy_http_client::tls::Provider::Rustls(
-                aws_smithy_http_client::tls::rustls_provider::CryptoMode::Ring,
+                aws_smithy_http_client::tls::rustls_provider::CryptoMode::AwsLc,
             ))
             .build_https();
         let mut loader = aws_config::defaults(BehaviorVersion::latest())
@@ -95,5 +95,34 @@ impl Roles for Chain {
         self.runtime
             .block_on(provider.provide_credentials())
             .with_context(|| format!("assuming {role_arn}"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    /// ureq and aws-config both speak TLS through rustls on aws-lc. A dependency update that brings ring back, or
+    /// moves one of them to it, would put two TLS stacks in the binary without a line of this code changing.
+    #[test]
+    fn the_binary_has_one_tls_stack() {
+        // What rustls itself depends on. A [[package]] for ring stays in the lock file whatever is built, since
+        // rustls-webpki names it in a weak feature (`ring?/alloc`).
+        let lock: toml::Table = include_str!("../../Cargo.lock").parse().unwrap();
+        let packages = lock["package"].as_array().unwrap();
+        let rustls: Vec<_> = packages
+            .iter()
+            .filter(|p| p["name"].as_str() == Some("rustls"))
+            .collect();
+        assert_eq!(rustls.len(), 1, "one rustls");
+        let dependencies = rustls[0]["dependencies"].as_array().unwrap();
+        let providers: Vec<&str> = dependencies
+            .iter()
+            .filter_map(|d| d.as_str())
+            .filter(|d| ["aws-lc-rs", "ring"].contains(d))
+            .collect();
+        assert_eq!(
+            providers,
+            ["aws-lc-rs"],
+            "cargo tree -i ring says what brings ring back"
+        );
     }
 }
