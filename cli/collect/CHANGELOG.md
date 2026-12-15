@@ -10,6 +10,12 @@ whose section has no date, or while Unreleased still has lines.
 
 ## [Unreleased]
 
+- **TLS runs on aws-lc everywhere, with post-quantum key exchange where the server has it.** `ureq` 3.6 moved its TLS
+  crypto from ring to aws-lc, for what the client sends to AWS, to qloudpulse and to GitHub. The AWS credential calls
+  (STS, SSO and instance credentials), which were still on ring, now use aws-lc as well: the binary has one TLS stack,
+  ring is no longer in it, and X25519MLKEM768 is offered first. Nothing else the client does changes.
+- Dependencies: `ureq` 3.6.0, `rustls` 0.23.49, `http` 1.6.0, `jiff` 1.1.0, `anstream` 1.0.1, `anstyle` 1.0.15.
+
 ## [0.2.7] - 2026-12-15
 
 - **`[organization] member_role`: a whole AWS Organization through a role it has already.** Name a read-only role

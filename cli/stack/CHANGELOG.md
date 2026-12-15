@@ -15,6 +15,11 @@ whose section has no date, or while Unreleased still has lines.
 - `--help` ends with the files on this machine: where `login` keeps the token (the system keychain, else
   `~/.config/qloudpulse/credentials`, or `QLOUDPULSE_CREDENTIALS_FILE`) and the update check's cache.
 
+### Changed
+
+- TLS runs on aws-lc instead of ring, the default of `ureq` 3.6 (was 3.5), which can agree on a post-quantum key with
+  a server that has one. Nothing else the CLI does changes.
+
 ### Security
 
 - `cookie` 0.18.3, for RUSTSEC-2026-0594 (private cookie nonces could repeat in a process that forks). It comes in

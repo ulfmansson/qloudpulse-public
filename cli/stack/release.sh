@@ -828,8 +828,8 @@ build_windows_arm64() { # target
   # Debian's mingw-w64 has no arm64 compiler, so this is Rust's aarch64-pc-windows-gnullvm target (tier 2 with host
   # tools) linked with llvm-mingw, the LLVM toolchain the Rust docs name for it. The other route,
   # aarch64-pc-windows-msvc with cargo-xwin, downloads Microsoft's CRT and SDK under their licence on every machine
-  # that builds; llvm-mingw is open source and pinned here by digest. ring compiles its arm64 Windows assembly
-  # (pregenerated *-win64.S) with clang, which llvm-mingw is. +crt-static links libunwind in; the C runtime is the
+  # that builds; llvm-mingw is open source and pinned here by digest. aws-lc compiles its arm64 Windows assembly
+  # (generated-src/win-aarch64/*.S) with clang, which llvm-mingw is. +crt-static links libunwind in; the C runtime is the
   # UCRT, which Windows 10 and later carry (api-ms-win-crt-*.dll), as every Windows on ARM does.
   # The image is llvm-mingw with the client's Rust copied in, built once and kept by Docker. Its tag is a hash of the
   # two images it is made of: their names with digests are longer than the 128 characters a tag may have.
