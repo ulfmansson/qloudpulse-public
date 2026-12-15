@@ -32,6 +32,21 @@ pub fn hub_statement() -> Value {
     })
 }
 
+/// The hub's only policy when the stack's `MemberRole` names a role of the company's own: list the organization's
+/// accounts, the one call the hub then makes. The client reads every account through that role, assumed with its own
+/// credentials, so the hub neither reads nor assumes anything.
+pub fn list_statement() -> Value {
+    json!({
+        "Version": "2012-10-17",
+        "Statement": [{
+            "Sid": "QloudpulseCollectListAccounts",
+            "Effect": "Allow",
+            "Action": "organizations:ListAccounts",
+            "Resource": "*",
+        }],
+    })
+}
+
 /// `PolicyDocument:` at `indent` spaces, then `doc` as indented JSON: a flow mapping, which YAML reads as it is.
 fn policy_document(out: &mut String, indent: usize, doc: &Value) {
     let pad = " ".repeat(indent);
@@ -92,10 +107,16 @@ pub fn organization() -> String {
 #     trusted only by the hub, in every account of TargetOUs, now and as accounts join. An account that leaves
 #     loses it.
 #
-# Then one line of qloudpulse-collect.toml, which the stack's outputs print:
+# With MemberRole set to a role the organization has in every account already (its name, and its path if it has
+# one), it makes the hub alone, allowed to list the organization's accounts and nothing else; there is no stack set,
+# and no activate-organizations-access is needed. The client reads every account, this one too, through MemberRole,
+# assumed with its own credentials: that role's trust has to let them in.
+#
+# Then the lines of qloudpulse-collect.toml, which the stack's outputs print:
 #
 #   [organization]
 #   role_arn = \"arn:aws:iam::<this account>:role/{ORGANIZATION_ROLE}\"
+#   member_role = \"<MemberRole>\"        # with MemberRole only
 AWSTemplateFormatVersion: \"2010-09-09\"
 Description: {description}
 Parameters:
@@ -105,13 +126,22 @@ Parameters:
     AllowedPattern: {pattern}
   TargetOUs:
     Type: CommaDelimitedList
+    Default: \"\"
     Description: {targets}
+  MemberRole:
+    Type: String
+    Default: \"\"
+    Description: {member}
+    AllowedPattern: {member_pattern}
+Conditions:
+  HubOnly: !Not [!Equals [!Ref MemberRole, \"\"]]
+  MakeMemberRoles: !Equals [!Ref MemberRole, \"\"]
 Resources:
   HubRole:
     Type: AWS::IAM::Role
     Properties:
       RoleName: {ORGANIZATION_ROLE}
-      Description: {hub}
+      Description: !If [HubOnly, {hub_only}, {hub}]
       MaxSessionDuration: 3600
       AssumeRolePolicyDocument:
         Version: \"2012-10-17\"
@@ -120,8 +150,9 @@ Resources:
             Principal:
               AWS: !Ref RunnerPrincipal
             Action: sts:AssumeRole
-      Policies:
-        - PolicyName: qloudpulse-collect-read
+      Policies: !If
+        - HubOnly
+        - - PolicyName: qloudpulse-collect-list
 ",
         description = quoted(&format!(
             "qloudpulse-collect {version}: read-only roles for every account of this AWS Organization"
@@ -133,17 +164,27 @@ Resources:
         pattern = quoted(r"^([0-9]{12}|arn:aws[a-z-]*:iam::[0-9]{12}:role/.+)$"),
         targets = quoted(
             "The organization's root (r-...) or the OUs (ou-...) whose accounts get the role; an account outside \
-             them is not read"
+             them is not read. Not used with MemberRole"
         ),
+        member = quoted(
+            "Empty: the stack set makes qloudpulse-collect in every account of TargetOUs. Or the name (after its \
+             path, if any: devops/reader) of a role every account has already, which the client assumes with its \
+             own credentials: the stack then makes the hub alone, which only lists the accounts"
+        ),
+        member_pattern = quoted(r"^$|^([\w+=,.@-]+/)*[\w+=,.@-]{1,64}$"),
         hub = quoted("qloudpulse-collect's hub: reads this account and the organization's, read-only"),
+        hub_only = quoted("qloudpulse-collect's hub: lists the organization's accounts, and nothing else"),
     );
-    policy_document(&mut t, 10, &read);
-    t.push_str("        - PolicyName: qloudpulse-collect-organization\n");
-    policy_document(&mut t, 10, &hub_statement());
+    policy_document(&mut t, 12, &list_statement());
+    t.push_str("        - - PolicyName: qloudpulse-collect-read\n");
+    policy_document(&mut t, 12, &read);
+    t.push_str("          - PolicyName: qloudpulse-collect-organization\n");
+    policy_document(&mut t, 12, &hub_statement());
     let _ = write!(
         t,
         "  MemberRoles:
     Type: AWS::CloudFormation::StackSet
+    Condition: MakeMemberRoles
     Properties:
       StackSetName: {ORGANIZATION_ROLE}
       Description: {members}
@@ -182,10 +223,16 @@ Outputs:
     Value: !GetAtt HubRole.Arn
   Config:
     Description: The lines of qloudpulse-collect.toml
-    Value: !Sub \"[organization]\\nrole_arn = \\\"${HubRole.Arn}\\\"\"
+    Value: !If
+      - HubOnly
+      - !Sub \"[organization]\\nrole_arn = \\\"${HubRole.Arn}\\\"\\nmember_role = \\\"${MemberRole}\\\"\"
+      - !Sub \"[organization]\\nrole_arn = \\\"${HubRole.Arn}\\\"\"
   InitCommand:
     Description: Writes them
-    Value: !Sub \"qloudpulse-collect init --organization ${HubRole.Arn}\"
+    Value: !If
+      - HubOnly
+      - !Sub \"qloudpulse-collect init --organization ${HubRole.Arn} --member-role ${MemberRole}\"
+      - !Sub \"qloudpulse-collect init --organization ${HubRole.Arn}\"
 ",
     );
     t
@@ -219,14 +266,15 @@ mod tests {
         let docs = documents(&text);
         assert_eq!(
             docs.len(),
-            3,
-            "the hub's read and members policies, the members' read policy"
+            4,
+            "the hub-only list policy, the hub's read and members policies, the members' read policy"
         );
         let policy = crate::policy::policy(None);
-        assert_eq!(docs[0], policy, "the hub reads what `policy` prints");
-        assert_eq!(docs[2], policy, "every member reads what `policy` prints");
-        assert_eq!(docs[1], hub_statement());
-        let s = &docs[1]["Statement"][0];
+        assert_eq!(docs[0], list_statement(), "with MemberRole, the hub only lists");
+        assert_eq!(docs[1], policy, "the hub reads what `policy` prints");
+        assert_eq!(docs[3], policy, "every member reads what `policy` prints");
+        assert_eq!(docs[2], hub_statement());
+        let s = &docs[2]["Statement"][0];
         assert_eq!(s["Action"], "sts:AssumeRole");
         assert_eq!(s["Resource"], "arn:aws:iam::*:role/qloudpulse-collect");
         assert_eq!(
@@ -240,6 +288,57 @@ mod tests {
                 .iter()
                 .any(|a| a == "organizations:ListAccounts")
         );
+    }
+
+    /// With `MemberRole`, the hub is all the stack makes, and it may list the accounts and nothing else: no read
+    /// policy, no `sts:AssumeRole`, no stack set. Without it, everything is made as before.
+    #[test]
+    fn a_member_role_makes_the_hub_alone_allowed_to_list_the_accounts() {
+        let text = organization();
+        let list = list_statement();
+        let statements = list["Statement"].as_array().unwrap();
+        assert_eq!(statements.len(), 1);
+        assert_eq!(statements[0]["Action"], "organizations:ListAccounts");
+        assert_eq!(statements[0]["Effect"], "Allow");
+        assert!(
+            crate::policy::policy(None)["Statement"][0]["Action"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|a| a == "organizations:ListAccounts"),
+            "the call the hub makes is in the call plan"
+        );
+        // Policies is an !If: [HubOnly, [list], [read, organization]].
+        let policies = text.split("      Policies: !If\n").nth(1).unwrap();
+        let policies = &policies[..policies.find("\n  MemberRoles:\n").unwrap()];
+        let names: Vec<&str> = policies
+            .lines()
+            .filter_map(|l| l.split("PolicyName: ").nth(1))
+            .collect();
+        assert_eq!(
+            names,
+            [
+                "qloudpulse-collect-list",
+                "qloudpulse-collect-read",
+                "qloudpulse-collect-organization"
+            ]
+        );
+        assert!(policies.starts_with("        - HubOnly\n        - - PolicyName: qloudpulse-collect-list\n"));
+        assert!(policies.contains("\n        - - PolicyName: qloudpulse-collect-read\n"));
+        assert!(policies.contains("\n          - PolicyName: qloudpulse-collect-organization\n"));
+        for needle in [
+            "\n  MemberRole:\n    Type: String\n    Default: \"\"\n",
+            "\n  TargetOUs:\n    Type: CommaDelimitedList\n    Default: \"\"\n",
+            "  HubOnly: !Not [!Equals [!Ref MemberRole, \"\"]]\n",
+            "  MakeMemberRoles: !Equals [!Ref MemberRole, \"\"]\n",
+            "    Type: AWS::CloudFormation::StackSet\n    Condition: MakeMemberRoles\n",
+            "member_role = \\\"${MemberRole}\\\"",
+            "init --organization ${HubRole.Arn} --member-role ${MemberRole}",
+        ] {
+            assert!(text.contains(needle), "{needle}");
+        }
+        // The parameter's pattern is the config's own check, read by CloudFormation.
+        assert!(text.contains(r#"AllowedPattern: "^$|^([\\w+=,.@-]+/)*[\\w+=,.@-]{1,64}$""#));
     }
 
     #[test]
@@ -279,7 +378,8 @@ mod tests {
     fn the_inline_policies_fit_a_role() {
         let docs = documents(&organization());
         let size = |d: &Value| serde_json::to_string(d).unwrap().len();
-        assert!(size(&docs[0]) + size(&docs[1]) < 10_240, "hub");
-        assert!(size(&docs[2]) < 10_240, "member");
+        assert!(size(&docs[0]) < 10_240, "hub alone");
+        assert!(size(&docs[1]) + size(&docs[2]) < 10_240, "hub");
+        assert!(size(&docs[3]) < 10_240, "member");
     }
 }

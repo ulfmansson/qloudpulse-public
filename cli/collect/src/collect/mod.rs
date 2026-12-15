@@ -44,13 +44,17 @@ pub struct Outcome {
 pub struct OrganizationOutcome {
     /// The hub role's account, which lists the others.
     pub management_account: String,
+    /// `[organization] member_role`, the role each account was read through, when the config names one; absent:
+    /// `qloudpulse-collect`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub member_role: Option<String>,
     /// Every active account listed, the management account and excluded ones included.
     pub accounts: Vec<String>,
     /// Listed, and left out by `exclude`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub excluded: Vec<String>,
-    /// Listed, and not read: its qloudpulse-collect role could not be assumed (outside the stack set's OUs, or its
-    /// stack instance failed).
+    /// Listed, and not read: its member role could not be assumed (outside the stack set's OUs, its stack instance
+    /// failed, or it has no `member_role`, or that role does not trust the client's credentials).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub no_role: Vec<String>,
 }
@@ -63,7 +67,7 @@ impl OrganizationOutcome {
             n => format!(
                 "{n} account{} of the organization without the {} role: {}",
                 if n == 1 { "" } else { "s" },
-                crate::config::ORGANIZATION_ROLE,
+                self.member_role.as_deref().unwrap_or(crate::config::ORGANIZATION_ROLE),
                 self.no_role.join(", ")
             ),
         }
