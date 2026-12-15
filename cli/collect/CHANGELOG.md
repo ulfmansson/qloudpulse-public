@@ -10,6 +10,8 @@ whose section has no date, or while Unreleased still has lines.
 
 ## [Unreleased]
 
+## [0.2.8] - 2026-12-15
+
 - **TLS runs on aws-lc everywhere, with post-quantum key exchange where the server has it.** `ureq` 3.6 moved its TLS
   crypto from ring to aws-lc, for what the client sends to AWS, to qloudpulse and to GitHub. The AWS credential calls
   (STS, SSO and instance credentials), which were still on ring, now use aws-lc as well: the binary has one TLS stack,
