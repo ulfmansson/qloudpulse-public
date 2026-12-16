@@ -476,6 +476,33 @@ Use `run --once` for cron, a systemd timer or a Kubernetes CronJob.
   its credentials' own account, and a qloudpulse that does not answer (404 from one built before the check) are not
   asked about, and nothing here ever stops the run.
 
+### What to change in AWS
+
+When a run cannot read something, the log says what, in plain words where it can: `your AWS sign-in has expired: run
+aws sso login`. With `[deliver.qloudpulse]`, `run` also tells qloudpulse what access it lacked, and ends with the page
+that says what to change, on stderr (`what to change` with a `url` under `--log-json`):
+
+```text
+What to change: https://app.qloudpulse.com/account/offline?company=acme&source=main
+```
+
+- **What is sent** is a `POST /v1/collect-source-access` with the provider, the source, what the client runs as and a
+  list: its own credentials (missing or expired, with nothing more), each role it could not assume, and each IAM action
+  AWS refused, with the account and the role. Never an error's text, a session's ARN or an IAM user's name, which can
+  hold a person's name or email address. What it runs as is the ARN of its role, or of the account's root for an IAM
+  user. AWS leaves a role's path out when it says who is calling, so the client looks for it in `AWS_ROLE_ARN` and in
+  your AWS config file, which is read here and not sent. An IAM Identity Center role that no profile there signs in to
+  is sent as the account's root.
+- **When**: after every run, a failed one included, and before the first bundle is approved (`hold_first`). Each list
+  replaces the source's last one, so an empty one says that nothing is missing. A run that failed for another reason,
+  such as no network, sends none.
+- **The bill, the forecast and carbon are read once a day.** What they lacked stays on the list until the next daily
+  run, or until the config changes (`output_dir/.access-daily.json` keeps it). Every other hour checks the rest again.
+- **Who sends none**: a config without `[deliver.qloudpulse]`, one with `account_ids = "pseudonymize"` (roles and
+  accounts would give the ids away), the build that cannot contact qloudpulse, and `collect` and the UI's sample, which
+  only read. A qloudpulse without the page, or any refusal, is logged with `QLOUDPULSE_COLLECT_LOG=debug`: the run goes
+  on as it was.
+
 ## The local UI
 
 ```bash

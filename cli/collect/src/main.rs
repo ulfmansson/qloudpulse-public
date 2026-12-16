@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 ///
 /// The client contacts qloudpulse only for `init --setup`, which exchanges a setup code for the source's config and
 /// token, and for `upload`, or `run` with [deliver.qloudpulse] configured, which send a finished bundle and say how
-/// far a setup got (a step's name, nothing collected).
+/// far a setup got (a step's name, nothing collected) and what access a run lacked (accounts, roles and IAM actions).
 #[derive(Parser)]
 #[command(version = env!("QLOUDPULSE_LONG_VERSION"), name = "qloudpulse-collect")]
 struct Cli {
@@ -429,9 +429,13 @@ fn main() {
         eprintln!("qloudpulse-collect: {line}");
     }
     if let Err(e) = result {
-        anstream::eprintln!("{}error:{} {e:#}", log::ERROR, log::ERROR.render_reset());
+        print_error(&e);
         std::process::exit(1);
     }
+}
+
+fn print_error(e: &anyhow::Error) {
+    anstream::eprintln!("{}error:{} {e:#}", log::ERROR, log::ERROR.render_reset());
 }
 
 /// `--every`: whole hours, with or without an `h` (`1`, `1h`), so the form the docs and the UI show works as typed.
@@ -478,6 +482,7 @@ fn client(path: &Path) -> Result<Client> {
         force_daily: false,
         progress: None,
         organization: Default::default(),
+        access: Default::default(),
     })
 }
 
@@ -939,8 +944,16 @@ fn run(cli: Cli, config_from_env: bool) -> Result<()> {
                 );
             }
             if once {
-                let path = client.cycle(jiff::Timestamp::now())?;
-                println!("{}", path.display());
+                let packed = client.cycle(jiff::Timestamp::now());
+                match &packed {
+                    Ok(path) => println!("{}", path.display()),
+                    Err(e) => print_error(e),
+                }
+                // Under the error, as the last line.
+                client.tell_access();
+                if packed.is_err() {
+                    std::process::exit(1);
+                }
             } else {
                 qloudpulse_collect::stop::listen()?;
                 client.run_until_stopped();

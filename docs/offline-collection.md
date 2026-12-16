@@ -10,7 +10,9 @@ credentials, lets them inspect, filter and redact what it found, and writes a `.
 qloudpulse ingests it through the same collectors that read live accounts today.
 
 The client needs nothing from our servers. It contacts qloudpulse only when the customer tells it to upload a
-finished bundle (`upload`, or `deliver.qloudpulse` in config), and then it sends that bundle and nothing else.
+finished bundle (`upload`, or `deliver.qloudpulse` in config) or sets it up from a setup code. With
+`deliver.qloudpulse` it also says how far the setup got and, after each run, what access it lacked
+([What to change in AWS](collect.md#what-to-change-in-aws)), and asks which accounts qloudpulse feeds from the source.
 
 Besides AWS and that upload, the only host the default build contacts is `api.github.com` (and GitHub's release
 downloads for `update`), to learn of a newer release: from the commands a person runs at a terminal and from `ui`, at

@@ -10,6 +10,18 @@ whose section has no date, or while Unreleased still has lines.
 
 ## [Unreleased]
 
+- **After each run the client tells qloudpulse what access it lacked, and prints where to see what to change**: its own
+  credentials missing or expired, a role it could not assume, an IAM action that was refused. With
+  `[deliver.qloudpulse]`, `run` sends the list (`POST /v1/collect-source-access`: the role the client runs as, account
+  ids, role ARNs and action names, never an error's text, a session's ARN or a user's name) after every run, a failed
+  one included, and ends with `What to change: <url>` on stderr when something is missing. With
+  `account_ids = "pseudonymize"` nothing is sent, nor by the build without the upload. Whatever qloudpulse answers, the
+  run is the same; one built before this gives no link.
+  [What to change in AWS](../../docs/collect.md#what-to-change-in-aws).
+- **An expired AWS sign-in is said in plain words**: `your AWS sign-in has expired: run aws sso login`, as the warning
+  and as the run's error, instead of `organization not listed` and `no account could be read`. No other role is tried
+  with credentials that failed. A `[cur]` role that cannot be assumed is now in the log too, not only in the manifest.
+
 ## [0.2.8] - 2026-12-15
 
 - **TLS runs on aws-lc everywhere, with post-quantum key exchange where the server has it.** `ureq` 3.6 moved its TLS

@@ -96,6 +96,7 @@ pub fn client(config_path: &Path, every: Option<u32>) -> Result<Client> {
         force_daily: false,
         progress: None,
         organization: Default::default(),
+        access: Default::default(),
     })
 }
 
@@ -175,6 +176,7 @@ pub fn run_with_ui(config_path: PathBuf, every: Option<u32>, options: Options) -
         if let Err(e) = &result {
             log::warn("cycle failed", &[("error", format!("{e:#}"))]);
         }
+        current.tell_access();
         let pending = pending_targets(&current);
         let mut log_ = lock(run);
         if let Some(c) = log_.cycles.front_mut() {

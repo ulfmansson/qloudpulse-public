@@ -204,6 +204,7 @@ fn client(
         force_daily: false,
         progress: None,
         organization: Default::default(),
+        access: Default::default(),
     };
     (client, text)
 }

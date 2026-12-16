@@ -218,6 +218,16 @@ pub fn caller_account(
     credentials: &aws_credential_types::Credentials,
     region: &str,
 ) -> Result<String> {
+    caller_identity(caller, credentials, region, "Account")
+}
+
+/// One field of `GetCallerIdentity`'s answer: `Account` or `Arn`.
+pub fn caller_identity(
+    caller: &Caller,
+    credentials: &aws_credential_types::Credentials,
+    region: &str,
+    field: &str,
+) -> Result<String> {
     let probe = Account {
         id: "self".into(),
         credentials: credentials.clone(),
@@ -234,9 +244,9 @@ pub fn caller_account(
         .first()
         .and_then(Body::xml)
         .and_then(|r| r.child("GetCallerIdentityResult"))
-        .and_then(|r| r.text_of("Account"))
+        .and_then(|r| r.text_of(field))
         .map(str::to_string)
-        .ok_or_else(|| anyhow::anyhow!("GetCallerIdentity answered without an account"))
+        .ok_or_else(|| anyhow::anyhow!("GetCallerIdentity answered without {field}"))
 }
 
 /// The regions enabled for the account.

@@ -87,6 +87,16 @@ pub fn debug(message: &str, fields: &[(&str, String)]) {
     }
 }
 
+/// The last line of a run that lacked access: where qloudpulse says what to change. On stderr, as stdout holds the
+/// bundle's path.
+pub fn what_to_change(url: &str) {
+    if JSON.load(Ordering::Relaxed) {
+        info("what to change", &[("url", url.to_string())]);
+    } else {
+        eprintln!("What to change: {url}");
+    }
+}
+
 pub fn warn(message: &str, fields: &[(&str, String)]) {
     event("warn", message, fields);
 }
