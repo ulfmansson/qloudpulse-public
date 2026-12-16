@@ -10,6 +10,18 @@ whose section has no date, or while Unreleased still has lines.
 
 ## [Unreleased]
 
+- **`run` and `run --ui` no longer start when AWS refuses the access a whole run depends on**: they say everything
+  that has to change, send it to qloudpulse where that is on, and end with status 1. Checked are the client's own
+  credentials, the organization's hub and its listing, the role that reads the management account, and the bill, with
+  an `EXPLAIN`, which Athena does not charge for. Until now a missing bill permission showed first at the daily run. A
+  network that is down, throttling and another account without the role never end it. No new IAM action is needed.
+  [Checked at the start](../../docs/collect.md#checked-at-the-start).
+- **A later cycle without the organization's listing, the management account or the bill is marked `incomplete`**: in
+  red in the UI's status strip and run history, and as `cycle incomplete` in the log, at level `error`. What can be
+  read is still sent. `cycle failed` is logged at level `error` too, not `warn`.
+- **`run --once` ends with status 1 when it packed a bundle without one of those three**, after delivering it. It
+  ended with 0 until now.
+- **The access report names S3 when the bill's query could not write its result or read the export.**
 - **After each run the client tells qloudpulse what access it lacked, and prints where to see what to change**: its own
   credentials missing or expired, a role it could not assume, an IAM action that was refused. With
   `[deliver.qloudpulse]`, `run` sends the list (`POST /v1/collect-source-access`: the role the client runs as, account

@@ -32,6 +32,8 @@ pub struct CurSettings {
     pub periods: Vec<String>,
     /// The first poll's wait; the collector's is one second.
     pub first_poll: Duration,
+    /// The longest wait for a query before it is stopped: [`QUERY_TIMEOUT`], or less to check.
+    pub timeout: Duration,
 }
 
 /// What the run read, for the manifest: the replay passes these as the collector's `billingPeriods`.
@@ -333,7 +335,7 @@ fn request_token() -> String {
 }
 
 /// Max total wait before the collector stops a query: 10 minutes.
-const QUERY_TIMEOUT: Duration = Duration::from_secs(600);
+pub const QUERY_TIMEOUT: Duration = Duration::from_secs(600);
 
 /// Runs one query as `runAthenaQuery` does: start, poll with a growing wait, then every page of results.
 /// Polls are recorded as the last answer only, so a replay answers every poll with the final state.
@@ -379,7 +381,7 @@ pub fn run_query(caller: &Caller, account: &Account, s: &CurSettings, sql: &str)
                 return Err(QueryFailed(format!("{state}: {reason}")).into());
             }
             state => {
-                if waited >= QUERY_TIMEOUT {
+                if waited >= s.timeout {
                     let _ = caller.call(
                         COLLECTOR,
                         account,
@@ -388,7 +390,8 @@ pub fn run_query(caller: &Caller, account: &Account, s: &CurSettings, sql: &str)
                         "StopQueryExecution",
                         json!({"QueryExecutionId": id}),
                     );
-                    return Err(QueryFailed(format!("still {state} after 10 minutes, stopped")).into());
+                    let minutes = s.timeout.as_secs() / 60;
+                    return Err(QueryFailed(format!("still {state} after {minutes} minutes, stopped")).into());
                 }
                 std::thread::sleep(delay);
                 waited += delay.max(Duration::from_millis(1));
@@ -405,6 +408,20 @@ pub fn run_query(caller: &Caller, account: &Account, s: &CurSettings, sql: &str)
         "GetQueryResults",
         json!({"QueryExecutionId": id, "MaxResults": 1000}),
     )
+}
+
+/// Whether the bill can be read, without reading it: `EXPLAIN` of a query on its table. Athena does not charge for
+/// one, since it scans no data, but plans it as any query: it starts in the workgroup, reads the table's definition
+/// from Glue as the caller, writes its result to the results location, and the result is fetched from there. What it
+/// does not prove is that the export's own files can be read, since none is opened.
+pub fn check(caller: &Caller, account: &Account, s: &CurSettings) -> Result<()> {
+    let sql = format!(
+        "EXPLAIN SELECT billing_period FROM \"{}\".\"{}\" WHERE billing_period IN ({})",
+        s.database,
+        s.table,
+        periods_in(&s.periods)
+    );
+    run_query(caller, account, s, &sql).map(drop)
 }
 
 /// One row of the bill query, as the infra collector reads `aws_cost.cur_daily`. Local only: it plans the infra
@@ -633,6 +650,7 @@ mod tests {
             scope_tag_keys: vec![],
             periods: vec!["2026-10".into(), "2026-11".into()],
             first_poll: Duration::ZERO,
+            timeout: QUERY_TIMEOUT,
         };
         let (outcome, _) = collect(&caller, &account, &s).unwrap();
         assert!(!outcome.tagged && outcome.counted && outcome.commitments);

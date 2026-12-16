@@ -97,6 +97,11 @@ pub fn what_to_change(url: &str) {
     }
 }
 
+/// What someone has to act on: a refusal that stops the client, a cycle that failed or lacks an account or the bill.
+pub fn error(message: &str, fields: &[(&str, String)]) {
+    event("error", message, fields);
+}
+
 pub fn warn(message: &str, fields: &[(&str, String)]) {
     event("warn", message, fields);
 }

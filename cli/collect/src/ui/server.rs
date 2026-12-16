@@ -519,6 +519,7 @@ mod tests {
             error: None,
             pending: vec![],
             no_role: String::new(),
+            missing: Default::default(),
         });
         let running = strip("/status");
         assert!(
@@ -580,10 +581,72 @@ mod tests {
             error: Some("no account could be read".into()),
             pending: vec![],
             no_role: String::new(),
+            missing: Default::default(),
         });
         let failed = strip("/status");
         assert!(failed.contains(r#"last cycle <b class="bad">failed</b>"#), "{failed}");
         assert!(failed.contains("no account could be read"), "{failed}");
+    }
+
+    #[test]
+    fn a_cycle_without_the_management_account_or_the_bill_is_red() {
+        use super::super::state::{Cycle, lock};
+        use crate::run::{Bill, Missing, Phase};
+        let (s, app) = under_run();
+        let page = |path: &str| body(call(app.clone(), get(path, "127.0.0.1:7781", Some(&s.token))));
+        let run = s.run.as_ref().unwrap();
+        let cycle = |started: &str, missing: Missing| Cycle {
+            started: at(started),
+            phase: Phase::Delivering,
+            finished: Some(at(started)),
+            bundle: Some("qloudpulse-main-20261126T2300Z.tgz".into()),
+            already_collected: false,
+            error: None,
+            pending: vec![],
+            no_role: String::new(),
+            missing,
+        };
+        lock(run).cycles.push_front(cycle(
+            "2026-11-27T00:05:00Z",
+            Missing {
+                accounts: vec!["the management account 111122223333: no role".into()],
+                bill: Bill::Missing("the bill of 111122223333: refused".into()),
+            },
+        ));
+        let p = page("/status");
+        assert!(p.contains(r#"last cycle <b class="bad">incomplete</b>"#), "{p}");
+        assert!(
+            p.contains("packed without the management account 111122223333: no role; the bill of"),
+            "{p}"
+        );
+        assert!(!p.contains("the bill was not read at"), "said once: {p}");
+        let p = page("/runs");
+        assert!(p.contains(r#"<span class="st bad">incomplete</span>"#), "{p}");
+        assert!(
+            p.contains(r#"<td class="small bad">packed without the management account"#),
+            "{p}"
+        );
+
+        // The hour after reads no bill: its cycle is fine, and the strip still says that the bill is missing.
+        lock(run)
+            .cycles
+            .push_front(cycle("2026-11-27T01:05:00Z", Missing::default()));
+        let p = page("/status");
+        assert!(p.contains(r#"last cycle <b class="ok">ok</b>"#), "{p}");
+        assert!(
+            p.contains(r#"<b class="bad">the bill was not read at 00:05 UTC</b>"#),
+            "{p}"
+        );
+
+        // Until a daily run reads it.
+        lock(run).cycles.push_front(cycle(
+            "2026-11-28T00:05:00Z",
+            Missing {
+                accounts: vec![],
+                bill: Bill::Read,
+            },
+        ));
+        assert!(!page("/status").contains("the bill was not read"));
     }
 
     #[test]
@@ -610,6 +673,7 @@ mod tests {
             error: None,
             pending: vec![format!("{name}: qloudpulse")],
             no_role: String::new(),
+            missing: Default::default(),
         });
         let status = || body(call(app.clone(), get("/status", "127.0.0.1:7781", Some(&s.token))));
         let p = status();
@@ -646,6 +710,7 @@ mod tests {
             error: None,
             pending: vec![],
             no_role: String::new(),
+            missing: Default::default(),
         });
         let page = |path: &str| body(call(app.clone(), get(path, "127.0.0.1:7781", Some(&s.token))));
         let link = format!(r#"href="/bundles/{name}""#);

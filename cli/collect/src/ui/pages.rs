@@ -10,7 +10,7 @@ use crate::config::{Config, FEATURE_TAGS, REQUIRED_FIELDS};
 use crate::deliver::history::Delivered;
 use crate::pseudonym::Pseudonymizer;
 use crate::record::Record;
-use crate::run::Phase;
+use crate::run::{Bill, Phase};
 use crate::scan::{ScanReport, Severity};
 use anyhow::{Context, Result, bail};
 use askama::Template;
@@ -202,6 +202,8 @@ pub struct LastCycle {
     pub error: String,
     /// Accounts of the organization whose role could not be assumed; empty when none.
     pub no_role: String,
+    /// What it went on without though a whole run depends on it; empty when nothing.
+    pub missing: String,
 }
 
 /// A cycle's bundle as the status strip and Run history name it. With `[run] delete_delivered` a bundle is deleted
@@ -263,6 +265,8 @@ pub struct Status {
     /// The first bundle waits for someone to approve it ([deliver.qloudpulse] hold_first): shown in red, since
     /// nothing reaches qloudpulse until then.
     pub held: bool,
+    /// When the last daily run went on without the bill, for the cycles after it that do not try; empty otherwise.
+    pub no_bill: String,
     /// Changes when a cycle or the sample starts or ends.
     pub rev: String,
 }
@@ -296,6 +300,7 @@ fn cycle_result(c: &Cycle) -> (&'static str, &'static str) {
     match (&c.finished, &c.error) {
         (None, _) => ("running", "muted"),
         (Some(_), Some(_)) => ("failed", "bad"),
+        (Some(_), None) if !c.missing.lines().is_empty() => ("incomplete", "bad"),
         (Some(_), None) if !c.pending.is_empty() => ("delivery pending", "warn"),
         (Some(_), None) if c.already_collected => ("already collected", "muted"),
         _ => ("ok", "ok"),
@@ -319,6 +324,7 @@ pub fn status_of(s: &Shared, config: Option<&Config>) -> Status {
         sample_step: 0,
         sample_steps: 0,
         held: config.is_some_and(crate::deliver::first_held),
+        no_bill: String::new(),
         rev: String::new(),
     };
     let mut rev = String::new();
@@ -361,8 +367,19 @@ pub fn status_of(s: &Shared, config: Option<&Config>) -> Status {
                 bundle: c.bundle.as_deref().map(|b| bundle_ref(config, b)),
                 error: c.error.clone().unwrap_or_default(),
                 no_role: c.no_role.clone(),
+                missing: c.missing.lines().join("; "),
             })
         });
+        // The bill is read once a day: without this, the next hour's cycle would hide that it is missing.
+        let last = r.cycles.iter().position(|c| c.finished.is_some());
+        st.no_bill = r
+            .cycles
+            .iter()
+            .enumerate()
+            .find(|(_, c)| c.missing.bill != Bill::NotDue)
+            .filter(|(i, c)| Some(*i) != last && matches!(c.missing.bill, Bill::Missing(_)))
+            .map(|(_, c)| format!("{} UTC", hm(c.started)))
+            .unwrap_or_default();
         if let Some(c) = r.cycles.front() {
             rev = format!("{}-{}", c.started.as_second(), c.finished.is_some());
         }
@@ -2035,7 +2052,10 @@ fn runs_page(s: &Shared) -> Result<Response> {
                         result,
                         class,
                         bundle: c.bundle.as_deref().map(|b| bundle_ref(Some(&config), b)),
-                        error: c.error.clone().unwrap_or_default(),
+                        error: c.error.clone().unwrap_or_else(|| match c.missing.lines() {
+                            lines if lines.is_empty() => String::new(),
+                            lines => format!("packed without {}", lines.join("; ")),
+                        }),
                         pending: c.pending.clone(),
                     }
                 })

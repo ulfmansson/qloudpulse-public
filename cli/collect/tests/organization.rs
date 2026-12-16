@@ -205,6 +205,7 @@ fn client(
         progress: None,
         organization: Default::default(),
         access: Default::default(),
+        missing: Default::default(),
     };
     (client, text)
 }

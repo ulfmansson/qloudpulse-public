@@ -273,6 +273,9 @@ qloudpulse-collect init --organization arn:aws:iam::111122223333:role/qloudpulse
 `[cur]` with no `role_arn` reads the bill through the management account's member role when the management account
 is read; the hub alone cannot.
 
+The management account is the one whose role has to be there: `run` [does not start](#checked-at-the-start) when it is
+refused, while any other account is skipped.
+
 ### More than one source on a machine
 
 Each config is one source: one `source_id`, one pseudonym key, one view token. `init` gives a new config its own of
@@ -337,7 +340,8 @@ With `[cur]` set, the run at `daily_hour` also reads the bill: the same Athena S
 table in the payer account, for the previous and the current month (`periods_back`). Only the query results are
 recorded, never the CUR files: about one row per day, account, product, resource and usage type.
 
-The role needs, besides what `policy` prints:
+The role needs the following besides what `policy` prints. `run` checks all but the export bucket
+[when it starts](#checked-at-the-start):
 - Athena on the workgroup (`qloudpulse-cost` unless you name another),
 - Glue `GetDatabase` and `GetTable` on the database and table (`policy` prints these),
 - read on the CUR export bucket, and write on the workgroup's results location.
@@ -454,6 +458,9 @@ each bundle once every delivery target has it (`[run] delete_delivered = false` 
 instead). It never deletes a bundle a delivery target is still missing; a failed delivery is retried at the next run.
 Use `run --once` for cron, a systemd timer or a Kubernetes CronJob.
 
+- **Before the first cycle** it checks the access a whole run depends on, and ends with status 1 when AWS refuses it:
+  see [Checked at the start](#checked-at-the-start).
+
 - **At the start** it collects the hour that just ended, so you need not wait for the next 5 past. Started before 5
   past (`[run] minute`), it waits for that minute first: until then AWS may not have the whole hour.
 - **No hour is collected twice.** When the bundle of that hour is already in `output_dir`, or was the last one packed
@@ -475,6 +482,40 @@ Use `run --once` for cron, a systemd timer or a Kubernetes CronJob.
   added by bundle while every fed one is read, a source that feeds nothing yet, `[organization]`, a config that reads
   its credentials' own account, and a qloudpulse that does not answer (404 from one built before the check) are not
   asked about, and nothing here ever stops the run.
+
+### Checked at the start
+
+`run` and `run --ui` check the access a whole run depends on before the first cycle, also when the hour's bundle is
+there already. When AWS refuses it, or the client's own credentials are missing or expired, the log names everything
+that has to change, not only the first thing, and the client ends with status 1:
+
+```text
+error AWS refused the role arn:aws:iam::111122223333:role/reader, which reads the management account (account 111122223333): check that the role exists, that its trust policy lets the client in, and that the client may call sts:AssumeRole on it
+error AWS refused athena:StartQueryExecution to arn:aws:iam::123456789012:role/bill (account 123456789012), which reading the bill needs: allow it in the role's policy
+error: AWS refuses access that every run depends on (the 2 lines above), so nothing was collected: change that, then start again
+What to change: https://app.qloudpulse.com/account/offline?company=acme&source=main
+```
+
+- **What is checked**: the client's own credentials; with `[organization]`, that the hub can be assumed and lists the
+  accounts, and the role that reads the management account (unless `exclude` names it); with `[cur]`, the role that
+  reads the bill, and that it can.
+- **The bill is checked with `EXPLAIN`**, a query that plans and reads nothing. Athena
+  [does not charge for it](https://docs.aws.amazon.com/athena/latest/ug/athena-explain-statement.html); AWS Glue
+  counts the reads of the table's definition, and S3 stores the small result file every query leaves. It needs no
+  permission the daily run does not need. It proves Athena on the workgroup, Glue on the table, and writing and
+  reading the results location. **It does not prove that the export's own files can be read**, in S3 or with their
+  KMS key: only the daily run opens them. `collect --daily` does it at once, at the price of the query.
+- **Only a refusal ends it.** No network, throttling, a query still waiting after 2 minutes, a table or a workgroup
+  that is not there: the log warns `access not checked; going on`, and the loop tries again. Nor does anything else
+  that AWS refuses end it, such as the role of any other account, in `[[accounts]]` or the organization, the forecast, or a call in one service: a run warns, goes on, and [reports it](#what-to-change-in-aws).
+- **Once started it never ends for this.** When one of the same things fails in a later cycle, the client goes on
+  with what it can still read, and the cycle is marked: `cycle incomplete` in the log, at level `error`, with what is
+  missing, or `cycle failed` when nothing could be read. In the UI it is red in the status strip and in Run history.
+  The bill is tried once a day, so the strip keeps saying that it was not read until a daily run reads it.
+- **`run --once` is not checked first**: it is a cycle of its own each time, and should send what it can read. It ends
+  with status 1 when the cycle failed, and also when the bundle was packed and delivered without the organization's
+  listing, the management account or the bill, which it names. Keep a CronJob from running it again for that
+  (`backoffLimit: 0`): each try reads everything anew, the bill included.
 
 ### What to change in AWS
 
@@ -700,6 +741,18 @@ pod starts. Whoever may read the pod's log and port-forward to it in the namespa
 - **Stopping.** SIGTERM, which Kubernetes sends when it deletes or replaces the pod, stops `run` at once while it waits
   for its next cycle. A cycle that is running finishes first, so its bundle is packed and delivered. The chart gives
   it `terminationGracePeriodSeconds: 300` for that.
+- **A pod that cannot read AWS restarts.** When AWS refuses what [the check at the start](#checked-at-the-start) asks
+  for, the client ends and Kubernetes starts it again, after 10 seconds, then ever longer, up to 5 minutes:
+  `kubectl get pods` shows `CrashLoopBackOff`, and `kubectl -n qloudpulse logs deploy/qloudpulse-collect --previous`
+  says what to change. The config, the key, the view token and the volume are left as they are: a bundle that was not
+  delivered is, once the check passes. Meanwhile there is no UI, and each start makes the same free check. The chart
+  has no readiness probe, so `helm --wait` calls the pod ready before the check has ended. After the change in AWS the
+  next restart goes on by itself; to have it at once:
+
+```bash
+kubectl -n qloudpulse rollout restart deploy/qloudpulse-collect
+```
+
 - **A Service or an Ingress**: start it with `--ui-bind 0.0.0.0:7781 --ui-allow-host collect.example.com` (one
   `--ui-allow-host` per name the browser will use, such as the Ingress host or `qloudpulse-collect.qloudpulse.svc`),
   with the chart as `--set 'extraArgs={--ui-bind,0.0.0.0:7781,--ui-allow-host,collect.example.com}'`. The chart's

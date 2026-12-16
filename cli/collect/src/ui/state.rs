@@ -2,7 +2,7 @@
 //! `run` it sits in.
 
 use crate::record::Record;
-use crate::run::Phase;
+use crate::run::{Missing, Phase};
 use crate::snapshot::SnapshotMeta;
 use jiff::Timestamp;
 use rand::Rng;
@@ -49,6 +49,8 @@ pub struct Cycle {
     /// With `[organization]`: the accounts it listed whose role could not be assumed, as one line. Empty when every
     /// account was read.
     pub no_role: String,
+    /// What the cycle went on without though a whole run depends on it: the management account, the bill.
+    pub missing: Missing,
 }
 
 /// The `run` loop around the UI, when there is one (`run --ui`).

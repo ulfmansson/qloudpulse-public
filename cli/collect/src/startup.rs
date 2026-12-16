@@ -1,0 +1,750 @@
+//! What `run` checks before its first cycle: the access a whole run depends on. When AWS refuses it, the client says
+//! what to change and ends, instead of looping on and sending bundles that lack an account or the bill. Only a
+//! refusal ends it: no network, throttling and anything else that may pass is a warning, and the loop retries.
+//!
+//! Checked: the client's own credentials, the organization's hub and its listing, the role that reads the management
+//! account, and the bill, with a query Athena does not charge for ([`crate::collect::cur::check`]). Another member
+//! account without the role is not asked about: a run warns about it and goes on. Nothing read here is kept, and
+//! every call is one the call plan has already.
+
+use crate::access::{Access, Cause, Kind, Problem, Purpose, cause};
+use crate::aws::Caller;
+use crate::aws::caller::Account;
+use crate::callplan::CallPlan;
+use crate::collect;
+use crate::log;
+use crate::run::Client;
+use anyhow::Result;
+use aws_credential_types::Credentials;
+use jiff::Timestamp;
+use std::collections::BTreeMap;
+use std::time::Duration;
+
+/// The longest the bill's check waits for Athena, which answers in a second or two unless its queue is full.
+const BILL_TIMEOUT: Duration = Duration::from_secs(120);
+
+struct Check<'a> {
+    client: &'a Client,
+    caller: &'a Caller<'a>,
+    now: Timestamp,
+    access: Access,
+    /// The client's own credentials failed, in words for the person: nothing else can be asked with them.
+    own: Option<String>,
+    /// What failed in a call: a refusal, or something that may pass. The answers tell, once all are in.
+    failed: Vec<(Purpose, &'static str, anyhow::Error)>,
+    /// The organization's hub and the accounts it lists, once it answered.
+    hub: Option<(Account, Vec<String>)>,
+    /// The accounts asked for so far that a run reads, with their credentials when their role was assumed.
+    accounts: BTreeMap<String, Option<Account>>,
+}
+
+impl Client {
+    /// Checks the access a whole run depends on. An error is a refusal, with every one found logged; what is
+    /// missing is then in [`Client::access`] for the report to qloudpulse.
+    pub fn check_access(&self, now: Timestamp) -> Result<()> {
+        let caller = self.caller();
+        let mut check = Check {
+            client: self,
+            caller: &caller,
+            now,
+            access: Access::default(),
+            own: None,
+            failed: vec![],
+            hub: None,
+            accounts: BTreeMap::new(),
+        };
+        check.all();
+        let Check {
+            mut access,
+            own,
+            failed,
+            ..
+        } = check;
+        access.refused_calls(&caller.into_records(), CallPlan::embedded());
+        let blocking: Vec<&Problem> = access
+            .problems
+            .iter()
+            // Asked only of a query that took too long; a run reads the bill without it.
+            .filter(|p| p.action.as_deref() != Some("athena:StopQueryExecution"))
+            .collect();
+        let management = self.config.organization.as_ref().map(|o| o.management_account());
+        let mut said: Vec<String> = own.into_iter().collect();
+        said.extend(blocking.iter().filter_map(|p| words(p, management)));
+        for (purpose, what, e) in &failed {
+            let found = blocking
+                .iter()
+                .any(|p| p.kind == Kind::Permission && p.purpose == Some(*purpose));
+            if *purpose == Purpose::Bill && access.unnamed && !found {
+                said.push(format!("AWS refused to let the bill be read: {e:#}"));
+            } else if !found {
+                unsure(what, e);
+            }
+        }
+        if said.is_empty() {
+            if failed.is_empty() && !access.unknown {
+                log::info("access checked", &[]);
+            }
+            return Ok(());
+        }
+        for line in &said {
+            log::error(line, &[]);
+        }
+        if let Ok(mut last) = self.access.lock() {
+            *last = Some(access);
+        }
+        anyhow::bail!(
+            "AWS refuses access that every run depends on ({} above), so nothing was collected: change that, then \
+             start again",
+            match said.len() {
+                1 => "the line".to_string(),
+                n => format!("the {n} lines"),
+            }
+        )
+    }
+}
+
+/// Not a refusal, so not a reason to stop: the cycles try again.
+fn unsure(what: &str, e: &anyhow::Error) {
+    log::warn(
+        "access not checked; going on",
+        &[("what", what.to_string()), ("error", format!("{e:#}"))],
+    );
+}
+
+impl Check<'_> {
+    fn all(&mut self) {
+        let config = &self.client.config;
+        let profile = config.profile.as_deref();
+        let own = self.client.credentials.ambient().and_then(|credentials| {
+            let id = collect::caller_account(self.caller, &credentials, &config.home_region)?;
+            Ok(Account { id, credentials })
+        });
+        let own = match own {
+            Ok(own) => own,
+            Err(e) => {
+                self.own = self.access.own_failed(&e, profile);
+                if self.own.is_none() {
+                    unsure("the client's own credentials", &e);
+                }
+                return;
+            }
+        };
+        if let Some(org) = &config.organization {
+            match self.client.hub(self.caller, org, &mut self.access) {
+                Ok(hub) => self.hub = Some(hub),
+                Err(e) if self.access.hub.is_none() => self.not_assumed(Purpose::Organization, &org.role_arn, &e, true),
+                Err(e) => self
+                    .failed
+                    .push((Purpose::Organization, "the organization's accounts", e)),
+            }
+            let management = org.management_account();
+            if self.own.is_none() && !org.exclude.iter().any(|id| id == management) {
+                self.account(management);
+            }
+        } else if config.accounts.is_empty() {
+            self.accounts.insert(own.id.clone(), Some(own));
+        }
+        if self.own.is_none() {
+            self.bill();
+        }
+    }
+
+    /// Notes that `role` was not assumed; `own`: with the client's own credentials, not from the hub.
+    fn not_assumed(&mut self, purpose: Purpose, role: &str, e: &anyhow::Error, own: bool) {
+        let profile = self.client.config.profile.as_deref();
+        if cause(e, own, profile) == Cause::Unknown {
+            unsure(role, e);
+        }
+        if let Some(words) = self.access.not_assumed(purpose, role, e, own, profile) {
+            self.own = Some(words);
+        }
+    }
+
+    fn assumed(
+        &mut self,
+        purpose: Purpose,
+        role: &str,
+        credentials: Result<Credentials>,
+        own: bool,
+    ) -> Option<Credentials> {
+        match credentials {
+            Ok(credentials) => Some(credentials),
+            Err(e) => {
+                self.not_assumed(purpose, role, &e, own);
+                None
+            }
+        }
+    }
+
+    /// Account `id` as a run reads it: through its `[[accounts]]` role, else as the organization's, else with the
+    /// client's own credentials. `None` when it is not read, or its role was refused, which is noted once.
+    fn account(&mut self, id: &str) -> Option<Account> {
+        if let Some(known) = self.accounts.get(id) {
+            return known.clone();
+        }
+        let client = self.client;
+        let config = &client.config;
+        let credentials = if let Some(a) = config.accounts.iter().find(|a| a.id == id) {
+            let credentials = client.credentials.assume(&a.role_arn, a.external_id.as_deref());
+            Some((a.role_arn.clone(), credentials, true))
+        } else if let Some(org) = config
+            .organization
+            .as_ref()
+            .filter(|o| !o.exclude.iter().any(|x| x == id))
+        {
+            let role = org.member_role_arn(id);
+            let management = id == org.management_account();
+            let listed = self.hub.as_ref().map(|(_, accounts)| accounts.iter().any(|a| a == id));
+            if org.member_role.is_some() {
+                // Without a listing only the management account is known to be in the organization.
+                (management || listed == Some(true)).then(|| {
+                    let credentials = client.credentials.assume(&role, None);
+                    (role, credentials, true)
+                })
+            } else {
+                self.hub.as_ref().and_then(|(hub, _)| {
+                    if management {
+                        Some((org.role_arn.clone(), Ok(hub.credentials.clone()), true))
+                    } else {
+                        (listed == Some(true)).then(|| {
+                            let credentials = client.credentials.assume_from(&hub.credentials, &role);
+                            (role, credentials, false)
+                        })
+                    }
+                })
+            }
+        } else {
+            None
+        };
+        let (role, credentials, own) = credentials?;
+        let account = self
+            .assumed(Purpose::Account, &role, credentials, own)
+            .map(|credentials| Account {
+                id: id.to_string(),
+                credentials,
+            });
+        self.access.roles.insert(id.to_string(), role);
+        self.accounts.insert(id.to_string(), account.clone());
+        account
+    }
+
+    /// The bill, through the role a run reads it through (`Client::payer`).
+    fn bill(&mut self) {
+        let client = self.client;
+        let Some(c) = &client.config.cur else { return };
+        let payer = match &c.role_arn {
+            Some(role) => {
+                let credentials = client.credentials.assume(role, c.external_id.as_deref());
+                self.access.bill = Some(role.clone());
+                self.assumed(Purpose::Bill, role, credentials, true)
+                    .map(|credentials| Account {
+                        id: c.account.clone(),
+                        credentials,
+                    })
+            }
+            None => {
+                let account = self.account(&c.account);
+                self.access.bill = self.access.roles.get(&c.account).cloned();
+                // An excluded management account's bill is still read through the hub, when the hub reads.
+                let hub = client
+                    .config
+                    .organization
+                    .as_ref()
+                    .filter(|o| o.member_role.is_none() && o.management_account() == c.account)
+                    .and(self.hub.as_ref());
+                match (account, hub) {
+                    (Some(account), _) => Some(account),
+                    (None, Some((hub, _))) => {
+                        self.access.bill = self.access.hub.clone();
+                        Some(hub.clone())
+                    }
+                    (None, None) => {
+                        // Said already when its role was refused, or when the hub did not answer.
+                        let listed = self.hub.is_some() || client.config.organization.is_none();
+                        if listed && !self.accounts.contains_key(&c.account) {
+                            log::warn(
+                                "the bill will not be read: the payer account is not among the accounts read; set \
+                                 [cur] role_arn",
+                                &[("account", c.account.clone())],
+                            );
+                        }
+                        None
+                    }
+                }
+            }
+        };
+        let Some(payer) = payer else { return };
+        let settings = Client::cur_settings(c, self.now, BILL_TIMEOUT);
+        if let Err(e) = collect::cur::check(self.caller, &payer, &settings) {
+            self.failed.push((Purpose::Bill, "the bill", e));
+        }
+    }
+}
+
+/// One refusal in plain words: what was refused, what it is for, and what to change. `None` for the client's own
+/// credentials, whose words say how to renew them. `management`: the organization's management account.
+fn words(p: &Problem, management: Option<&str>) -> Option<String> {
+    let account = p.account_id.as_deref()?;
+    // The check asks for no other account than these two.
+    let this = if management == Some(account) {
+        "the management account"
+    } else {
+        "the payer account"
+    };
+    let role = p.role.as_deref();
+    Some(match (p.kind, p.purpose?) {
+        (Kind::Credentials, _) => return None,
+        (Kind::AssumeRole, purpose) => format!(
+            "AWS refused the role {}, which {} (account {account}): check that the role exists, that its trust policy \
+             lets the client in, and that the client may call sts:AssumeRole on it",
+            role?,
+            match purpose {
+                Purpose::Organization => "lists the organization's accounts".to_string(),
+                Purpose::Account => format!("reads {this}"),
+                Purpose::Bill => "reads the bill".to_string(),
+            }
+        ),
+        (Kind::Permission, purpose) => format!(
+            "AWS refused {} to {} (account {account}), which {} needs: allow it in the role's policy",
+            p.action.as_deref()?,
+            role.unwrap_or("the client's own credentials"),
+            match purpose {
+                Purpose::Organization => "listing the organization's accounts".to_string(),
+                Purpose::Account => format!("reading {this}"),
+                Purpose::Bill => "reading the bill".to_string(),
+            }
+        ),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::access::OwnCredentials;
+    use crate::aws::credentials::{CredentialSource, Roles};
+    use crate::aws::{HttpRequest, HttpResponse, Transport};
+    use crate::run::{Bill, Turn};
+    use anyhow::{anyhow, bail};
+    use std::sync::{Arc, Mutex};
+
+    const MANAGEMENT: &str = "111122223333";
+    const MEMBER: &str = "444455556666";
+    const HUB: &str = "arn:aws:iam::111122223333:role/qloudpulse-collect";
+    const READER: &str = "arn:aws:iam::111122223333:role/reader";
+    const MEMBER_READER: &str = "arn:aws:iam::444455556666:role/reader";
+    const OTHER: &str = "arn:aws:iam::111122223333:role/something-else";
+    const BILL: &str = "arn:aws:iam::123456789012:role/bill";
+
+    /// What fails, changed while a test runs, and what was asked for.
+    #[derive(Clone, Default)]
+    struct World(Arc<Mutex<State>>);
+    #[derive(Default)]
+    struct State {
+        /// `ambient` fails with this text.
+        own: Option<&'static str>,
+        /// Roles refused, and roles that cannot be asked for since the network is down.
+        refused: Vec<&'static str>,
+        unreachable: Vec<&'static str>,
+        /// An operation AWS refuses, one it answers with another error, one whose call never gets through.
+        denied: Option<&'static str>,
+        invalid: Option<&'static str>,
+        offline: Option<&'static str>,
+        /// Why a query fails.
+        query: Option<&'static str>,
+        roles: Vec<String>,
+        calls: Vec<String>,
+        sql: Vec<String>,
+    }
+
+    impl World {
+        fn set(&self, f: impl FnOnce(&mut State)) {
+            f(&mut self.0.lock().unwrap());
+        }
+        fn called(&self, operation: &str) -> usize {
+            let state = self.0.lock().unwrap();
+            state.calls.iter().filter(|c| c.as_str() == operation).count()
+        }
+        fn roles(&self) -> Vec<String> {
+            self.0.lock().unwrap().roles.clone()
+        }
+    }
+
+    impl Roles for World {
+        fn ambient(&self) -> Result<Credentials> {
+            match self.0.lock().unwrap().own {
+                Some(text) => Err(anyhow!(text).context(OwnCredentials)),
+                None => Ok(Credentials::new("own", "s", None, None, "fake")),
+            }
+        }
+        fn assume(&self, _: Option<&Credentials>, role: &str, _: Option<&str>) -> Result<Credentials> {
+            let mut state = self.0.lock().unwrap();
+            state.roles.push(role.to_string());
+            if state.unreachable.contains(&role) {
+                bail!("dispatch failure");
+            }
+            if state.refused.contains(&role) {
+                bail!("unhandled error (AccessDenied): arn:aws:sts::111122223333:assumed-role/x/jane@example.com");
+            }
+            Ok(Credentials::new("role", "s", None, None, "fake"))
+        }
+    }
+
+    impl Transport for World {
+        fn send(&self, r: &HttpRequest) -> Result<HttpResponse> {
+            let mut state = self.0.lock().unwrap();
+            let body = String::from_utf8_lossy(&r.body).into_owned();
+            let target = r.headers.iter().find(|(k, _)| k == "x-amz-target").map(|(_, v)| v);
+            let operation = match target {
+                Some(t) => t.rsplit('.').next().unwrap().to_string(),
+                None => body
+                    .split('&')
+                    .find_map(|p| p.strip_prefix("Action="))
+                    .unwrap_or("")
+                    .to_string(),
+            };
+            state.calls.push(operation.clone());
+            let op = Some(operation.as_str());
+            if state.offline == op {
+                bail!("io: Connection refused");
+            }
+            let (status, body) = if state.denied == op {
+                (
+                    400,
+                    r#"{"__type":"AccessDeniedException","Message":"assumed-role/x/jane may not"}"#.to_string(),
+                )
+            } else if state.invalid == op {
+                (400, r#"{"__type":"InvalidRequestException"}"#.to_string())
+            } else {
+                let answer = match operation.as_str() {
+                    "GetCallerIdentity" => {
+                        "<R><GetCallerIdentityResult><Account>111122223333</Account></GetCallerIdentityResult></R>"
+                            .into()
+                    }
+                    "ListAccounts" => serde_json::json!({"Accounts": [
+                        {"Id": MANAGEMENT, "State": "ACTIVE"}, {"Id": MEMBER, "State": "ACTIVE"}]})
+                    .to_string(),
+                    "StartQueryExecution" => {
+                        let sql = serde_json::from_str::<serde_json::Value>(&body).unwrap()["QueryString"].clone();
+                        state.sql.push(sql.as_str().unwrap().to_string());
+                        r#"{"QueryExecutionId":"q1"}"#.into()
+                    }
+                    "GetQueryExecution" => {
+                        let (s, reason) = state.query.map_or(("SUCCEEDED", ""), |r| ("FAILED", r));
+                        serde_json::json!({"QueryExecution": {"Status": {"State": s, "StateChangeReason": reason}}})
+                            .to_string()
+                    }
+                    _ if target.is_some() || r.method == "GET" => "{}".into(),
+                    _ => "<R/>".into(),
+                };
+                (200, answer)
+            };
+            Ok(HttpResponse {
+                status,
+                headers: vec![],
+                body: body.into(),
+            })
+        }
+    }
+
+    /// The organization of the user who asked for this: a role of their own in every account, and a payer account
+    /// that is the management account.
+    const ORGANIZATION: &str =
+        "[organization]\nrole_arn = \"arn:aws:iam::111122223333:role/qloudpulse-collect\"\nmember_role = \"reader\"\n";
+    const CUR: &str = "[cur]\naccount = \"111122223333\"\n";
+
+    fn client(dir: &std::path::Path, world: &World, more: &str) -> Client {
+        let text =
+            format!("source_id = \"main\"\nregions = [\"eu-west-1\"]\ncarbon = false\n{more}\n[run]\ndaily_hour = 0\n");
+        let mut config: crate::config::Config = toml::from_str(&text).unwrap();
+        config.check().unwrap();
+        config.output_dir = dir.join("bundles");
+        config.work_dir = dir.join("work");
+        config.key_file = dir.join("key");
+        config.view_token_file = dir.join("view-token");
+        crate::pseudonym::Pseudonymizer::create_key(&config.key_file).unwrap();
+        crate::view_token::ViewToken::create(&config.view_token_file).unwrap();
+        Client {
+            credentials: CredentialSource::from_roles(Box::new(world.clone())),
+            config,
+            config_bytes: text.into_bytes(),
+            transport: Box::new(world.clone()),
+            force_daily: false,
+            progress: None,
+            organization: Default::default(),
+            access: Default::default(),
+            missing: Default::default(),
+        }
+    }
+
+    fn at(s: &str) -> Timestamp {
+        s.parse().unwrap()
+    }
+
+    /// The check with `more` in the config: whether `run` may start, and the problems the report would carry.
+    fn check(world: &World, more: &str) -> (bool, Vec<Problem>) {
+        let dir = tempfile::tempdir().unwrap();
+        let client = client(dir.path(), world, more);
+        let passed = client.check_access(at("2026-11-26T17:40:00Z")).is_ok();
+        let access = client.access.lock().unwrap().take();
+        assert_eq!(access.is_none(), passed, "only a refusal is reported");
+        let problems = access.map(|a| a.problems).unwrap_or_default();
+        assert!(!serde_json::to_string(&problems).unwrap().contains("jane"));
+        (passed, problems)
+    }
+
+    fn org_and_bill() -> String {
+        format!("{ORGANIZATION}{CUR}")
+    }
+
+    #[test]
+    fn all_there_passes_with_an_explain_and_asks_no_other_member() {
+        let world = World::default();
+        assert_eq!(check(&world, &org_and_bill()), (true, vec![]));
+        assert_eq!(
+            world.roles(),
+            [HUB, READER],
+            "the management account's role once, the member's never"
+        );
+        let sql = world.0.lock().unwrap().sql.clone();
+        assert_eq!(sql.len(), 1);
+        assert!(
+            sql[0].starts_with("EXPLAIN SELECT ") && sql[0].contains("'2026-11'"),
+            "{sql:?}"
+        );
+    }
+
+    #[test]
+    fn a_refused_hub_stops_the_start_and_every_problem_is_found() {
+        let world = World::default();
+        world.set(|s| s.refused = vec![HUB, READER]);
+        let (passed, problems) = check(&world, &org_and_bill());
+        assert!(!passed);
+        let got: Vec<_> = problems
+            .iter()
+            .map(|p| (p.purpose.unwrap(), p.role.as_deref()))
+            .collect();
+        assert_eq!(
+            got,
+            [(Purpose::Organization, Some(HUB)), (Purpose::Account, Some(READER))]
+        );
+        assert!(words(&problems[0], Some(MANAGEMENT)).unwrap().contains(&format!(
+            "AWS refused the role {HUB}, which lists the organization's accounts (account {MANAGEMENT})"
+        )));
+        assert!(
+            words(&problems[1], Some(MANAGEMENT))
+                .unwrap()
+                .contains("which reads the management account")
+        );
+    }
+
+    #[test]
+    fn a_refused_listing_stops_the_start() {
+        let world = World::default();
+        world.set(|s| s.denied = Some("ListAccounts"));
+        let (passed, problems) = check(&world, ORGANIZATION);
+        assert!(!passed);
+        assert_eq!(problems.len(), 1);
+        assert_eq!(problems[0].action.as_deref(), Some("organizations:ListAccounts"));
+        assert!(
+            words(&problems[0], Some(MANAGEMENT))
+                .unwrap()
+                .contains(&format!("AWS refused organizations:ListAccounts to {HUB}"))
+        );
+    }
+
+    #[test]
+    fn the_management_accounts_role_is_the_one_a_run_reads_it_through() {
+        let world = World::default();
+        world.set(|s| s.refused = vec![READER]);
+        let (passed, problems) = check(&world, ORGANIZATION);
+        assert!(!passed);
+        assert_eq!(problems[0].role.as_deref(), Some(READER));
+        // Left out, its role is not asked for; nor beside an [[accounts]] entry, which wins.
+        assert!(check(&world, &format!("{ORGANIZATION}exclude = [\"{MANAGEMENT}\"]\n")).0);
+        let named = format!("{ORGANIZATION}[[accounts]]\nid = \"{MANAGEMENT}\"\nrole_arn = \"{OTHER}\"\n");
+        assert!(check(&world, &named).0);
+        world.set(|s| s.refused = vec![OTHER]);
+        let (passed, problems) = check(&world, &named);
+        assert!(!passed);
+        assert_eq!(problems[0].role.as_deref(), Some(OTHER));
+        // Without member_role the hub reads it, and no other role is asked for.
+        let world = World::default();
+        let hub_reads = ORGANIZATION.replace("member_role = \"reader\"\n", "");
+        assert!(check(&world, &format!("{hub_reads}{CUR}")).0);
+        assert_eq!(world.roles(), [HUB]);
+        // Excluded too, the bill is still read through the hub.
+        assert!(check(&world, &format!("{hub_reads}exclude = [\"{MANAGEMENT}\"]\n{CUR}")).0);
+        assert_eq!(world.called("StartQueryExecution"), 2);
+    }
+
+    #[test]
+    fn a_refused_bill_role_stops_the_start() {
+        let world = World::default();
+        world.set(|s| s.refused = vec![BILL]);
+        let cur = "[cur]\naccount = \"123456789012\"\nrole_arn = \"arn:aws:iam::123456789012:role/bill\"\n";
+        let (passed, problems) = check(&world, &format!("{ORGANIZATION}{cur}"));
+        assert!(!passed);
+        assert_eq!((problems.len(), problems[0].purpose), (1, Some(Purpose::Bill)));
+        assert!(
+            words(&problems[0], Some(MANAGEMENT))
+                .unwrap()
+                .contains("which reads the bill")
+        );
+        // The payer is a member account, read through its own role.
+        world.set(|s| s.refused = vec![MEMBER_READER]);
+        let (passed, problems) = check(&world, &format!("{ORGANIZATION}[cur]\naccount = \"{MEMBER}\"\n"));
+        assert!(!passed);
+        assert!(
+            words(&problems[0], Some(MANAGEMENT))
+                .unwrap()
+                .contains("which reads the payer account")
+        );
+    }
+
+    #[test]
+    fn a_refused_bill_permission_stops_the_start() {
+        for (denied, query, action) in [
+            (Some("StartQueryExecution"), None, Some("athena:StartQueryExecution")),
+            (Some("GetQueryResults"), None, Some("athena:GetQueryResults")),
+            (
+                None,
+                Some("jane@example.com is not authorized to perform: glue:GetTable on resource: x"),
+                Some("glue:GetTable"),
+            ),
+            (
+                None,
+                Some("Access denied when writing output to url: s3://results/x"),
+                Some("s3:PutObject"),
+            ),
+            // No IAM action to name, so none in the report either.
+            (None, Some("Insufficient Lake Formation permission(s) on cur2"), None),
+        ] {
+            let world = World::default();
+            world.set(|s| (s.denied, s.query) = (denied, query));
+            let (passed, problems) = check(&world, &org_and_bill());
+            assert!(!passed, "{denied:?} {query:?}");
+            assert_eq!(problems.first().and_then(|p| p.action.as_deref()), action);
+            if let Some(p) = problems.first() {
+                assert_eq!((p.purpose, p.role.as_deref()), (Some(Purpose::Bill), Some(READER)));
+            }
+        }
+    }
+
+    #[test]
+    fn the_clients_own_credentials_missing_or_expired_stop_the_start() {
+        let world = World::default();
+        world.set(|s| s.own = Some("UnauthorizedException: Session token not found or invalid"));
+        let (passed, problems) = check(&world, &org_and_bill());
+        assert!(!passed);
+        assert_eq!((problems.len(), problems[0].kind), (1, Kind::Credentials));
+        assert!(
+            world.roles().is_empty(),
+            "no role is tried with credentials that failed"
+        );
+        // With no role in the config too: a run reads the credentials' own account.
+        assert!(!check(&world, "").0);
+        world.set(|s| s.own = Some("the credential provider was not enabled"));
+        assert!(!check(&world, "").0);
+    }
+
+    #[test]
+    fn what_is_not_a_refusal_never_stops_the_start() {
+        let sets: [fn(&mut State); 9] = [
+            |s| s.own = Some("dispatch failure"),
+            |s| s.offline = Some("GetCallerIdentity"),
+            |s| s.unreachable = vec![HUB],
+            |s| s.unreachable = vec![HUB, READER],
+            |s| s.offline = Some("ListAccounts"),
+            |s| s.offline = Some("StartQueryExecution"),
+            // Athena's answer for a workgroup or a results location that is not there.
+            |s| s.invalid = Some("StartQueryExecution"),
+            |s| s.query = Some("TABLE_NOT_FOUND: line 1:15"),
+            // The account that is no one's payer: a run warns about it and goes on.
+            |s| s.refused = vec![MEMBER_READER],
+        ];
+        for (i, set) in sets.into_iter().enumerate() {
+            let world = World::default();
+            world.set(set);
+            assert_eq!(check(&world, &org_and_bill()), (true, vec![]), "{i}");
+        }
+        // A refusal beside it still does.
+        let world = World::default();
+        world.set(|s| (s.unreachable, s.refused) = (vec![HUB], vec![READER]));
+        assert!(!check(&world, &org_and_bill()).0);
+        // A payer no run reads is a mistake in the config, not a refusal.
+        assert!(check(&World::default(), "[cur]\naccount = \"123456789012\"\n").0);
+    }
+
+    #[test]
+    fn a_window_collected_already_is_checked_all_the_same() {
+        let dir = tempfile::tempdir().unwrap();
+        let world = World::default();
+        let client = client(dir.path(), &world, &org_and_bill());
+        let now = at("2026-11-26T17:40:00Z");
+        std::fs::create_dir_all(&client.config.output_dir).unwrap();
+        client.mark_packed(&client.bundle_path(now)).unwrap();
+        world.set(|s| s.denied = Some("StartQueryExecution"));
+        assert!(client.check_access(now).is_err());
+        let calls = world.0.lock().unwrap().calls.len();
+        assert!(matches!(client.turn(now).unwrap(), Turn::AlreadyCollected(_)));
+        assert_eq!(
+            world.0.lock().unwrap().calls.len(),
+            calls,
+            "the turn itself asks AWS nothing"
+        );
+    }
+
+    #[test]
+    fn a_refusal_in_a_later_cycle_is_marked_and_the_rest_is_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let world = World::default();
+        let client = client(dir.path(), &world, &org_and_bill());
+        client.check_access(at("2026-11-26T22:40:00Z")).unwrap();
+        assert!(matches!(
+            client.turn(at("2026-11-26T22:40:00Z")).unwrap(),
+            Turn::Packed(_)
+        ));
+        assert!(client.missing().lines().is_empty());
+        assert_eq!(client.missing().bill, Bill::NotDue);
+
+        // The management account's role is taken away: the member is still read and the bundle packed.
+        world.set(|s| s.refused = vec![READER]);
+        let Turn::Packed(bundle) = client.turn(at("2026-11-26T23:05:00Z")).unwrap() else {
+            panic!("collected")
+        };
+        assert_eq!(crate::bundle::read_manifest(&bundle).unwrap().accounts, [MEMBER]);
+        assert_eq!(
+            client.missing().lines(),
+            [format!(
+                "the management account {MANAGEMENT}: {READER} could not be assumed"
+            )]
+        );
+        // The daily run, with the role back and the bill refused.
+        world.set(|s| (s.refused, s.denied) = (vec![], Some("StartQueryExecution")));
+        assert!(matches!(
+            client.turn(at("2026-11-27T00:05:00Z")).unwrap(),
+            Turn::Packed(_)
+        ));
+        let lines = client.missing().lines();
+        assert_eq!(lines.len(), 1);
+        assert!(
+            lines[0].starts_with(&format!("the bill of {MANAGEMENT}: ")),
+            "{lines:?}"
+        );
+        // Right again: nothing carried over.
+        world.set(|s| s.denied = None);
+        client.turn(at("2026-11-27T01:05:00Z")).unwrap();
+        assert!(client.missing().lines().is_empty());
+
+        // The hub refused, with an account of its own in the config: that one is read, the organization is missing.
+        let named = format!("{ORGANIZATION}[[accounts]]\nid = \"{MEMBER}\"\nrole_arn = \"{MEMBER_READER}\"\n");
+        let dir = tempfile::tempdir().unwrap();
+        let client = super::tests::client(dir.path(), &world, &named);
+        world.set(|s| s.refused = vec![HUB]);
+        client.turn(at("2026-11-27T02:05:00Z")).unwrap();
+        assert!(client.missing().lines()[0].starts_with("the organization's accounts"));
+        // With nothing left to read the cycle fails, which the loop logs and goes on from.
+        world.set(|s| s.refused = vec![HUB, MEMBER_READER]);
+        assert!(client.turn(at("2026-11-27T03:05:00Z")).is_err());
+    }
+}
