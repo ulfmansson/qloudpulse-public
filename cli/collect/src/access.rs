@@ -82,7 +82,14 @@ pub fn cause(e: &anyhow::Error, own: bool, profile: Option<&str>) -> Cause {
         "provider timed out",
         "response error",
         "TooManyRequests",
+        "RequestLimitExceeded",
         "Throttl",
+        // AWS's own failures, and an identity provider's: they pass.
+        "InternalError",
+        "InternalFailure",
+        "InternalServer",
+        "ServiceUnavailable",
+        "IDPCommunicationError",
     ];
     if says(e, &unreachable) {
         return Cause::Unknown;
@@ -145,6 +152,8 @@ pub struct Access {
     pub quiet: bool,
     /// Something failed for another reason than access, so an empty list does not say that nothing is missing.
     pub unknown: bool,
+    /// A bill query was refused in words that name no IAM action, as Lake Formation does: nothing to put in the report.
+    pub unnamed: bool,
     /// The run got through its reading, whatever was refused on the way.
     pub finished: bool,
     /// The run read the daily parts too (the bill, the forecast, carbon).
@@ -229,13 +238,21 @@ impl Access {
             };
             self.tried.insert((purpose, r.account.clone(), op.iam_action.clone()));
             let refused = r.error_code.as_deref().is_some_and(|c| REFUSED.contains(&c));
-            let named = named_action(&r.response.body);
-            let action = match named {
-                Some(named) if refused => named,
-                None if refused => op.iam_action.clone(),
-                // The query ran, and failed on what Athena could not read for the caller.
-                Some(named) if r.operation == "GetQueryExecution" => named,
-                _ => continue,
+            let action = if refused {
+                named_action(&r.response.body).unwrap_or_else(|| op.iam_action.clone())
+            } else if r.operation == "GetQueryExecution" {
+                // The query ran, and failed on what Athena could not read or write for the caller.
+                match refused_query(&r.response.body) {
+                    Some(Some(action)) => action,
+                    Some(None) => {
+                        self.unnamed = true;
+                        self.unknown = true;
+                        continue;
+                    }
+                    None => continue,
+                }
+            } else {
+                continue;
             };
             let account_id = match role {
                 Some(role) => role_account(role),
@@ -274,6 +291,28 @@ fn named_action(body: &str) -> Option<String> {
     })
     .captures(body)
     .map(|c| c[1].to_string())
+}
+
+/// Whether a query failed for want of access, and the IAM action to allow when its answer says or means one.
+fn refused_query(body: &str) -> Option<Option<String>> {
+    if let Some(named) = named_action(body) {
+        return Some(Some(named));
+    }
+    let says = |words: &[&str]| words.iter().any(|w| body.contains(w));
+    if says(&["Access denied when writing output"]) {
+        return Some(Some("s3:PutObject".into()));
+    }
+    if says(&["Permission denied on S3 path"]) {
+        return Some(Some("s3:GetObject".into()));
+    }
+    says(&[
+        "Insufficient Lake Formation permission",
+        "Insufficient permissions",
+        "AccessDenied",
+        "Access Denied",
+        "Access denied",
+    ])
+    .then_some(None)
 }
 
 fn role_re() -> &'static Regex {
@@ -424,6 +463,8 @@ mod tests {
         assert_eq!(cause(&refused, true, None), Cause::Refused);
         assert_eq!(cause(&own("dispatch failure"), true, None), Cause::Unknown);
         assert_eq!(cause(&anyhow!("dispatch failure"), true, None), Cause::Unknown);
+        // AWS's own failure passes, whatever was being read.
+        assert_eq!(cause(&own("InternalFailure"), true, None), Cause::Unknown);
         // The hub's session ran out, which is not the client's own sign-in.
         assert_eq!(cause(&anyhow!("ExpiredToken"), false, None), Cause::Unknown);
     }
@@ -534,6 +575,37 @@ mod tests {
             ]
         );
         assert!(!serde_json::to_string(&access.problems).unwrap().contains("jane"));
+    }
+
+    #[test]
+    fn a_failed_query_says_what_it_was_refused() {
+        let failed = |reason: &str| {
+            let mut access = Access::default();
+            let body =
+                format!(r#"{{"QueryExecution":{{"Status":{{"State":"FAILED","StateChangeReason":"{reason}"}}}}}}"#);
+            let record = record("aws-cur-collect", "athena", "GetQueryExecution", None, &body);
+            access.refused_calls(&[record], CallPlan::embedded());
+            let action = access.problems.first().and_then(|p| p.action.clone());
+            (action, access.unnamed)
+        };
+        let action = |a: &str| (Some(a.to_string()), false);
+        assert_eq!(
+            failed("Insufficient permissions: x is not authorized to perform: glue:GetTable on resource: y"),
+            action("glue:GetTable")
+        );
+        assert_eq!(
+            failed("Access denied when writing output to url: s3://results/x.txt"),
+            action("s3:PutObject")
+        );
+        assert_eq!(
+            failed("Permission denied on S3 path: s3://export/x.parquet"),
+            action("s3:GetObject")
+        );
+        assert_eq!(
+            failed("Insufficient Lake Formation permission(s) on cur2"),
+            (None, true)
+        );
+        assert_eq!(failed("TABLE_NOT_FOUND: line 1:15: no such table"), (None, false));
     }
 
     #[test]

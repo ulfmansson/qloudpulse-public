@@ -36,6 +36,39 @@ pub struct Client {
     pub organization: std::sync::Mutex<Option<OrganizationOutcome>>,
     /// What the last collection lacked, until [`crate::access_report`] takes it.
     pub access: std::sync::Mutex<Option<Access>>,
+    /// What the last collection went on without though a whole run depends on it.
+    pub missing: std::sync::Mutex<Missing>,
+}
+
+/// What a collection went on without though a whole run depends on it: the organization's listing, its management
+/// account, the bill. The bundle is packed and delivered all the same, and the cycle counts as incomplete. The lines
+/// are for the log and the local UI only: they may hold an error's text.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct Missing {
+    pub accounts: Vec<String>,
+    pub bill: Bill,
+}
+
+/// Whether a collection read the bill.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub enum Bill {
+    /// It did not try: no `[cur]`, or another hour than the daily one.
+    #[default]
+    NotDue,
+    Read,
+    /// It tried and could not; why, as a line.
+    Missing(String),
+}
+
+impl Missing {
+    /// One line for each thing missing; none when the collection is complete.
+    pub fn lines(&self) -> Vec<String> {
+        let mut lines = self.accounts.clone();
+        if let Bill::Missing(line) = &self.bill {
+            lines.push(line.clone());
+        }
+        lines
+    }
 }
 
 /// `AWS_ENDPOINT_URL`, as the AWS SDKs (and aws-config, for STS) honour it: everything goes there instead of AWS.
@@ -148,8 +181,8 @@ impl Client {
 
     /// The same reading as [`Client::collect`], kept in memory: the local UI's sample never touches the disk.
     pub fn collect_in_memory(&self, now: Timestamp) -> Result<(SnapshotMeta, Vec<crate::record::Record>)> {
-        let mut caller = Caller::new(CallPlan::embedded(), self.transport.as_ref(), self.config.options());
-        caller.endpoint = endpoint();
+        let caller = self.caller();
+        self.set_missing(Missing::default());
         let mut access = Access::default();
         let read = self.read(&caller, now, &mut access);
         let records = caller.into_records();
@@ -160,6 +193,25 @@ impl Client {
             *last = Some(access);
         }
         Ok((read?, records))
+    }
+
+    pub(crate) fn caller(&self) -> Caller<'_> {
+        let mut caller = Caller::new(CallPlan::embedded(), self.transport.as_ref(), self.config.options());
+        caller.endpoint = endpoint();
+        // A unit test's network that is down does not wait between its retries.
+        if cfg!(test) {
+            caller.backoff = std::time::Duration::ZERO;
+        }
+        caller
+    }
+
+    fn set_missing(&self, missing: Missing) {
+        *self.missing.lock().unwrap_or_else(|e| e.into_inner()) = missing;
+    }
+
+    /// What the last collection went on without (see [`Missing`]).
+    pub fn missing(&self) -> Missing {
+        self.missing.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
     /// Notes that the client's own credentials failed, in `words` first and as AWS put it after.
@@ -192,8 +244,7 @@ impl Client {
     /// accounts, each account's role, and the bill's own role. Only calls AWS does not charge for, and nothing is sent
     /// to qloudpulse: a report of this would clear what a run found missing.
     pub fn check(&self) -> Check {
-        let mut caller = Caller::new(CallPlan::embedded(), self.transport.as_ref(), self.config.options());
-        caller.endpoint = endpoint();
+        let caller = self.caller();
         let mut access = Access::default();
         access.quiet = true;
         let reached = self.reach(&caller, &mut access);
@@ -377,6 +428,21 @@ impl Client {
         // At least one account can be read. The ones that cannot are in the report of missing access.
         #[cfg(feature = "upload")]
         crate::setup::reached(&self.config, crate::setup::Step::RoleWorks);
+        let mut missing = Missing::default();
+        if let Some(org) = &self.config.organization {
+            let management = org.management_account();
+            if organization.is_none() {
+                missing.accounts.push(format!(
+                    "the organization's accounts: {} did not list them",
+                    org.role_arn
+                ));
+            } else if !org.exclude.iter().any(|x| x == management) && !accounts.iter().any(|a| a.id == management) {
+                missing.accounts.push(format!(
+                    "the management account {management}: {} could not be assumed",
+                    org.member_role_arn(management)
+                ));
+            }
+        }
         let regions = match &self.config.regions {
             Some(r) => r.clone(),
             None => collect::enabled_regions(caller, &accounts[0], home).context("listing enabled regions")?,
@@ -405,6 +471,7 @@ impl Client {
                 Err(e) => {
                     self.no_payer(c, &e, access);
                     failures.push(format!("{} {} cur: {e:#}", c.account, c.region));
+                    missing.bill = Bill::Missing(format!("the bill of {}: {e:#}", c.account));
                 }
                 Ok(payer) => {
                     access.bill = match &c.role_arn {
@@ -417,6 +484,7 @@ impl Client {
                     match self.read_bill(caller, c, &payer, now) {
                         Ok((cur, rows)) => {
                             outcome.cur = Some(cur);
+                            missing.bill = Bill::Read;
                             self.at(Phase::Reading("the resources on the bill"));
                             let today = now.to_zoned_datetime(jiff::tz::TimeZone::UTC).date().to_string();
                             for account in &accounts {
@@ -431,6 +499,7 @@ impl Client {
                                 &[("account", c.account.clone()), ("error", format!("{e:#}"))],
                             );
                             failures.push(format!("{} {} cur: {e:#}", c.account, c.region));
+                            missing.bill = Bill::Missing(format!("the bill of {}: {e:#}", c.account));
                         }
                     }
                     if c.forecast {
@@ -453,6 +522,7 @@ impl Client {
         }
         outcome.failures.splice(0..0, failures);
         outcome.organization = organization;
+        self.set_missing(missing);
         Ok(SnapshotMeta {
             tool_version: env!("CARGO_PKG_VERSION").into(),
             call_plan_version: CallPlan::embedded().version.clone(),
@@ -495,43 +565,13 @@ impl Client {
         access: &mut Access,
     ) -> Result<(OrganizationOutcome, Option<Account>)> {
         let management = org.management_account().to_string();
-        let hub = Account {
-            id: management.clone(),
-            credentials: self
-                .credentials
-                .assume(&org.role_arn, None)
-                .context("assuming the organization's hub role")?,
-        };
-        access.hub = Some(org.role_arn.clone());
-        let pages = caller
-            .call(
-                "aws-organization",
-                &hub,
-                &self.config.home_region,
-                "organizations",
-                "ListAccounts",
-                serde_json::json!({}),
-            )
-            .context("listing the organization's accounts")?;
+        let (hub, listed) = self.hub(caller, org, access)?;
         let mut outcome = OrganizationOutcome {
             management_account: management.clone(),
             member_role: org.member_role.clone(),
+            accounts: listed,
             ..OrganizationOutcome::default()
         };
-        for page in &pages {
-            let crate::body::Body::Json(answer) = page else {
-                continue;
-            };
-            for a in answer["Accounts"].as_array().into_iter().flatten() {
-                // `Status` is deprecated for `State`; either says ACTIVE for an account that can be read.
-                let active = ["State", "Status"].iter().any(|k| a[*k].as_str() == Some("ACTIVE"));
-                if let Some(id) = a["Id"].as_str().filter(|_| active)
-                    && !outcome.accounts.iter().any(|x| x == id)
-                {
-                    outcome.accounts.push(id.to_string());
-                }
-            }
-        }
         let own_role = org.member_role.is_some();
         let mut no_credentials = false;
         for id in &outcome.accounts {
@@ -603,6 +643,50 @@ impl Client {
         Ok((outcome, (!own_role).then_some(hub)))
     }
 
+    /// Assumes the organization's hub role and pages through `ListAccounts`: the hub, and the active accounts.
+    /// `access.hub` is set once the role is assumed, so an error before it is the role's, and one after the listing's.
+    pub(crate) fn hub(
+        &self,
+        caller: &Caller,
+        org: &OrganizationConfig,
+        access: &mut Access,
+    ) -> Result<(Account, Vec<String>)> {
+        let hub = Account {
+            id: org.management_account().to_string(),
+            credentials: self
+                .credentials
+                .assume(&org.role_arn, None)
+                .context("assuming the organization's hub role")?,
+        };
+        access.hub = Some(org.role_arn.clone());
+        let pages = caller
+            .call(
+                "aws-organization",
+                &hub,
+                &self.config.home_region,
+                "organizations",
+                "ListAccounts",
+                serde_json::json!({}),
+            )
+            .context("listing the organization's accounts")?;
+        let mut listed: Vec<String> = Vec::new();
+        for page in &pages {
+            let crate::body::Body::Json(answer) = page else {
+                continue;
+            };
+            for a in answer["Accounts"].as_array().into_iter().flatten() {
+                // `Status` is deprecated for `State`; either says ACTIVE for an account that can be read.
+                let active = ["State", "Status"].iter().any(|k| a[*k].as_str() == Some("ACTIVE"));
+                if let Some(id) = a["Id"].as_str().filter(|_| active)
+                    && !listed.iter().any(|x| x == id)
+                {
+                    listed.push(id.to_string());
+                }
+            }
+        }
+        Ok((hub, listed))
+    }
+
     fn read_bill(
         &self,
         caller: &Caller,
@@ -610,7 +694,17 @@ impl Client {
         payer: &Account,
         now: Timestamp,
     ) -> Result<(collect::cur::CurOutcome, Vec<collect::cur::BillRow>)> {
-        let settings = collect::cur::CurSettings {
+        let settings = Self::cur_settings(c, now, collect::cur::QUERY_TIMEOUT);
+        log::info("reading the bill", &[("periods", settings.periods.join(","))]);
+        collect::cur::collect(caller, payer, &settings)
+    }
+
+    pub(crate) fn cur_settings(
+        c: &crate::config::CurConfig,
+        now: Timestamp,
+        timeout: std::time::Duration,
+    ) -> collect::cur::CurSettings {
+        collect::cur::CurSettings {
             region: c.region.clone(),
             workgroup: c.workgroup.clone(),
             database: c.database.clone(),
@@ -618,9 +712,8 @@ impl Client {
             scope_tag_keys: c.scope_tag_keys.clone(),
             periods: collect::cur::periods(now, c.periods_back),
             first_poll: std::time::Duration::from_secs(1),
-        };
-        log::info("reading the bill", &[("periods", settings.periods.join(","))]);
-        collect::cur::collect(caller, payer, &settings)
+            timeout,
+        }
     }
 
     pub fn pseudonyms(&self) -> Result<Pseudonymizer> {
@@ -667,6 +760,16 @@ impl Client {
             .with_context(|| format!("raw snapshot kept in {}", snapshot.dir.display()))?;
         // Before delivering, which may delete the bundle.
         self.mark_packed(&bundle)?;
+        let missing = self.missing().lines();
+        if !missing.is_empty() {
+            log::error(
+                "cycle incomplete",
+                &[
+                    ("bundle", bundle.display().to_string()),
+                    ("missing", missing.join("; ")),
+                ],
+            );
+        }
         if !self.config.run.keep_raw {
             std::fs::remove_dir_all(&snapshot.dir).with_context(|| format!("removing {}", snapshot.dir.display()))?;
         }
@@ -750,7 +853,7 @@ impl Client {
             let started = Timestamp::now();
             last = Some(started);
             if let Err(e) = self.turn(started) {
-                log::warn("cycle failed", &[("error", format!("{e:#}"))]);
+                log::error("cycle failed", &[("error", format!("{e:#}"))]);
             }
             self.tell_access();
         }
@@ -851,6 +954,7 @@ mod tests {
             progress: None,
             organization: Default::default(),
             access: Default::default(),
+            missing: Default::default(),
         };
         // The pod started at 17:27, packed 16:00-17:00, and starts again at 17:40.
         let now = at("2026-11-26T17:40:00Z");
@@ -887,6 +991,7 @@ mod tests {
             progress: None,
             organization: Default::default(),
             access: Default::default(),
+            missing: Default::default(),
         };
         // The pod started at 17:27, packed 16:00-17:00, every target took it and it was deleted
         // ([run] delete_delivered); the pod starts again at 17:40.

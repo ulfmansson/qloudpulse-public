@@ -479,6 +479,17 @@ fn check_source_accounts(path: &Path, log_json: bool) -> Result<()> {
     Ok(())
 }
 
+/// Before the loop of `run` starts, whether or not the hour's bundle is there already: ends the process with status 1
+/// when AWS refuses what every run depends on. See [`qloudpulse_collect::startup`].
+fn exit_if_refused(client: &Client) {
+    if let Err(e) = client.check_access(jiff::Timestamp::now()) {
+        print_error(&e);
+        // Under the error, as the last line.
+        client.tell_access();
+        std::process::exit(1);
+    }
+}
+
 fn client(path: &Path) -> Result<Client> {
     let (config, config_bytes) = load(path)?;
     let credentials = CredentialSource::new(config.profile.as_deref(), &config.home_region)?;
@@ -491,6 +502,7 @@ fn client(path: &Path) -> Result<Client> {
         progress: None,
         organization: Default::default(),
         access: Default::default(),
+        missing: Default::default(),
     })
 }
 
@@ -935,6 +947,7 @@ fn run(cli: Cli, config_from_env: bool) -> Result<()> {
             #[cfg(feature = "upload")]
             check_source_accounts(&config_path, cli.log_json)?;
             qloudpulse_collect::stop::listen()?;
+            exit_if_refused(&client(&config_path)?);
             qloudpulse_collect::ui::run_with_ui(config_path, every, options)?;
         }
         Command::Ui { ui_bind, ui_allow_host } => {
@@ -968,13 +981,18 @@ fn run(cli: Cli, config_from_env: bool) -> Result<()> {
                     Ok(path) => println!("{}", path.display()),
                     Err(e) => print_error(e),
                 }
+                let missing = client.missing().lines();
+                if packed.is_ok() && !missing.is_empty() {
+                    print_error(&anyhow::anyhow!("the bundle was packed without {}", missing.join("; ")));
+                }
                 // Under the error, as the last line.
                 client.tell_access();
-                if packed.is_err() {
+                if packed.is_err() || !missing.is_empty() {
                     std::process::exit(1);
                 }
             } else {
                 qloudpulse_collect::stop::listen()?;
+                exit_if_refused(&client);
                 client.run_until_stopped();
             }
         }

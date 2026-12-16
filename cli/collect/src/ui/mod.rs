@@ -97,6 +97,7 @@ pub fn client(config_path: &Path, every: Option<u32>) -> Result<Client> {
         progress: None,
         organization: Default::default(),
         access: Default::default(),
+        missing: Default::default(),
     })
 }
 
@@ -157,6 +158,7 @@ pub fn run_with_ui(config_path: PathBuf, every: Option<u32>, options: Options) -
                 error: None,
                 pending: vec![],
                 no_role: String::new(),
+                missing: Default::default(),
             });
             log_.cycles.truncate(RunLog::KEEP);
         }
@@ -174,7 +176,7 @@ pub fn run_with_ui(config_path: PathBuf, every: Option<u32>, options: Options) -
         let _collecting = lock(&shared.collector);
         let result = current.turn(started);
         if let Err(e) = &result {
-            log::warn("cycle failed", &[("error", format!("{e:#}"))]);
+            log::error("cycle failed", &[("error", format!("{e:#}"))]);
         }
         current.tell_access();
         let pending = pending_targets(&current);
@@ -189,6 +191,7 @@ pub fn run_with_ui(config_path: PathBuf, every: Option<u32>, options: Options) -
                             .as_ref()
                             .map(|o| o.no_role_line())
                             .unwrap_or_default();
+                        c.missing = current.missing();
                     }
                     c.bundle = turn.bundle().file_name().map(|n| n.to_string_lossy().into_owned());
                 }

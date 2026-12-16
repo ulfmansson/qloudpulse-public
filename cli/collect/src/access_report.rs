@@ -315,6 +315,7 @@ mod tests {
             progress: None,
             organization: Default::default(),
             access: Default::default(),
+            missing: Default::default(),
         }
     }
 
