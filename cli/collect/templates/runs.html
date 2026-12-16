@@ -32,6 +32,13 @@
 {% endif %}
 
 <div class="panel">
+  <h2>Access to AWS</h2>
+  <p class="small muted">Tries the credentials, the organization's hub role, each account's role and the bill's own role, as a cycle does before it collects. It collects nothing, sends nothing to qloudpulse, and makes no call AWS charges for. The same as <code>qloudpulse-collect check</code>.</p>
+  <form method="post" action="/check" class="toolbar"><input type="hidden" name="csrf" value="{{ head.csrf }}"><button{% if checking %} disabled{% endif %}>Check access</button>{% if !check_line.is_empty() %}<span class="small {{ check_class }}">{{ check_line }}</span>{% endif %}</form>
+  {% if !check_text.is_empty() %}<div class="scroll"><pre class="small">{{ check_text }}</pre></div>{% endif %}
+</div>
+
+<div class="panel">
   <h2>Bundles written</h2>
   <p class="small muted">From the manifests in the output directory, and the delivery history for bundles delivered and deleted since, newest first. A cycle that failed before packing left no bundle; under <code>run --ui</code> it shows above, otherwise in the log.</p>
   {% if history.is_empty() %}<p class="muted small">No bundles yet.</p>{% else %}

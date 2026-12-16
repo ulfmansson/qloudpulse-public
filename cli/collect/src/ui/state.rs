@@ -33,6 +33,13 @@ pub enum Sample {
     },
 }
 
+/// The last "Check access": what `qloudpulse-collect check` prints.
+pub enum Checked {
+    No,
+    Running { since: Timestamp },
+    Done { at: Timestamp, ok: bool, text: String },
+}
+
 /// One cycle of the `run` loop this UI sits in.
 pub struct Cycle {
     pub started: Timestamp,
@@ -115,7 +122,8 @@ pub struct Shared {
     /// Carried by every form: a POST without it is refused.
     pub csrf: String,
     pub sample: Mutex<Sample>,
-    /// Held while the client reads AWS, by a sample or a cycle, so the two never call the APIs at once.
+    pub check: Mutex<Checked>,
+    /// Held while the client reads AWS, by a sample, a check or a cycle, so no two ever call the APIs at once.
     pub collector: Mutex<()>,
     pub run: Option<Mutex<RunLog>>,
     /// A newer release of the client, when `ui` found one: shown on every page.
@@ -137,6 +145,7 @@ impl Shared {
             token: random_hex(32),
             csrf: random_hex(32),
             sample: Mutex::new(Sample::None),
+            check: Mutex::new(Checked::No),
             collector: Mutex::new(()),
             run: run.map(Mutex::new),
             newer: Mutex::new(None),

@@ -80,6 +80,7 @@ pub fn router(shared: Arc<Shared>) -> Router {
         .route("/bundles/approve", post(approve))
         .route("/bundles/{name}", get(bundle))
         .route("/runs", get(runs))
+        .route("/check", post(check))
         .route("/status", get(status))
         .route(
             "/assets/app.css",
@@ -249,6 +250,14 @@ async fn sample(State(s): State<Arc<Shared>>, axum::Form(form): Form) -> Respons
     }
     super::start_sample(s);
     Redirect::to("/analyze").into_response()
+}
+
+async fn check(State(s): State<Arc<Shared>>, axum::Form(form): Form) -> Response {
+    if !csrf_ok(&s, &form) {
+        return forbidden();
+    }
+    super::start_check(s);
+    Redirect::to("/runs").into_response()
 }
 
 async fn forget(State(s): State<Arc<Shared>>, axum::Form(form): Form) -> Response {
@@ -740,6 +749,34 @@ mod tests {
             gone.contains("no bundle"),
             "the page the link would have led to: {gone}"
         );
+    }
+
+    #[test]
+    fn access_is_checked_from_the_run_history() {
+        use super::super::state::{Checked, lock};
+        let (s, app) = under_run();
+        let page = |path: &str| body(call(app.clone(), get(path, "127.0.0.1:7781", Some(&s.token))));
+        let first = page("/runs");
+        assert!(first.contains(r#"action="/check""#), "{first}");
+        let post = axum::http::Request::post("/check")
+            .header(header::HOST, "127.0.0.1:7781")
+            .header(header::COOKIE, format!("{COOKIE}={}", s.token))
+            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+            .body(Body::from("csrf=wrong"))
+            .unwrap();
+        assert_eq!(call(app.clone(), post).status(), StatusCode::FORBIDDEN);
+        assert!(matches!(*lock(&s.check), Checked::No), "nothing started");
+        *lock(&s.check) = Checked::Running {
+            since: at("2026-12-16T07:00:00Z"),
+        };
+        assert!(page("/runs").contains("Checking since"));
+        *lock(&s.check) = Checked::Done {
+            at: at("2026-12-16T07:00:02Z"),
+            ok: false,
+            text: "the bill's role <x> could not be assumed".into(),
+        };
+        let done = page("/runs");
+        assert!(done.contains("role &#60;x&#62; could not be assumed"), "{done}");
     }
 
     #[test]
