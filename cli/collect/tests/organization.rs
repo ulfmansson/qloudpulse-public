@@ -457,3 +457,97 @@ fn an_account_in_accounts_is_read_through_its_own_role_beside_the_hub_too() {
         "MEMBER's qloudpulse-collect role is never tried"
     );
 }
+
+/// Fails the test on any call but the listing.
+struct OnlyLists(FakeAws);
+
+impl Transport for OnlyLists {
+    fn send(&self, request: &HttpRequest) -> Result<HttpResponse> {
+        let lists = request.headers.iter().any(|(_, v)| v.ends_with(".ListAccounts"));
+        assert!(lists, "check called {} {}", request.method, request.url);
+        self.0.send(request)
+    }
+}
+
+/// A qloudpulse on this machine that answers 204 and hands over each request it gets.
+fn qloudpulse() -> (String, std::sync::mpsc::Receiver<String>) {
+    use std::io::{BufRead, BufReader, Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let endpoint = format!("http://{}", listener.local_addr().unwrap());
+    let (tell, told) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut stream = stream.unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let (mut head, mut length) = (String::new(), 0);
+            while reader.read_line(&mut head).unwrap() > 2 {
+                let line = head.lines().last().unwrap().to_ascii_lowercase();
+                if let Some(n) = line.strip_prefix("content-length:") {
+                    length = n.trim().parse().unwrap();
+                }
+            }
+            let mut body = vec![0; length];
+            reader.read_exact(&mut body).unwrap();
+            stream
+                .write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")
+                .unwrap();
+            let _ = tell.send(format!("{head}{}", String::from_utf8(body).unwrap()));
+        }
+    });
+    (endpoint, told)
+}
+
+/// [`OTHER`] has no role. `check` names it and tells qloudpulse nothing; the run after it says that the role works.
+#[test]
+fn check_sends_nothing_and_one_account_read_is_a_role_that_works() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut client, _) = client(dir.path(), "keep", ROLES, Arc::new(Mutex::new(Vec::new())));
+    let (endpoint, told) = qloudpulse();
+    let token = dir.path().join("token");
+    std::fs::write(&token, "qpev_acme.0a1b2c3d.abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQ").unwrap();
+    client.config.deliver.qloudpulse = Some(qloudpulse_collect::config::QloudpulseTarget {
+        token_file: Some(token),
+        ..qloudpulse_collect::config::QloudpulseTarget::at(&endpoint)
+    });
+    client.config.cur = Some(
+        toml::from_str(&format!(
+            "account = \"{MANAGEMENT}\"\nregion = \"eu-west-1\"\nworkgroup = \"w\"\ndatabase = \"d\"\ntable = \"t\"\n\
+             role_arn = \"arn:aws:iam::{OTHER}:role/bill\"\n"
+        ))
+        .unwrap(),
+    );
+    let aws = || FakeAws {
+        other: "ACTIVE",
+        seen: Mutex::new(vec![]),
+    };
+    client.transport = Box::new(OnlyLists(aws()));
+    let check = client.check();
+    assert_eq!(check.accounts, [MANAGEMENT, MEMBER]);
+    let failed: Vec<_> = check
+        .failures
+        .iter()
+        .map(|f| (f.what.as_str(), f.account.as_deref().unwrap(), f.refused))
+        .collect();
+    assert_eq!(
+        failed,
+        [
+            ("the account's role could not be assumed", OTHER, true),
+            ("the bill's role could not be assumed", MANAGEMENT, false),
+        ]
+    );
+    assert!(check.text().contains("AccessDenied: no role"), "{}", check.text());
+    assert!(
+        client.access.lock().unwrap().is_none(),
+        "no report is left for a run to send"
+    );
+    assert!(told.try_recv().is_err(), "nothing sent");
+
+    client.transport = Box::new(aws());
+    client.collect("2026-12-11T07:05:00Z".parse().unwrap()).unwrap();
+    if cfg!(feature = "upload") {
+        let step = told.recv_timeout(std::time::Duration::from_secs(20)).unwrap();
+        assert!(step.contains("/v1/collect-setup-progress"), "{step}");
+        assert!(step.ends_with(r#""step":"role_works"}"#), "{step}");
+    }
+    assert!(told.try_recv().is_err(), "and nothing else");
+}

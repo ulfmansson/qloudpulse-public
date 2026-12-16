@@ -22,7 +22,7 @@ use crate::log;
 use crate::run::{Client, Phase, Turn, due};
 use anyhow::Result;
 use jiff::Timestamp;
-use state::{Cycle, Sample, lock};
+use state::{Checked, Cycle, Sample, lock};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -220,6 +220,40 @@ fn pending_targets(client: &Client) -> Vec<String> {
                 .collect::<Vec<_>>()
         })
         .collect()
+}
+
+/// "Check access": [`Client::check`] on a thread of its own.
+pub(crate) fn start_check(shared: Arc<Shared>) {
+    {
+        let mut check = lock(&shared.check);
+        if matches!(*check, Checked::Running { .. }) {
+            return;
+        }
+        *check = Checked::Running {
+            since: Timestamp::now(),
+        };
+    }
+    let done = |ok, text| Checked::Done {
+        at: Timestamp::now(),
+        ok,
+        text,
+    };
+    let spawned = std::thread::Builder::new().name("ui-check".into()).spawn({
+        let shared = shared.clone();
+        move || {
+            let result = {
+                let _collecting = lock(&shared.collector);
+                client(&shared.config_path, None).map(|c| c.check())
+            };
+            *lock(&shared.check) = match result {
+                Ok(check) => done(check.failures.is_empty(), check.text()),
+                Err(e) => done(false, format!("{e:#}")),
+            };
+        }
+    });
+    if let Err(e) = spawned {
+        *lock(&shared.check) = done(false, e.to_string());
+    }
 }
 
 /// "Collect sample now": reads the accounts on a thread of its own and keeps the records in memory.

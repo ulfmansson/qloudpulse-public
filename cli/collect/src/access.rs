@@ -122,10 +122,27 @@ pub fn cause(e: &anyhow::Error, own: bool, profile: Option<&str>) -> Cause {
     Cause::Unknown
 }
 
+/// Something that could not be reached, as the log and `check` say it. AWS's words name accounts, roles and people, so
+/// this stays on the machine: only [`Problem`]s are sent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Failure {
+    pub what: String,
+    pub account: Option<String>,
+    pub role: Option<String>,
+    /// AWS's words.
+    pub error: String,
+    /// AWS refused the role, rather than not being asked or not answering.
+    pub refused: bool,
+}
+
 /// What one run lacked, gathered as it goes.
 #[derive(Debug, Default)]
 pub struct Access {
     pub problems: Vec<Problem>,
+    /// The credentials and roles among them as the person is told of them, and what failed for another reason.
+    pub failures: Vec<Failure>,
+    /// `check` prints the failures itself, so they are not logged as well.
+    pub quiet: bool,
     /// Something failed for another reason than access, so an empty list does not say that nothing is missing.
     pub unknown: bool,
     /// The run got through its reading, whatever was refused on the way.
