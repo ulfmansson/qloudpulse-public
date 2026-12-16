@@ -1,6 +1,8 @@
 //! What the UI keeps while it runs: the session's secrets, the raw sample (memory only), and the cycles of the
 //! `run` it sits in.
 
+use super::setup_form::Saved;
+use crate::aws_setup::Setting;
 use crate::record::Record;
 use crate::run::{Missing, Phase};
 use crate::snapshot::SnapshotMeta;
@@ -38,6 +40,20 @@ pub enum Checked {
     No,
     Running { since: Timestamp },
     Done { at: Timestamp, ok: bool, text: String },
+}
+
+/// The last save of the AWS setup.
+pub enum Saving {
+    No,
+    /// Trying the new roles of `keys`, then writing and syncing.
+    Running {
+        since: Timestamp,
+        keys: Vec<Setting>,
+    },
+    Done {
+        at: Timestamp,
+        saved: Saved,
+    },
 }
 
 /// One cycle of the `run` loop this UI sits in.
@@ -123,7 +139,11 @@ pub struct Shared {
     pub csrf: String,
     pub sample: Mutex<Sample>,
     pub check: Mutex<Checked>,
-    /// Held while the client reads AWS, by a sample, a check or a cycle, so no two ever call the APIs at once.
+    pub saving: Mutex<Saving>,
+    /// What the client runs as, which every role must trust, once it was asked of AWS.
+    pub runner: Mutex<Option<String>>,
+    /// Held while the client reads AWS, by a sample, a check or a cycle, so no two ever call the APIs at once. Saving
+    /// the AWS setup only assumes roles, and does not wait for it.
     pub collector: Mutex<()>,
     pub run: Option<Mutex<RunLog>>,
     /// A newer release of the client, when `ui` found one: shown on every page.
@@ -146,6 +166,8 @@ impl Shared {
             csrf: random_hex(32),
             sample: Mutex::new(Sample::None),
             check: Mutex::new(Checked::No),
+            saving: Mutex::new(Saving::No),
+            runner: Mutex::new(None),
             collector: Mutex::new(()),
             run: run.map(Mutex::new),
             newer: Mutex::new(None),

@@ -3,7 +3,7 @@
 
 use super::diff::{self, Row};
 use super::rules::{self, Draft, FIELD_ACTIONS, TAG_ACTIONS, sha256_hex};
-use super::state::{Checked, Cycle, Sample, Shared, lock};
+use super::state::{Checked, Cycle, Sample, Saving, Shared, lock};
 use crate::analyze;
 use crate::bundle;
 use crate::config::{Config, FEATURE_TAGS, REQUIRED_FIELDS};
@@ -54,7 +54,7 @@ pub struct Head {
     pub newer: Option<String>,
 }
 
-fn head(s: &Shared, title: &'static str, active: &'static str, config: Option<&Config>) -> Head {
+pub(super) fn head(s: &Shared, title: &'static str, active: &'static str, config: Option<&Config>) -> Head {
     let fingerprint = match config {
         Some(c) => Pseudonymizer::load(&c.key_file, false)
             .map(|p| p.fingerprint())
@@ -271,7 +271,7 @@ pub struct Status {
     pub rev: String,
 }
 
-fn rfc3339(t: Timestamp) -> String {
+pub(super) fn rfc3339(t: Timestamp) -> String {
     t.strftime("%Y-%m-%dT%H:%M:%SZ").to_string()
 }
 
@@ -399,7 +399,12 @@ pub fn status_of(s: &Shared, config: Option<&Config>) -> Status {
         Checked::Running { .. } => "checking",
         Checked::Done { .. } => "checked",
     };
-    st.rev = format!("{rev}-{sample}-{check}");
+    let saving = match &*lock(&s.saving) {
+        Saving::No => "none".to_string(),
+        Saving::Running { .. } => "saving".into(),
+        Saving::Done { at, .. } => format!("saved{}", at.as_millisecond()),
+    };
+    st.rev = format!("{rev}-{sample}-{check}-{saving}");
     st
 }
 
@@ -430,7 +435,7 @@ struct ErrorView {
     error: String,
 }
 
-fn html(t: impl Template) -> Response {
+pub(super) fn html(t: impl Template) -> Response {
     match t.render() {
         Ok(body) => Html(body).into_response(),
         Err(e) => (
@@ -442,9 +447,11 @@ fn html(t: impl Template) -> Response {
 }
 
 /// A page, or the reason it could not be shown, inside the usual header.
-fn respond(s: &Shared, active: &'static str, page: Result<Response>) -> Response {
+pub(super) fn respond(s: &Shared, active: &'static str, page: Result<Response>) -> Response {
     match page {
         Ok(r) => r,
+        // Nothing to show before there is a config: the setup writes one.
+        Err(_) if active != "accounts" && !s.config_path.exists() => Redirect::to("/accounts").into_response(),
         Err(e) => {
             let config = Config::load(&s.config_path).ok().map(|(c, _)| c);
             let mut h = head(s, "Error", active, config.as_ref());
@@ -477,11 +484,11 @@ fn num(n: usize) -> String {
     out
 }
 
-fn hm(t: Timestamp) -> String {
+pub(super) fn hm(t: Timestamp) -> String {
     t.strftime("%H:%M").to_string()
 }
 
-fn when(t: Timestamp) -> String {
+pub(super) fn when(t: Timestamp) -> String {
     t.strftime("%Y-%m-%d %H:%M UTC").to_string()
 }
 
@@ -531,6 +538,19 @@ fn bundle_names(config: &Config) -> Result<Vec<String>> {
         .collect();
     names.reverse();
     Ok(names)
+}
+
+/// Whether a bundle was ever packed here.
+pub(super) fn any_bundle(config: &Config) -> bool {
+    let names = bundle_names(config).unwrap_or_default();
+    !names.is_empty() || !gone_bundles(config, &names).is_empty()
+}
+
+/// Whether qloudpulse ever had a bundle from here.
+pub(super) fn any_delivered(config: &Config) -> bool {
+    let sent = |t: &String| t == "qloudpulse";
+    delivered(&config.output_dir).values().any(|t| t.iter().any(sent))
+        || gone_bundles(config, &[]).iter().any(|b| b.targets.iter().any(sent))
 }
 
 /// A bundle named by a page: a plain `.tgz` file name in `output_dir`, nothing else. The file itself may be missing

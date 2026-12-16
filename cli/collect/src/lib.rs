@@ -28,6 +28,8 @@ pub mod private;
 pub mod pseudonym;
 pub mod record;
 pub mod redact;
+pub mod role_paste;
+pub mod role_status;
 pub mod run;
 pub mod scan;
 #[cfg(feature = "upload")]

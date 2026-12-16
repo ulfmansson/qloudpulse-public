@@ -1,0 +1,32 @@
+{% import "help.html" as help %}
+<div class="panel paste">
+  <h3 class="plain-h">Check a role by pasting it</h3>
+  <p class="small muted">It is compared here, on this machine. What you paste isn't sent or saved.</p>
+  <div class="f">
+    <div class="lab"><label for="runner">Who runs the collector</label>{% call help::button("runner", "who runs the collector") %}{% endcall %}</div>
+    <input type="text" class="mono" id="runner" name="runner" value="{{ p.runner }}" placeholder="Found from the collector's AWS credentials" autocomplete="off" spellcheck="false">
+    {% call help::open("runner") %}{% endcall %}
+      <p>The AWS identity the collector signs in with. Each role must trust it.</p>
+      <p>Find it on the machine where the collector runs: <code>aws sts get-caller-identity --query Arn --output text</code></p>
+      <p>An IAM role's ARN, such as <code>arn:aws:iam::111122223333:role/collect-runner</code>, trusts only that role. An account id trusts every identity in that account that its admin allows.</p>
+    </div>
+  </div>
+  <p>1. Run this in AWS CloudShell, in the role's account. It only reads. The first line has the role's name.</p>
+  <div class="copybox"><pre class="code short" id="role-command">{{ p.command }}</pre><button type="button" class="hidden" data-copy="role-command">Copy</button></div>
+  <div class="f"><label for="pasted">2. Paste everything it printed</label>
+    <textarea id="pasted" name="pasted" rows="6" class="mono" spellcheck="false" placeholder="{ &quot;Role&quot;: …">{{ p.pasted }}</textarea></div>
+  {% if !p.error.is_empty() %}<div class="note bad" role="alert">{{ p.error }}</div>{% endif %}
+  <div class="toolbar"><button name="go" value="paste">Check role</button></div>
+  {% if let Some(r) = p.report %}
+  <div aria-live="polite">
+    <h3 class="plain-h">{{ r.title }}</h3>
+    {% if !r.role.is_empty() %}<p class="small muted mono">{{ r.role }}</p>{% endif %}
+    {% for f in r.findings %}<div class="line"><span>{{ f.text }}{% if !f.detail.is_empty() %}<small>{{ f.detail }}</small>{% endif %}</span><span class="pill p-{{ f.class }}">{{ f.word }}</span></div>{% endfor %}
+    {% for x in r.proposals %}
+    <h3 class="plain-h">{{ x.title }}</h3>
+    <p class="small muted">{{ x.text }}</p>
+    <div class="copybox"><pre class="code short" id="proposal-{{ loop.index }}">{{ x.json }}</pre><button type="button" class="hidden" data-copy="proposal-{{ loop.index }}">Copy</button></div>
+    {% endfor %}
+  </div>
+  {% endif %}
+</div>

@@ -3,12 +3,12 @@ use clap::{CommandFactory as _, FromArgMatches as _, Parser, Subcommand};
 #[cfg(feature = "upload")]
 use qloudpulse_collect::aws::UreqTransport;
 use qloudpulse_collect::callplan::CallPlan;
-use qloudpulse_collect::config::{Config, starter_for, with_organization};
+use qloudpulse_collect::config::{Config, with_organization};
 use qloudpulse_collect::pseudonym::Pseudonymizer;
 use qloudpulse_collect::run::Client;
 use qloudpulse_collect::snapshot::Snapshot;
 use qloudpulse_collect::view_token::ViewToken;
-use qloudpulse_collect::{analyze, bundle, deliver, log, paths};
+use qloudpulse_collect::{analyze, bundle, config_file, deliver, log, paths};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
@@ -312,12 +312,6 @@ fn config_file(named: Option<PathBuf>, from_env: bool) -> Result<PathBuf, paths:
     }
 }
 
-/// The starter config `init` writes at `config_path`, with a source, a key and a view token of its own.
-fn new_config(config_path: &Path) -> String {
-    let default_dir = paths::default_config_dir();
-    starter_for(&paths::init_names(config_path, default_dir.as_deref()))
-}
-
 /// What `init` says of a key or view token that was there already. Beside a config it has just written, that file
 /// is most likely another config's, so it says plainly that the two now share it.
 fn kept(file: &Path, what: &str, wrote_config: bool) {
@@ -383,7 +377,10 @@ fn files_help(config_path: Result<PathBuf, paths::Unnamed>) -> String {
                 "Config",
                 format!("{} (not there yet: `init` writes it)", config_path.display()),
             );
-            Some(Config::parse_at(new_config(config_path).as_bytes(), config_path))
+            Some(Config::parse_at(
+                config_file::starter(config_path).as_bytes(),
+                config_path,
+            ))
         }
         // What a command that reads the config would say, and stop at.
         Err(refused) => {
@@ -658,7 +655,7 @@ fn run(cli: Cli, config_from_env: bool) -> Result<()> {
             if wrote_config {
                 paths::create_parent(&config_path)
                     .with_context(|| format!("creating the directory for {}", config_path.display()))?;
-                let text = new_config(&config_path);
+                let text = config_file::starter(&config_path);
                 let text = match &organization {
                     Some(arn) => with_organization(&text, arn, member_role.as_deref())?,
                     None => text,
@@ -947,7 +944,10 @@ fn run(cli: Cli, config_from_env: bool) -> Result<()> {
             qloudpulse_collect::ui::run_with_ui(config_path, every, options)?;
         }
         Command::Ui { ui_bind, ui_allow_host } => {
-            load(&config_path)?;
+            // Without a config the UI opens on the setup, which writes one.
+            if config_path.exists() {
+                load(&config_path)?;
+            }
             #[cfg(feature = "upload")]
             let newer = (!cli.log_json).then_some(|| qloudpulse_stack::update::daily_notice(&CLIENT));
             #[cfg(not(feature = "upload"))]

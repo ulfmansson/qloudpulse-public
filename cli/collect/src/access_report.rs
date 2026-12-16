@@ -6,15 +6,13 @@
 //! report (404, or 502 from what stands in front of it), is logged at debug and changes nothing.
 
 use crate::access::{Access, Kind, Problem, runs_as};
-use crate::aws::{Caller, HttpRequest, Transport, UreqTransport};
-use crate::callplan::CallPlan;
+use crate::aws::{HttpRequest, Transport, UreqTransport};
 use crate::config::{Config, IdAction, QloudpulseTarget};
 use crate::log;
 use crate::run::Client;
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::path::PathBuf;
 use std::time::Duration;
 
 /// Where a report is sent, on the API endpoint.
@@ -47,7 +45,7 @@ pub fn after_run(client: &Client) -> Option<String> {
         &UreqTransport::with_timeout(Duration::from_secs(10)),
         client,
         &std::env::var("AWS_ROLE_ARN").ok(),
-        &aws_config_text(),
+        &crate::run::aws_config_text(),
     )
 }
 
@@ -72,7 +70,9 @@ fn after_run_with(
     let runs_as = if problems.iter().any(|p| p.kind == Kind::Credentials) {
         None
     } else {
-        caller_arn(client).and_then(|arn| runs_as(&arn, known_role.as_deref(), aws_config))
+        client
+            .caller_arn()
+            .and_then(|arn| runs_as(&arn, known_role.as_deref(), aws_config))
     };
     let url = request(
         &target.endpoint,
@@ -89,23 +89,6 @@ fn after_run_with(
             None
         }
     }
-}
-
-/// The AWS config file, for the path of the role the client runs as. Empty when there is none.
-fn aws_config_text() -> String {
-    std::env::var_os("AWS_CONFIG_FILE")
-        .map(PathBuf::from)
-        .or_else(|| Some(std::env::home_dir()?.join(".aws").join("config")))
-        .and_then(|p| std::fs::read_to_string(p).ok())
-        .unwrap_or_default()
-}
-
-/// The ARN of the client's own credentials, asked of AWS and kept nowhere.
-fn caller_arn(client: &Client) -> Option<String> {
-    let credentials = client.credentials.ambient().ok()?;
-    let mut caller = Caller::new(CallPlan::embedded(), client.transport.as_ref(), vec![]);
-    caller.endpoint = crate::run::endpoint();
-    crate::collect::caller_identity(&caller, &credentials, &client.config.home_region, "Arn").ok()
 }
 
 /// The run's problems, the first to fix first, with those of the last daily run that this one did not look at.

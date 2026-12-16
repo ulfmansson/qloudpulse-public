@@ -6,10 +6,12 @@
 //! renders every page on the server; the little script it has only refreshes the rules preview and the status
 //! strip. The raw sample is held in memory and never written to disk.
 
+mod accounts;
 mod diff;
 mod pages;
 mod rules;
 mod server;
+mod setup_form;
 mod state;
 
 pub use server::CSP;
@@ -65,6 +67,8 @@ pub fn serve<F>(config_path: PathBuf, options: Options, newer: Option<F>) -> Res
 where
     F: FnOnce() -> Option<String> + Send + 'static,
 {
+    // The first config is written from the setup's pages, as `init` writes it.
+    crate::paths::create_parent(&config_path)?;
     let shared = start(config_path, options, None)?;
     if let Some(check) = newer {
         std::thread::spawn(move || {
@@ -230,7 +234,7 @@ pub(crate) fn start_check(shared: Arc<Shared>) {
         move || {
             let result = {
                 let _collecting = lock(&shared.collector);
-                Client::open(&shared.config_path, None).map(|c| c.check())
+                Client::open(&shared.config_path, None).map(|c| c.check_and_keep())
             };
             *lock(&shared.check) = match result {
                 Ok(check) => done(check.failures.is_empty(), check.text()),

@@ -160,6 +160,8 @@ pub struct Access {
     pub daily: bool,
     /// The role each account was read through. One that is not here was read with the client's own credentials.
     pub roles: BTreeMap<String, String>,
+    /// The organization's accounts' names, for the local UI alone.
+    pub names: BTreeMap<String, String>,
     /// The organization's hub role.
     pub hub: Option<String>,
     /// The role the bill was read through; `None` with the client's own credentials.

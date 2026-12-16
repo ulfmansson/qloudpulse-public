@@ -161,3 +161,69 @@ pre.plain { white-space: pre-wrap; margin: 4px 0 0; }
 .sbs tr.chg td.r { background: var(--chg); }
 .sbs tr.drop td.l { background: var(--drop); text-decoration: line-through; }
 .sbs tr.add td.r { background: var(--add); }
+
+/* AWS accounts and its six steps. */
+[hidden] { display: none !important; }
+.sr { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0; }
+.p-ok { background: var(--ok-bg); color: var(--ok); }
+.p-bad { background: var(--bad-bg); color: var(--bad); }
+.p-wait { background: var(--warn-bg); color: var(--warn); }
+.accounts small, .line small { display: block; color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
+.accounts td { padding: 10px 8px; }
+.accounts th:nth-child(1) { width: 25%; } .accounts th:nth-child(2) { width: 24%; } .accounts th:nth-child(3) { width: 27%; }
+.accounts .act { text-align: right; white-space: nowrap; }
+.accounts tr.change > td { padding: 0 0 12px; }
+.accounts tr.change .panel { background: var(--surface); margin: 0; }
+.accounts tr.change .panel .panel { background: var(--panel); margin-top: 12px; }
+.filters { display: flex; gap: 6px; flex-wrap: wrap; }
+.btn.on { background: var(--sel); border-color: var(--muted); font-weight: 650; }
+details.panel > summary, .setup details > summary { cursor: pointer; padding: 4px 0; }
+.setup { max-width: 860px; }
+.steps { list-style: none; display: flex; flex-wrap: wrap; gap: 6px; padding: 0; margin: 0 0 14px; }
+.steps button.on { background: var(--sel); border-color: var(--fg); font-weight: 650; }
+.opt { display: flex; gap: 10px; align-items: flex-start; border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; margin: 8px 0; cursor: pointer; }
+.opt:hover { border-color: var(--line-strong); }
+.opt input { margin: 3px 0 0; accent-color: var(--accent); }
+.opt b, .opt b + span { display: block; } .opt b + span { color: var(--muted); font-size: 13px; }
+.f { margin: 12px 0; }
+.f label { font-weight: 600; }
+.f > label { display: block; margin-bottom: 4px; }
+.f input[type=text], .f textarea { width: 100%; max-width: 560px; padding: 8px 10px; }
+.f select { padding: 7px 8px; min-width: 180px; }
+textarea { font: inherit; border: 1px solid var(--line-strong); border-radius: 5px; background: var(--bg); color: var(--fg); resize: vertical; }
+textarea.mono { font-family: var(--mono); font-size: 12.5px; }
+.lab { display: flex; align-items: center; gap: 8px; margin-bottom: 4px; }
+.lab h2 { margin: 0; }
+button.help { width: 24px; height: 24px; padding: 0; border-radius: 50%; font-weight: 650; line-height: 1; color: var(--muted); flex: none; }
+button.help[aria-expanded=true] { background: var(--sel); color: var(--fg); border-color: var(--muted); }
+.help-text { background: var(--surface); border-left: 3px solid var(--link); border-radius: 0 6px 6px 0; padding: 8px 12px; margin: 6px 0; max-width: 640px; }
+.help-text p { margin: 0 0 4px; } .help-text code { overflow-wrap: anywhere; }
+h3.plain-h { font: 650 14px/1.4 var(--sans); text-transform: none; letter-spacing: 0; color: var(--fg); }
+.paste { margin-top: 10px; }
+.copybox { margin: 6px 0 12px; } .copybox button { margin-top: 6px; }
+.line { display: flex; align-items: center; gap: 12px; padding: 9px 0; border-bottom: 1px solid var(--line2); }
+.line > span:first-child { flex: 1; min-width: 0; }
+.foot { margin-top: 4px; }
+/* Only the chosen answer's fields; a browser without :has shows them all. */
+@supports selector(:has(a)) {
+  .setup:has(input[value=list]:checked) .if-org, .setup:has(input[value=org]:checked) .if-list { display: none; }
+  section:has(input[name=bill][value=new]:checked) .if-have, section:has(input[name=role][value=ours]:checked) .if-own { display: none; }
+}
+@media (max-width: 700px) {
+  main { padding: 14px 14px 32px; }
+  .top .row1, .top .row2, .status { padding-left: 14px; padding-right: 14px; }
+  nav { overflow: auto hidden; max-width: 100%; }
+  nav a.on::after { bottom: 0; }
+  .brand { flex-wrap: wrap; }
+  .runstate { min-width: 0; max-width: 100%; } .runstate code { overflow-wrap: anywhere; }
+  nav a { white-space: nowrap; padding: 0 12px; }
+  button, .btn, .f input[type=text], .f select, #search { min-height: 44px; }
+  .btn { display: inline-flex; align-items: center; }
+  button.help { width: 44px; height: 44px; }
+  .accounts thead { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden; }
+  .accounts, .accounts tbody, .accounts tr, .accounts td { display: block; width: 100%; }
+  .accounts tr { border-bottom: 1px solid var(--line); padding: 8px 0; }
+  .accounts td { border: 0; padding: 4px 0; text-align: left; }
+  .accounts td[data-label]::before { content: attr(data-label); display: block; font-size: 11px; color: var(--faint); }
+  .accounts .act { text-align: left; padding-top: 8px; }
+}
