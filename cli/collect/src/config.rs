@@ -493,6 +493,11 @@ fn week_of_hours() -> usize {
 }
 
 impl Config {
+    /// What `[[accounts]]` says of account `id`: its role there is the only one it is read through.
+    pub fn account(&self, id: &str) -> Option<&AccountConfig> {
+        self.accounts.iter().find(|a| a.id == id)
+    }
+
     pub fn load(path: &Path) -> Result<(Config, Vec<u8>)> {
         let bytes = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
         let config = Config::parse_at(&bytes, path)?;

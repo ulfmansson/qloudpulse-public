@@ -227,15 +227,16 @@ Each run then assumes the hub, pages through `organizations:ListAccounts` (activ
 account through the hub, and every other account through its own `qloudpulse-collect` role, assumed from the hub's
 session. An account it cannot assume (outside `TargetOUs`, or its stack instance failed) is named in the status strip,
 the log and the manifest's `organization`, and the run goes on without it. `[[accounts]]` still works beside it: an
-account listed there is read through its own `role_arn`, and the organization's role is never tried in it.
+account listed there is read through its own `role_arn`, and the organization's role is never tried in it. When
+AWS refuses that `role_arn`, the account is left unread; the management account is then not read through the hub either.
 
 What `ListAccounts` answers goes in the bundle, with one fixed rule your config cannot change: each account's email
 address is dropped, since it is often a person's. Account names are kept while `[identifiers] account_ids = "keep"`,
 and dropped when account IDs are pseudonymized, since a name would give the account away.
 
-`[cur]` naming the management account with no `role_arn` reads the bill through the hub. The hub allows the Athena
-calls; Glue `GetDatabase` and `GetTable` on the table and the CUR bucket's grants are still yours to add, as in
-[The bill](#the-bill).
+`[cur]` naming the management account with no `role_arn` reads the bill through the hub, or through that account's role
+in `[[accounts]]` when it is listed there. The hub allows the Athena calls; Glue `GetDatabase` and `GetTable` on the
+table and the CUR bucket's grants are still yours to add, as in [The bill](#the-bill).
 
 ### Through a role every account has already
 

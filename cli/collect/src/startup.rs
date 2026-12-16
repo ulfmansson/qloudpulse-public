@@ -184,7 +184,7 @@ impl Check<'_> {
         }
         let client = self.client;
         let config = &client.config;
-        let credentials = if let Some(a) = config.accounts.iter().find(|a| a.id == id) {
+        let credentials = if let Some(a) = config.account(id) {
             let credentials = client.credentials.assume(&a.role_arn, a.external_id.as_deref());
             Some((a.role_arn.clone(), credentials, true))
         } else if let Some(org) = config
@@ -245,12 +245,14 @@ impl Check<'_> {
             None => {
                 let account = self.account(&c.account);
                 self.access.bill = self.access.roles.get(&c.account).cloned();
-                // An excluded management account's bill is still read through the hub, when the hub reads.
+                // An excluded management account's bill is still read through the hub, when the hub reads; one
+                // that `[[accounts]]` names is not.
                 let hub = client
                     .config
                     .organization
                     .as_ref()
                     .filter(|o| o.member_role.is_none() && o.management_account() == c.account)
+                    .filter(|_| client.config.account(&c.account).is_none())
                     .and(self.hub.as_ref());
                 match (account, hub) {
                     (Some(account), _) => Some(account),
@@ -575,6 +577,33 @@ mod tests {
         // Excluded too, the bill is still read through the hub.
         assert!(check(&world, &format!("{hub_reads}exclude = [\"{MANAGEMENT}\"]\n{CUR}")).0);
         assert_eq!(world.called("StartQueryExecution"), 2);
+    }
+
+    #[test]
+    fn the_hub_does_not_read_the_bill_of_an_account_that_accounts_names() {
+        let hub_reads = ORGANIZATION.replace("member_role = \"reader\"\n", "");
+        let named = format!("{hub_reads}{CUR}[[accounts]]\nid = \"{MANAGEMENT}\"\nrole_arn = \"{OTHER}\"\n");
+        let world = World::default();
+        world.set(|s| s.refused = vec![OTHER]);
+        let (passed, problems) = check(&world, &named);
+        assert!(!passed);
+        assert_eq!((problems.len(), problems[0].role.as_deref()), (1, Some(OTHER)));
+
+        // The daily run neither: the member is read, and the management account and its bill are missing.
+        let dir = tempfile::tempdir().unwrap();
+        let client = client(dir.path(), &world, &named);
+        client.turn(at("2026-11-27T00:05:00Z")).unwrap();
+        let lines = client.missing().lines();
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        assert_eq!(
+            lines[0],
+            format!("the management account {MANAGEMENT}: {OTHER} could not be assumed")
+        );
+        assert!(
+            lines[1].starts_with(&format!("the bill of {MANAGEMENT}: ")),
+            "{lines:?}"
+        );
+        assert_eq!(world.called("StartQueryExecution"), 0);
     }
 
     #[test]

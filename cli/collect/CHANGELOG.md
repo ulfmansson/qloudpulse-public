@@ -59,6 +59,11 @@ whose section has no date, or while Unreleased still has lines.
 - **`role_works` is reported once at least one account can be read**, instead of only when every role of the config
   could be assumed. A setup where a few accounts lack the role now goes on in qloudpulse; those accounts are in the
   report of missing access.
+- **An account in `[[accounts]]` is read through its own `role_arn` or not at all**, as the docs say. When AWS refused
+  that role, the organization's role was tried in the account after all, or the hub in the management account, for the
+  bill too. Now the account is left unread, with the refusal in the log, and a run without the management account names
+  the `[[accounts]]` role. If an account was read this way, correct its `role_arn` or take it out of `[[accounts]]`.
+  [A whole AWS Organization](../../docs/collect.md#a-whole-aws-organization).
 
 ## [0.2.8] - 2026-12-15
 
