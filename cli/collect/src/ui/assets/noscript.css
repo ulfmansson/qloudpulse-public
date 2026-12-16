@@ -1,0 +1,3 @@
+/* Without the script a help button can open nothing: its text is there from the start. */
+.help { display: none; }
+.help-text[hidden] { display: block !important; }

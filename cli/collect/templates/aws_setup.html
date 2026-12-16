@@ -1,0 +1,97 @@
+{% extends "base.html" %}
+{% import "help.html" as help %}
+{% block content %}
+<div class="headline"><div class="grow"><h1>{{ title }}</h1><p class="muted">The same six steps on the web, in this collector and in its config file.</p></div>
+{% if set_up %}<div class="toolbar"><a class="btn" href="/accounts">Show accounts</a></div>{% endif %}</div>
+{% if own_account && step == 1 %}<div class="note">Now only the account of the collector's own AWS credentials is read. That goes on working. Follow the steps to read other accounts.</div>{% endif %}
+{% if !writable %}<div class="note warn">The config file can't be written here. Fill in the steps, and the page shows what to put in it.</div>{% endif %}
+{% if !saving.is_empty() %}<div class="note" role="status">{{ saving }}</div>{% endif %}
+{% if step == 6 || !by_hand.is_empty() %}{% for (class, text) in notes %}<div class="note {{ class }}">{{ text }}</div>{% endfor %}{% endif %}
+{% if !by_hand.is_empty() %}<div class="copybox"><pre class="code" id="by-hand">{{ by_hand }}</pre><button type="button" class="hidden" data-copy="by-hand">Copy</button></div>{% endif %}
+
+<form method="post" action="/accounts/setup" class="setup">
+  <input type="hidden" name="csrf" value="{{ head.csrf }}"><input type="hidden" name="base" value="{{ base }}"><input type="hidden" name="step" value="{{ step }}">
+  {# Enter in a field presses the form's first button. #}
+  <button class="sr" tabindex="-1" aria-hidden="true" name="go" value="{% if step < 5 %}{{ step + 1 }}{% else %}{{ step }}{% endif %}">Next</button>
+  <ol class="steps">{% for s in steps %}<li><button name="go" value="{{ s.n }}"{% if s.on %} class="on" aria-current="step"{% endif %}>{{ s.n }}. {{ s.title }}</button></li>{% endfor %}</ol>
+  {% for e in errors %}<div class="note bad" role="alert">{{ e }}</div>{% endfor %}
+
+  {% if step == 1 %}<section class="panel">
+    <div class="lab"><h2>Who reads your AWS accounts?</h2>{% call help::button("who", "who runs the collector") %}{% endcall %}</div>
+    {% call help::open("who") %}{% endcall %}
+      <p>The AWS identity the collector signs in with. Each role must trust it.</p>
+      <p>Find it on the machine where the collector runs: <code>aws sts get-caller-identity --query Arn --output text</code></p>
+      <p>An IAM role's ARN, such as <code>arn:aws:iam::111122223333:role/collect-runner</code>, trusts only that role. An account id trusts every identity in that account that its admin allows.</p>
+    </div>
+    <p>This collector, as source <b class="mono">{{ source_id }}</b>{% if !company.is_empty() %}, linked to <b>{{ company }}</b>{% endif %}.</p>
+    {% if !runner.is_empty() %}<p>In AWS it is <code>{{ runner }}</code>.</p>{% endif %}
+    {% if company.is_empty() && upload %}<p class="muted">It is not linked to a company on qloudpulse yet. Run <code>qloudpulse-collect login</code>, or set it up with a code from the web: <code>qloudpulse-collect init --setup &lt;code&gt;</code></p>{% endif %}
+  </section>{% endif %}
+
+  <section class="panel"{% if step != 2 %} hidden{% endif %}>
+    <h2>What should be read?</h2>
+    <label class="opt"><input type="radio" name="scope" value="org"{% if form.scope == "org" %} checked{% endif %}><span><b>Whole AWS Organization</b><span>Every active account, and new ones as they join.</span></span></label>
+    <label class="opt"><input type="radio" name="scope" value="list"{% if form.scope == "list" %} checked{% endif %}><span><b>Only some accounts</b><span>You list their account ids.</span></span></label>
+    <div class="f if-org"><div class="lab"><label for="management">Management account id</label>{% call help::button("management", "management account id") %}{% endcall %}</div>
+      <input type="text" class="mono" id="management" name="management" value="{{ form.management }}" placeholder="111122223333" inputmode="numeric" autocomplete="off">
+      {% call help::open("management") %}{% endcall %}<p>The account that owns your AWS Organization. Its role <code>{{ ours }}</code> lists the other accounts.</p><p>Find it in AWS Organizations, or run <code>aws organizations describe-organization --query Organization.MasterAccountId --output text</code></p><p>Example: 111122223333</p></div></div>
+    <div class="f if-list"><label for="accounts">Account ids, separated by commas</label>
+      <textarea class="mono" id="accounts" name="accounts" rows="3" spellcheck="false" placeholder="111122223333, 444455556666">{{ form.accounts }}</textarea></div>
+  </section>
+
+  <section class="panel"{% if step != 3 %} hidden{% endif %}>
+    <h2>Where is the bill?</h2>
+    <p class="muted">Recommended. Leave the account blank to add it later.</p>
+    <div class="f"><div class="lab"><label for="payer">Payer account id</label>{% call help::button("payer", "payer account id") %}{% endcall %}</div>
+      <input type="text" class="mono" id="payer" name="payer" value="{{ form.payer }}" placeholder="111122223333" inputmode="numeric" autocomplete="off">
+      {% call help::open("payer") %}{% endcall %}<p>The account that pays for AWS and has the bill export. With an organization it is usually the management account.</p><p>Find it in AWS Billing, under Bills, or ask whoever pays the AWS bill.</p><p>Example: 111122223333</p></div></div>
+    <label class="opt"><input type="radio" name="bill" value="new"{% if form.bill != "have" %} checked{% endif %}><span><b>Make a new bill export</b><span>Our script in the payer account makes it, with the names the collector expects.</span></span></label>
+    <label class="opt"><input type="radio" name="bill" value="have"{% if form.bill == "have" %} checked{% endif %}><span><b>Use an export I have</b><span>It is a CUR 2.0 export, with a table in Athena.</span></span></label>
+    <div class="if-have">
+      <div class="f"><div class="lab"><label for="database">Athena database</label>{% call help::button("database", "Athena database") %}{% endcall %}</div>
+        <input type="text" class="mono" id="database" name="database" value="{{ form.database }}" placeholder="qloudpulse_cur" autocomplete="off" spellcheck="false">
+        {% call help::open("database") %}{% endcall %}<p>The database in Athena that holds the bill's table.</p><p>Find it in the Athena query editor, under Database, in the payer account.</p><p>Example: my_billing</p></div></div>
+      <div class="f"><div class="lab"><label for="table">Table</label>{% call help::button("table", "table") %}{% endcall %}</div>
+        <input type="text" class="mono" id="table" name="table" value="{{ form.table }}" placeholder="cur2" autocomplete="off" spellcheck="false">
+        {% call help::open("table") %}{% endcall %}<p>The table in that database with the bill's rows.</p><p>Find it in the Athena query editor, under Tables.</p><p>Example: my_bill_table</p></div></div>
+    </div>
+  </section>
+
+  <section class="panel"{% if step != 4 %} hidden{% endif %}>
+    <h2>Which role should be used?</h2>
+    <label class="opt"><input type="radio" name="role" value="ours"{% if form.role != "own" %} checked{% endif %}><span><b>Use our role</b><span>The read-only role <code>{{ ours }}</code>, which <code>qloudpulse-collect template</code> or the script on the web makes.</span></span></label>
+    <label class="opt"><input type="radio" name="role" value="own"{% if form.role == "own" %} checked{% endif %}><span><b>Use a role I have</b><span>Any read-only role. Accounts can have different ones.</span></span></label>
+    <div class="f if-own"><div class="lab"><label for="default_role">Default role name</label>{% call help::button("default-role", "default role name") %}{% endcall %}</div>
+      <input type="text" class="mono" id="default_role" name="default_role" value="{{ form.default_role }}" placeholder="infrastructure-reader" autocomplete="off" spellcheck="false">
+      {% call help::open("default-role") %}{% endcall %}<p>The role that is used in every account that has no other role below. It must have the same name in each.</p><p>Find it in IAM, under Roles. Write its path too, if it has one.</p><p>Example: infrastructure-reader, or devops/reader</p></div></div>
+    <div class="f"><div class="lab"><label for="others">Other roles for some accounts (optional)</label>{% call help::button("others", "other roles for some accounts") %}{% endcall %}</div>
+      <textarea class="mono" id="others" name="others" rows="4" spellcheck="false" placeholder="444455556666, security-audit">{{ form.others }}</textarea>
+      {% call help::open("others") %}{% endcall %}<p>Accounts that don't use the default role. One per line: the account id, a comma, then the role's name or ARN.</p><p>Find the account id at the top right of the AWS console.</p><p>Example: 444455556666, security-audit</p></div></div>
+    {% if let Some(p) = paste %}<details{% if p.report.is_some() || !p.error.is_empty() %} open{% endif %}><summary>Paste a role to check it</summary>{% include "role_paste.html" %}</details>{% endif %}
+  </section>
+
+  <section class="panel"{% if step != 5 %} hidden{% endif %}>
+    <div class="lab"><h2>What is hidden?</h2>{% call help::button("ids", "account ids and resource ids") %}{% endcall %}</div>
+    <p class="muted">Chosen here, before anything leaves this machine. The web can never change it.</p>
+    {% call help::open("ids") %}{% endcall %}<p><b>Keep</b> sends the real ids. <b>Pseudonymize</b> sends made-up ids with the same form, which only this machine can turn back.</p><p>Account ids are 12 digits, such as 111122223333. Resource ids name one thing, such as i-0123456789abcdef0.</p><p>With pseudonymized account ids this setup isn't kept on the web, since it would give the ids away.</p></div>
+    <div class="f"><label for="account_ids">Account ids</label><select id="account_ids" name="account_ids"><option value="keep">Keep</option><option value="pseudonymize"{% if form.account_ids == "pseudonymize" %} selected{% endif %}>Pseudonymize</option></select></div>
+    <div class="f"><label for="resource_ids">Resource ids</label><select id="resource_ids" name="resource_ids"><option value="keep">Keep</option><option value="pseudonymize"{% if form.resource_ids == "pseudonymize" %} selected{% endif %}>Pseudonymize</option></select></div>
+    <p class="small muted">Tags and other fields are on <a href="/rules">Rules</a>.</p>
+    {% if upload && !sends %}<label class="opt"><input type="checkbox" name="send" value="1"{% if form.send %} checked{% endif %}><span><b>Send bundles to qloudpulse</b><span>The first one waits here until you have looked at it and approved it. Without this, bundles stay on this machine.</span></span></label>{% endif %}
+  </section>
+
+  {% if step == 6 %}<section class="panel">
+    <h2>{% if set_up %}How it is going{% else %}Getting your first data{% endif %}</h2>
+    {% if !set_up %}<p class="muted">{% if saving.is_empty() %}Finish step 5 first.{% else %}Wait for the save.{% endif %}</p>{% endif %}
+    {% for l in checklist %}<div class="line"><span>{{ l.text }}{% if !l.detail.is_empty() %}<small>{{ l.detail }}</small>{% endif %}</span>{% if !l.href.is_empty() %}<a href="{{ l.href }}">{{ l.action }}</a>{% endif %}<span class="pill p-{{ l.class }}">{{ l.word }}</span></div>{% endfor %}
+  </section>{% endif %}
+
+  <div class="toolbar foot">
+    {% if step > 1 %}<button name="go" value="{{ step - 1 }}">Back</button>{% endif %}
+    <span class="spacer"></span>
+    {% if step < 5 %}<button name="go" value="{{ step + 1 }}"{% if !set_up %} class="primary"{% endif %}>Next</button>{% endif %}
+    {% if step < 6 && set_up %}<button name="go" value="save" class="primary"{% if !saving.is_empty() %} disabled{% endif %}>{% if writable %}Save and show accounts{% else %}Show what to put in the file{% endif %}</button>{% endif %}
+    {% if step == 5 && !set_up %}<button name="go" value="save" class="primary"{% if !saving.is_empty() %} disabled{% endif %}>{% if writable %}Save and test{% else %}Show what to put in the file{% endif %}</button>{% endif %}
+  </div>
+</form>
+{% endblock %}

@@ -7,6 +7,7 @@
 <title>{{ head.title }} · qloudpulse-collect</title>
 <link rel="icon" href="/assets/mark.svg">
 <link rel="stylesheet" href="/assets/app.css">
+<noscript><link rel="stylesheet" href="/assets/noscript.css"></noscript>
 <script src="/assets/app.js" defer></script>
 </head>
 <body{% if head.live %} data-live{% endif %}>
@@ -27,6 +28,7 @@
   </div>
   <div class="row2">
     <nav>
+      <a href="/accounts"{% if head.active == "accounts" %} class="on" aria-current="page"{% endif %}>AWS accounts</a>
       <a href="/analyze"{% if head.active == "analyze" %} class="on" aria-current="page"{% endif %}>Analyze</a>
       <a href="/rules"{% if head.active == "rules" %} class="on" aria-current="page"{% endif %}>Rules</a>
       <a href="/bundles"{% if head.active == "bundles" %} class="on" aria-current="page"{% endif %}>Bundles</a>

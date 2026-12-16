@@ -7,6 +7,66 @@
     s.addEventListener("change", function () { s.form.submit(); });
   });
 
+  // Help: the button beside a field opens its text. Escape closes it, and the button has the focus again.
+  function help(button, open) {
+    var text = document.getElementById(button.getAttribute("aria-controls"));
+    if (!text) return;
+    button.setAttribute("aria-expanded", String(open));
+    text.hidden = !open;
+  }
+  document.querySelectorAll("button.help").forEach(function (b) {
+    b.addEventListener("click", function () { help(b, b.getAttribute("aria-expanded") !== "true"); });
+  });
+  document.addEventListener("keydown", function (e) {
+    if (e.key !== "Escape") return;
+    document.querySelectorAll('button.help[aria-expanded="true"]').forEach(function (b) {
+      var text = document.getElementById(b.getAttribute("aria-controls"));
+      var inside = text && text.contains(document.activeElement);
+      help(b, false);
+      if (inside) b.focus();
+    });
+  });
+
+  // Copy needs a secure context: localhost and HTTPS have one; a bare IP over plain HTTP does not, so no button.
+  if (navigator.clipboard && window.isSecureContext) {
+    document.querySelectorAll("button[data-copy]").forEach(function (b) {
+      b.classList.remove("hidden");
+      b.addEventListener("click", function () {
+        var said = function (t) { b.textContent = t; setTimeout(function () { b.textContent = "Copy"; }, 1500); };
+        navigator.clipboard.writeText(document.getElementById(b.dataset.copy).textContent).then(
+          function () { said("Copied"); }, function () { said("Select the text to copy"); });
+      });
+    });
+  }
+
+  // The command that prints a role names the one being typed.
+  var command = document.getElementById("role-command");
+  var typed = document.getElementById("default_role") || document.getElementById("role");
+  if (command && typed) {
+    var first = command.textContent.split("\n")[0];
+    var rest = command.textContent.slice(first.length);
+    var rename = function () {
+      var own = document.querySelector('input[name="role"][value="own"]');
+      var name = own && !own.checked ? "" : typed.value.trim().split("/").pop().replace(/[^A-Za-z0-9_+=,.@-]/g, "");
+      command.textContent = (name ? "R='" + name + "'" : first) + rest;
+    };
+    typed.addEventListener("input", rename);
+    document.querySelectorAll('input[type="radio"][name="role"]').forEach(function (r) { r.addEventListener("change", rename); });
+  }
+
+  // The accounts' search, as you type; Enter asks the server for the same.
+  var search = document.getElementById("search");
+  if (search) search.addEventListener("input", function () {
+    var q = search.value.trim().toLowerCase(), found = 0;
+    search.closest(".panel").querySelectorAll("tr[data-search]").forEach(function (r) {
+      var hit = r.dataset.search.toLowerCase().indexOf(q) >= 0;
+      r.classList.toggle("hidden", !hit);
+      if (hit) found++;
+    });
+    var none = document.getElementById("no-match");
+    if (none) none.classList.toggle("hidden", found > 0);
+  });
+
   // The status strip. The server writes every time in UTC; here each also gets the browser's local time, the next
   // run a countdown and a running cycle its seconds.
   function two(n) { return (n < 10 ? "0" : "") + n; }

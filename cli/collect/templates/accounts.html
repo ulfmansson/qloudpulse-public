@@ -1,0 +1,61 @@
+{% extends "base.html" %}
+{% macro table(label, rows, base, csrf, writable) %}
+<div class="scroll"><table class="accounts">
+  <thead><tr><th>{{ label }}</th><th>Role</th><th>Role status</th><th>Last read</th><th><span class="sr">Change</span></th></tr></thead>
+  <tbody>
+  {% for r in rows %}
+  <tr data-search="{{ r.title }} {{ r.sub }} {{ r.role }}"{% if !r.key.is_empty() %} id="{{ r.key }}"{% endif %}>
+    <td data-label="{{ label }}"><b>{{ r.title }}</b>{% if !r.sub.is_empty() %}<small>{{ r.sub }}</small>{% endif %}</td>
+    <td data-label="Role"><code>{{ r.role }}</code>{% if !r.kind.is_empty() %}<small>{{ r.kind }}</small>{% endif %}</td>
+    <td data-label="Role status"><span class="pill p-{{ r.status.class }}">{{ r.status.text }}</span>{% if !r.status.detail.is_empty() %}<small>{{ r.status.detail }}</small>{% endif %}</td>
+    <td data-label="Last read" class="small">{% if r.read_at.is_empty() %}<span class="muted">{{ r.read }}</span>{% else %}<time datetime="{{ r.read_at }}">{{ r.read }}</time>{% endif %}</td>
+    <td class="act">{% if r.can_change %}<a class="btn" href="/accounts?change={{ r.key|urlencode }}#{{ r.key }}" aria-label="Change role for {{ r.title }}">Change role</a>{% endif %}</td>
+  </tr>
+  {% if let Some(c) = r.change %}
+  <tr class="change"><td colspan="5">
+    <form method="post" action="/accounts/role" class="panel">
+      <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="base" value="{{ base }}"><input type="hidden" name="key" value="{{ r.key }}">
+      <div class="f"><label for="role">{{ c.label }}</label>
+        <input type="text" class="mono" id="role" name="role" value="{{ c.role }}" placeholder="security-audit" autocomplete="off" spellcheck="false" autofocus aria-describedby="role-note"></div>
+      <p class="small muted" id="role-note">{{ c.note }} Enter the role's name, with its path if it has one, or its ARN.</p>
+      {% if !c.error.is_empty() %}<div class="note bad" role="alert">{{ c.error }}</div>{% endif %}
+      <div class="toolbar"><button class="primary" name="go" value="change">Check and change</button>
+        {% if !c.back.is_empty() %}<button name="go" value="back">{{ c.back }}</button>{% endif %}
+        {% if c.paste.is_none() %}<a class="btn" href="/accounts?change={{ r.key|urlencode }}&amp;paste=1#{{ r.key }}">Paste a role to check it</a>{% endif %}
+        <a class="btn" href="/accounts">Cancel</a></div>
+      {% if let Some(p) = c.paste %}{% include "role_paste.html" %}{% endif %}
+    </form>
+  </td></tr>
+  {% endif %}
+  {% endfor %}
+  </tbody>
+</table></div>
+{% endmacro %}
+{% block content %}
+<div class="headline">
+  <div class="grow"><h1>AWS accounts</h1><p class="muted" aria-live="polite">{{ summary }}</p></div>
+  <div class="toolbar">
+    <form method="post" action="/accounts/check"><input type="hidden" name="csrf" value="{{ head.csrf }}"><button{% if checking %} disabled{% endif %}>{% if checking %}Checking{% else %}Check all roles{% endif %}</button></form>
+    <a class="btn" href="/accounts/setup?step=2">Add accounts</a>
+    <a class="btn" href="/accounts/setup">Change setup</a>
+  </div>
+</div>
+{% if !saving.is_empty() %}<div class="note" role="status">{{ saving }}</div>{% endif %}
+{% for (class, text) in notes %}<div class="note {{ class }}">{{ text }}</div>{% endfor %}
+{% if !by_hand.is_empty() %}<div class="copybox"><pre class="code" id="by-hand">{{ by_hand }}</pre><button type="button" class="hidden" data-copy="by-hand">Copy</button></div>{% endif %}
+{% if !writable %}<div class="note warn">The config file can't be written here, so roles can't be changed on this page. Change the file where it is made. <a href="/accounts/setup">Change setup</a> shows what to put in it.</div>{% endif %}
+{% if no_bill %}<div class="note">No bill is connected, so costs are missing. <a href="/accounts/setup?step=3">Add the bill</a></div>{% endif %}
+{% if no_listing %}<div class="note">The organization's other accounts show here once its hub role has listed them.</div>{% endif %}
+
+<div class="panel">{% call table("Shared", shared, base, head.csrf, writable) %}{% endcall %}</div>
+
+<div class="panel">
+  <h2>Accounts</h2>
+  <div class="toolbar">
+    <div class="filters" role="group" aria-label="Filter accounts">{% for f in filters %}<a class="btn{% if f.on %} on{% endif %}"{% if f.on %} aria-current="true"{% endif %} href="/accounts?show={{ f.key }}">{{ f.label }} {{ f.count }}</a>{% endfor %}</div>
+    <form method="get" action="/accounts" class="toolbar"><input type="hidden" name="show" value="{{ show }}"><input type="text" name="q" id="search" value="{{ search }}" placeholder="Search accounts" aria-label="Search accounts" autocomplete="off"></form>
+  </div>
+  {% if rows.is_empty() %}<p class="muted">No accounts match.</p>{% else %}{% call table("Account", rows, base, head.csrf, writable) %}{% endcall %}<p class="muted hidden" id="no-match">No accounts match.</p>{% endif %}
+</div>
+{% if !check_text.is_empty() %}<details class="panel"><summary>What AWS said at the last check</summary><div class="scroll"><pre class="small">{{ check_text }}</pre></div></details>{% endif %}
+{% endblock %}

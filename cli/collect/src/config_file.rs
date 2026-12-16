@@ -76,6 +76,34 @@ pub fn save(path: &Path, base: &[u8], text: &str) -> Result<()> {
     result
 }
 
+/// The starter config for a file at `path`, with a source, a key and a view token of its own: what `init` writes.
+pub fn starter(path: &Path) -> String {
+    let default_dir = crate::paths::default_config_dir();
+    crate::config::starter_for(&crate::paths::init_names(path, default_dir.as_deref()))
+}
+
+/// Writes the first config at `path`, as `init` does, with the key and the view token it names unless they are there.
+/// Refuses to write over a file.
+pub fn create(path: &Path, text: &str) -> Result<()> {
+    let config = Config::parse_at(text.as_bytes(), path).context("the config does not load, so it was not saved")?;
+    crate::paths::create_parent(path).with_context(|| format!("creating the directory for {}", path.display()))?;
+    let mut new = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+        .with_context(|| format!("writing {}", path.display()))?;
+    new.write_all(text.as_bytes())
+        .and_then(|()| new.sync_all())
+        .with_context(|| format!("writing {}", path.display()))?;
+    if !config.key_file.exists() {
+        crate::pseudonym::Pseudonymizer::create_key(&config.key_file)?;
+    }
+    if !config.view_token_file.exists() {
+        crate::view_token::ViewToken::create(&config.view_token_file)?;
+    }
+    Ok(())
+}
+
 fn replace(path: &Path, file: &Path, temporary: &Path, base: &[u8], text: &str) -> Result<()> {
     let meta = std::fs::metadata(file).with_context(|| format!("reading {}", path.display()))?;
     let mut new = OpenOptions::new()
@@ -116,6 +144,25 @@ mod tests {
             .collect();
         names.sort();
         names
+    }
+
+    #[test]
+    fn the_first_config_comes_with_its_key_and_never_over_another() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("new").join("qloudpulse-collect.toml");
+        create(&path, &starter(&path)).unwrap();
+        let (config, _) = Config::load(&path).unwrap();
+        assert!(config.key_file.exists() && config.view_token_file.exists());
+        let key = std::fs::read(&config.key_file).unwrap();
+        assert!(create(&path, OLD).is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), starter(&path));
+        std::fs::remove_file(&path).unwrap();
+        create(&path, &starter(&path)).unwrap();
+        assert_eq!(
+            std::fs::read(&config.key_file).unwrap(),
+            key,
+            "a key is never made anew"
+        );
     }
 
     #[test]

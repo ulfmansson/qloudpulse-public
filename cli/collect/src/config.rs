@@ -690,6 +690,19 @@ impl Config {
         }
     }
 
+    /// The role account `id` is read through; `None` for an account that is read with the client's own credentials.
+    pub fn role_of(&self, id: &str) -> Option<String> {
+        if let Some(a) = self.accounts.iter().find(|a| a.id == id) {
+            return Some(a.role_arn.clone());
+        }
+        let o = self.organization.as_ref()?;
+        Some(if o.member_role.is_none() && id == o.management_account() {
+            o.role_arn.clone()
+        } else {
+            o.member_role_arn(id)
+        })
+    }
+
     /// The call plan's opt-in options this config turns on.
     pub fn options(&self) -> Vec<String> {
         let mut out = Vec::new();

@@ -4,8 +4,8 @@
 //! gets by bringing the printed token once. A POST must also carry the form token and, when the browser sends an
 //! `Origin`, come from this server. Every answer forbids framing and loading anything from anywhere else.
 
-use super::pages;
 use super::state::{Shared, same};
+use super::{accounts as aws, pages};
 use anyhow::{Context, Result};
 use axum::Router;
 use axum::extract::{Path as UrlPath, Query, Request, State};
@@ -26,6 +26,7 @@ pub const CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self'; 
 
 const CSS: &str = include_str!("assets/app.css");
 const JS: &str = include_str!("assets/app.js");
+const NOSCRIPT: &str = include_str!("assets/noscript.css");
 const MARK: &str = include_str!("assets/mark.svg");
 
 type Form = axum::Form<HashMap<String, String>>;
@@ -67,7 +68,11 @@ pub fn start(config_path: PathBuf, options: super::Options, run: Option<super::s
 
 pub fn router(shared: Arc<Shared>) -> Router {
     Router::new()
-        .route("/", get(|| async { Redirect::to("/analyze") }))
+        .route("/", get(|| async { Redirect::to("/accounts") }))
+        .route("/accounts", get(accounts))
+        .route("/accounts/role", post(change_role))
+        .route("/accounts/check", post(check_roles))
+        .route("/accounts/setup", get(setup).post(setup_post))
         .route("/analyze", get(analyze))
         .route("/sample", post(sample))
         .route("/sample/forget", post(forget))
@@ -89,6 +94,10 @@ pub fn router(shared: Arc<Shared>) -> Router {
         .route(
             "/assets/app.js",
             get(|| async { asset("text/javascript; charset=utf-8", JS) }),
+        )
+        .route(
+            "/assets/noscript.css",
+            get(|| async { asset("text/css; charset=utf-8", NOSCRIPT) }),
         )
         .route("/assets/mark.svg", get(|| async { asset("image/svg+xml", MARK) }))
         .fallback(|| async {
@@ -238,6 +247,36 @@ fn forbidden() -> Response {
         )),
     )
         .into_response()
+}
+
+async fn accounts(State(s): State<Arc<Shared>>, Query(q): Params) -> Response {
+    page(move || aws::accounts(&s, &q)).await
+}
+
+async fn setup(State(s): State<Arc<Shared>>, Query(q): Params) -> Response {
+    page(move || aws::setup(&s, &q)).await
+}
+
+async fn setup_post(State(s): State<Arc<Shared>>, axum::Form(form): Form) -> Response {
+    if !csrf_ok(&s, &form) {
+        return forbidden();
+    }
+    page(move || aws::setup_post(&s, &form)).await
+}
+
+async fn change_role(State(s): State<Arc<Shared>>, axum::Form(form): Form) -> Response {
+    if !csrf_ok(&s, &form) {
+        return forbidden();
+    }
+    page(move || aws::change_role(&s, &form)).await
+}
+
+async fn check_roles(State(s): State<Arc<Shared>>, axum::Form(form): Form) -> Response {
+    if !csrf_ok(&s, &form) {
+        return forbidden();
+    }
+    super::start_check(s);
+    Redirect::to("/accounts").into_response()
 }
 
 async fn analyze(State(s): State<Arc<Shared>>, Query(q): Params) -> Response {
@@ -413,6 +452,263 @@ mod tests {
         String::from_utf8(bytes.to_vec()).unwrap()
     }
 
+    fn without_a_config() -> (Arc<Shared>, Router) {
+        let path = tempfile::tempdir().unwrap().keep().join("qloudpulse-collect.toml");
+        let s = Arc::new(Shared::new(path, "127.0.0.1:7781".parse().unwrap(), vec![], None));
+        (s.clone(), router(s))
+    }
+
+    fn page(s: &Shared, app: &Router, uri: &str) -> String {
+        let r = call(app.clone(), get(uri, "127.0.0.1:7781", Some(&s.token)));
+        assert_eq!(r.status(), StatusCode::OK, "{uri}");
+        body(r)
+    }
+
+    /// Posts `fields` as a page of this UI does.
+    fn post_form(s: &Shared, app: &Router, uri: &str, fields: &[(&str, &str)]) -> Response {
+        let base = super::super::setup_form::base_of(&s.config_path);
+        let mut all = vec![("csrf", s.csrf.as_str()), ("base", base.as_str())];
+        all.extend(fields);
+        let encoded = |v: &str| -> String { v.bytes().map(|b| format!("%{b:02X}")).collect() };
+        let form: Vec<String> = all.iter().map(|(k, v)| format!("{k}={}", encoded(v))).collect();
+        let req = axum::http::Request::post(uri)
+            .header("host", "127.0.0.1:7781")
+            .header("origin", "http://127.0.0.1:7781")
+            .header("cookie", format!("{COOKIE}={}", s.token))
+            .header("content-type", "application/x-www-form-urlencoded")
+            .body(Body::from(form.join("&")))
+            .unwrap();
+        call(app.clone(), req)
+    }
+
+    fn saved(s: &Shared) -> super::super::setup_form::Saved {
+        use super::super::state::{Saving, lock};
+        for _ in 0..500 {
+            if let Saving::Done { saved, .. } = &*lock(&s.saving) {
+                return saved.clone();
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        panic!("the save does not end");
+    }
+
+    const A: &str = "111122223333";
+    const B: &str = "444455556666";
+    const C: &str = "123456789012";
+
+    fn organization() -> (Arc<Shared>, Router) {
+        let (s, app) = app();
+        let text = format!(
+            "source_id = \"main\"\noutput_dir = \"out\"\n[organization]\nrole_arn = \
+             \"arn:aws:iam::{A}:role/qloudpulse-collect\"\nmember_role = \"reader\"\n[[accounts]]\nid = \
+             \"{B}\"\nrole_arn = \"arn:aws:iam::{B}:role/audit\"\n[cur]\naccount = \"{A}\"\n"
+        );
+        std::fs::write(&s.config_path, text).unwrap();
+        let (config, _) = crate::config::Config::load(&s.config_path).unwrap();
+        std::fs::create_dir_all(&config.output_dir).unwrap();
+        let seen = |id: &str, role: &str, state: &str, missing: &[&str]| {
+            serde_json::json!({"role": format!("arn:aws:iam::{id}:role/{role}"), "state": state,
+                "checked_at": "2026-12-16T08:00:00Z", "read_at": "2026-12-16T07:05:00Z", "missing": missing})
+        };
+        let roles = serde_json::json!({"management": A, "members": [A, B, C], "names": {B: "dev", C: "prod <1>"},
+            "accounts": {A: seen(A, "reader", "works", &[]), B: seen(B, "audit", "works", &["kms:ListKeys"]),
+                C: seen(C, "reader", "refused", &[])}});
+        std::fs::write(config.output_dir.join(".roles.json"), roles.to_string()).unwrap();
+        (s, app)
+    }
+
+    #[test]
+    fn without_a_config_the_ui_opens_on_the_setup_and_writes_one() {
+        let (s, app) = without_a_config();
+        for path in ["/", "/analyze", "/rules", "/bundles", "/runs"] {
+            let r = call(app.clone(), get(path, "127.0.0.1:7781", Some(&s.token)));
+            assert_eq!(r.status(), StatusCode::SEE_OTHER, "{path}");
+            assert_eq!(r.headers()[header::LOCATION], "/accounts", "{path}");
+        }
+        assert!(page(&s, &app, "/accounts").contains("Who reads your AWS accounts?"));
+        for step in 1..=6 {
+            page(&s, &app, &format!("/accounts/setup?step={step}"));
+        }
+        let answers = [
+            ("scope", "list"),
+            ("accounts", "444455556666"),
+            ("role", "ours"),
+            ("step", "2"),
+        ];
+        let wrong = [("scope", "org"), ("management", "12"), ("step", "2"), ("go", "3")];
+        let again = body(post_form(&s, &app, "/accounts/setup", &wrong));
+        assert!(again.contains("Enter the management account id."), "{again}");
+        assert!(again.contains(r#"value="12""#), "what was typed is kept");
+        let mut next = answers.to_vec();
+        next.push(("go", "3"));
+        assert!(body(post_form(&s, &app, "/accounts/setup", &next)).contains("Where is the bill?"));
+        assert!(!s.config_path.exists(), "nothing is written before the save");
+
+        let mut save = answers.to_vec();
+        save.extend([("go", "save"), ("account_ids", "pseudonymize")]);
+        let r = post_form(&s, &app, "/accounts/setup", &save);
+        assert_eq!(r.headers()[header::LOCATION], "/accounts/setup?step=6");
+        assert!(saved(&s).wrote);
+        let (config, _) = crate::config::Config::load(&s.config_path).unwrap();
+        assert_eq!(config.accounts[0].id, B);
+        assert!(config.key_file.exists() && config.deliver.qloudpulse.is_none());
+        assert!(page(&s, &app, "/accounts/setup?step=6").contains("Roles checked"));
+        let list = page(&s, &app, "/accounts");
+        assert!(list.contains("1 account. 1 not checked yet."), "{list}");
+    }
+
+    #[test]
+    fn the_list_says_what_each_role_needs_first() {
+        let (s, app) = organization();
+        let list = page(&s, &app, "/accounts");
+        assert!(list.contains("3 accounts. 2 roles need a change."), "{list}");
+        let at = |text: &str| list.find(text).unwrap_or_else(|| panic!("no {text}: {list}"));
+        assert!(
+            at("<b>dev</b>") < at(&format!("<b>{A}</b>")),
+            "those that need a change are first"
+        );
+        for text in [
+            "1 read missing",
+            "Add kms:ListKeys to the role",
+            "used",
+            "2026-12-16 07:05 UTC",
+            "Works",
+        ] {
+            at(text);
+        }
+        assert!(!list.contains("prod <1>"), "a name from AWS is text, never markup");
+        let bad = page(&s, &app, "/accounts?show=bad&q=DEV");
+        assert!(bad.contains("<b>dev</b>") && !bad.contains(&format!("<b>{A}</b>")));
+
+        // The role is another now: what was seen of the old one says nothing of it.
+        let text = std::fs::read_to_string(&s.config_path).unwrap();
+        std::fs::write(&s.config_path, text.replace("role/audit", "role/other")).unwrap();
+        assert!(page(&s, &app, "/accounts").contains("Not checked yet"));
+    }
+
+    #[test]
+    fn a_role_that_cannot_be_one_changes_nothing() {
+        let (s, app) = organization();
+        let before = std::fs::read(&s.config_path).unwrap();
+        let key = format!("account:{B}");
+        assert!(page(&s, &app, &format!("/accounts?change=account%3A{B}")).contains("New role for dev"));
+        for (role, why) in [
+            ("a b", "A role name has letters"),
+            ("arn:aws:iam::123456789012:role/x", "not in account"),
+        ] {
+            let fields = [("key", key.as_str()), ("role", role), ("go", "change")];
+            let again = body(post_form(&s, &app, "/accounts/role", &fields));
+            assert!(again.contains(why) && again.contains(role), "{again}");
+        }
+        let r = post_form(
+            &s,
+            &app,
+            "/accounts/role",
+            &[("key", "managementAccount"), ("role", "x")],
+        );
+        assert_eq!(r.status(), StatusCode::SEE_OTHER, "only a role is changed here");
+        assert_eq!(std::fs::read(&s.config_path).unwrap(), before);
+    }
+
+    #[test]
+    fn a_pasted_role_is_compared_and_kept_nowhere() {
+        let (s, app) = organization();
+        let before = std::fs::read(&s.config_path).unwrap();
+        let pasted = serde_json::json!({"Role": {"Arn": format!("arn:aws:iam::{B}:role/audit"),
+            "AssumeRolePolicyDocument": {"Statement": [{"Effect": "Allow", "Action": "sts:AssumeRole",
+                "Principal": {"AWS": format!("arn:aws:iam::{C}:role/ci")}}]}}})
+        .to_string();
+        let runner = format!("arn:aws:iam::{A}:role/collect-runner");
+        let key = format!("account:{B}");
+        let fields = [
+            ("key", key.as_str()),
+            ("pasted", &pasted),
+            ("runner", &runner),
+            ("go", "paste"),
+        ];
+        let report = body(post_form(&s, &app, "/accounts/role", &fields));
+        assert!(
+            report.contains("changes needed") && report.contains("collect-runner"),
+            "{report}"
+        );
+        assert!(report.contains("role/ci"), "statements for others stay");
+        let fields = [("step", "4"), ("pasted", "hello"), ("runner", &runner), ("go", "paste")];
+        let report = body(post_form(&s, &app, "/accounts/setup", &fields));
+        assert!(report.contains(r#"role="alert""#), "{report}");
+        assert_eq!(std::fs::read(&s.config_path).unwrap(), before);
+        assert!(!page(&s, &app, "/accounts?change=memberRole").contains("role/ci"));
+    }
+
+    #[test]
+    fn every_help_button_opens_a_text_that_is_there() {
+        let (s, app) = organization();
+        let mut seen = std::collections::BTreeSet::new();
+        for step in 1..=6 {
+            let page = page(&s, &app, &format!("/accounts/setup?step={step}"));
+            for button in page.split("<button").skip(1).filter(|b| b.contains(r#"class="help""#)) {
+                let tag = button.split('>').next().unwrap();
+                assert!(
+                    tag.contains(r#"type="button""#) && tag.contains(r#"aria-expanded="false""#),
+                    "{tag}"
+                );
+                let id = tag
+                    .split(r#"aria-controls=""#)
+                    .nth(1)
+                    .and_then(|r| r.split('"').next())
+                    .unwrap();
+                assert_eq!(
+                    page.matches(&format!(r#"id="{id}" hidden"#)).count(),
+                    1,
+                    "step {step}: {id}"
+                );
+                seen.insert(id.to_string());
+            }
+        }
+        let want = [
+            "database",
+            "default-role",
+            "ids",
+            "management",
+            "others",
+            "payer",
+            "runner",
+            "table",
+            "who",
+        ];
+        assert_eq!(seen.into_iter().collect::<Vec<_>>(), want.map(|w| format!("help-{w}")));
+    }
+
+    #[test]
+    fn what_changes_the_setup_needs_the_pages_token_and_origin() {
+        let (s, app) = organization();
+        let before = std::fs::read(&s.config_path).unwrap();
+        let send = |uri: &str, host: &str, origin: &str, cookie: &str, csrf: &str| {
+            let form = format!("csrf={csrf}&key=account%3A{B}&go=save&role=x&scope=list&accounts={B}");
+            let req = axum::http::Request::post(uri)
+                .header("host", host)
+                .header("origin", origin)
+                .header("cookie", format!("{COOKIE}={cookie}"))
+                .header("content-type", "application/x-www-form-urlencoded")
+                .body(Body::from(form))
+                .unwrap();
+            call(app.clone(), req).status()
+        };
+        let (host, here) = ("127.0.0.1:7781", "http://127.0.0.1:7781");
+        for uri in ["/accounts/role", "/accounts/setup", "/accounts/check"] {
+            assert_eq!(send(uri, host, here, &s.token, "wrong"), StatusCode::FORBIDDEN, "{uri}");
+            assert_eq!(
+                send(uri, host, "http://evil.example", &s.token, &s.csrf),
+                StatusCode::FORBIDDEN
+            );
+            assert_eq!(send(uri, host, here, "wrong", &s.csrf), StatusCode::UNAUTHORIZED);
+            let rebound = send(uri, "evil.example:7781", here, &s.token, &s.csrf);
+            assert_eq!(rebound, StatusCode::MISDIRECTED_REQUEST);
+        }
+        use super::super::state::{Checked, Saving, lock};
+        assert!(matches!(*lock(&s.saving), Saving::No) && matches!(*lock(&s.check), Checked::No));
+        assert_eq!(std::fs::read(&s.config_path).unwrap(), before);
+    }
+
     /// Every `<a ...>` of a page that leaves this server.
     fn outside_links(page: &str) -> Vec<&str> {
         page.split("<a ")
@@ -426,7 +722,7 @@ mod tests {
     #[test]
     fn links_to_qloudpulse_carry_nothing_of_this_page() {
         let (s, app) = app();
-        for path in ["/analyze", "/rules", "/bundles", "/runs"] {
+        for path in ["/accounts", "/analyze", "/rules", "/bundles", "/runs"] {
             let page = body(call(app.clone(), get(path, "127.0.0.1:7781", Some(&s.token))));
             let links = outside_links(&page);
             // The header's two come first: the app and its collectors page. A page may add its own after them,
@@ -479,7 +775,7 @@ mod tests {
     #[test]
     fn a_build_without_the_upload_links_nowhere() {
         let (s, app) = app();
-        for path in ["/analyze", "/rules", "/bundles", "/runs"] {
+        for path in ["/accounts", "/analyze", "/rules", "/bundles", "/runs"] {
             let page = body(call(app.clone(), get(path, "127.0.0.1:7781", Some(&s.token))));
             assert!(outside_links(&page).is_empty(), "{path}: {page}");
         }
@@ -547,7 +843,7 @@ mod tests {
             "{running}"
         );
         // The same strip is part of every page.
-        for path in ["/analyze", "/rules", "/bundles", "/runs"] {
+        for path in ["/accounts", "/analyze", "/rules", "/bundles", "/runs"] {
             assert!(strip(path).contains("account 2 of 2, region 3 of 4"), "{path}");
         }
         assert!(

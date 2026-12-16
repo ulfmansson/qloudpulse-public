@@ -76,6 +76,15 @@ pub(crate) fn endpoint() -> Option<String> {
     std::env::var("AWS_ENDPOINT_URL").ok().filter(|e| !e.trim().is_empty())
 }
 
+/// The AWS config file, for the path of the role the client runs as. Empty when there is none.
+pub(crate) fn aws_config_text() -> String {
+    std::env::var_os("AWS_CONFIG_FILE")
+        .map(PathBuf::from)
+        .or_else(|| Some(std::env::home_dir()?.join(".aws").join("config")))
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .unwrap_or_default()
+}
+
 /// The accounts a run can read.
 struct Reached {
     accounts: Vec<Account>,
@@ -182,6 +191,20 @@ impl Client {
         Client::new(config, config_bytes)
     }
 
+    /// The ARN of the client's own credentials, asked of AWS and kept nowhere.
+    pub(crate) fn caller_arn(&self) -> Option<String> {
+        let credentials = self.credentials.ambient().ok()?;
+        let mut caller = Caller::new(CallPlan::embedded(), self.transport.as_ref(), vec![]);
+        caller.endpoint = endpoint();
+        collect::caller_identity(&caller, &credentials, &self.config.home_region, "Arn").ok()
+    }
+
+    /// The identity a role must trust for this client to use it: the role it runs as, or its account's root.
+    pub fn runs_as(&self) -> Option<String> {
+        let known = std::env::var("AWS_ROLE_ARN").ok();
+        crate::access::runs_as(&self.caller_arn()?, known.as_deref(), &aws_config_text())
+    }
+
     fn at(&self, phase: Phase) {
         if let Some(tell) = &self.progress {
             tell(phase);
@@ -190,7 +213,11 @@ impl Client {
 
     /// Reads every configured account and region into a raw snapshot.
     pub fn collect(&self, now: Timestamp) -> Result<Snapshot> {
-        let (meta, records) = self.collect_in_memory(now)?;
+        let read = self.collect_in_memory(now);
+        if let Some(access) = self.access.lock().ok().as_deref().and_then(Option::as_ref) {
+            crate::role_status::keep(self, access, now);
+        }
+        let (meta, records) = read?;
         crate::paths::create_data_dir(&self.config.work_dir)
             .with_context(|| format!("creating {}", self.config.work_dir.display()))?;
         let snapshot = Snapshot::write(Snapshot::dir_for(&self.config.work_dir, &meta.window), meta, records)?;
@@ -269,10 +296,21 @@ impl Client {
     /// accounts, each account's role, and the bill's own role. Only calls AWS does not charge for, and nothing is sent
     /// to qloudpulse: a report of this would clear what a run found missing.
     pub fn check(&self) -> Check {
-        let caller = self.caller();
+        self.checked(&mut Access::default())
+    }
+
+    /// [`Client::check`], keeping what it saw of each role for the local UI's list.
+    pub fn check_and_keep(&self) -> Check {
         let mut access = Access::default();
+        let check = self.checked(&mut access);
+        crate::role_status::keep(self, &access, Timestamp::now());
+        check
+    }
+
+    fn checked(&self, access: &mut Access) -> Check {
+        let caller = self.caller();
         access.quiet = true;
-        let reached = self.reach(&caller, &mut access);
+        let reached = self.reach(&caller, access);
         let mut bill = None;
         if let Some(c) = &self.config.cur
             && !access.problems.iter().any(|p| p.kind == Kind::Credentials)
@@ -282,8 +320,11 @@ impl Client {
                 Err(_) => (&[][..], None),
             };
             match self.payer(c, accounts, hub) {
-                Ok(payer) => bill = Some(payer.id),
-                Err(e) => self.no_payer(c, &e, &mut access),
+                Ok(payer) => {
+                    access.bill.clone_from(&c.role_arn);
+                    bill = Some(payer.id)
+                }
+                Err(e) => self.no_payer(c, &e, access),
             }
         }
         let (accounts, organization) = match reached {
@@ -306,7 +347,7 @@ impl Client {
             organization,
             bill,
             cur: self.config.cur.is_some(),
-            failures: access.failures,
+            failures: access.failures.clone(),
         }
     }
 
@@ -707,6 +748,9 @@ impl Client {
                     && !listed.iter().any(|x| x == id)
                 {
                     listed.push(id.to_string());
+                    if let Some(name) = a["Name"].as_str() {
+                        access.names.insert(id.to_string(), name.to_string());
+                    }
                 }
             }
         }

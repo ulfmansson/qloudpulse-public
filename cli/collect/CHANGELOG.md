@@ -19,6 +19,13 @@ whose section has no date, or while Unreleased still has lines.
   that cannot be written is left alone. This takes the place of the question about `[[accounts]]` as `run` starts,
   which stays for a qloudpulse without the sync.
   [One AWS setup](../../docs/collect.md#one-aws-setup-here-and-on-the-web).
+- **The local UI has the AWS setup, as its first tab, AWS accounts**: every account with its role, whether the role
+  works and when the account was last read, those that need a change first. **Change role** tries the new role and
+  keeps the old one until it works. **Change setup** is the same six steps as on the web. Saving keeps the file's
+  comments and syncs at once. A role you have can be pasted: the page compares it on this machine and shows the trust
+  policy and the reads to add. What is pasted is sent and saved nowhere.
+  [AWS accounts and the setup](../../docs/collect.md#aws-accounts-and-the-setup).
+- **`qloudpulse-collect ui` starts without a config**, on the setup, which writes one as `init` does.
 - **`run` and `run --ui` read a changed config before the next cycle**, with no restart.
 - **`run` and `run --ui` no longer start when AWS refuses the access a whole run depends on**: they say everything
   that has to change, send it to qloudpulse where that is on, and end with status 1. Checked are the client's own

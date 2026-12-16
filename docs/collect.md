@@ -102,6 +102,9 @@ release it would install has the upload in it. Build the new tag the same way in
 qloudpulse-collect init
 ```
 
+Or run `qloudpulse-collect ui`: with no config it opens on the [setup](#aws-accounts-and-the-setup), whose last step
+writes the same files.
+
 `init` writes `qloudpulse-collect.toml`, a pseudonym key, `qloudpulse-collect.key`, and a view token,
 `qloudpulse-collect.view-token` (see [Encrypted values](#encrypted-values-and-the-view-token)), all in
 `~/.config/qloudpulse` (`$XDG_CONFIG_HOME/qloudpulse` if that is set, `%APPDATA%\qloudpulse` on Windows), the directory
@@ -548,7 +551,8 @@ qloudpulse-collect check
 `check` does what a cycle does before it collects: it reads the credentials, assumes the organization's hub role and
 lists its accounts, assumes each account's role, and assumes the bill's own role (`[cur] role_arn`). It prints each
 problem once, with the role, the accounts that have it and AWS's words, then the accounts that can be read, and exits
-with 1 when something failed. The local UI has it as **Check access** under **Run history**.
+with 1 when something failed. The local UI has it as **Check all roles** under **AWS accounts**, and as **Check
+access** under **Run history**.
 
 - **It sends qloudpulse nothing**, also with `[deliver.qloudpulse]`. A report replaces the source's last one, and
   `check` does not test every permission, so its report would clear problems a run had found.
@@ -642,6 +646,7 @@ qloudpulse-collect run --ui
   address. `app_url` in the config names another app (a self-hosted qloudpulse); `app_url = ""` removes the links.
   With a `[deliver.qloudpulse] endpoint` of your own and no `app_url` there are none, and a build without the upload
   has none.
+- **AWS accounts**: the accounts that are read, and the setup: [below](#aws-accounts-and-the-setup).
 - **Analyze**: every tag key with its values and what your rules do with it, what the rules cost in qloudpulse, the
   scan before and after your rules, errors and calls by operation. **Collect sample now** reads your accounts into
   memory only; a raw snapshot that `collect` left on disk can be loaded instead.
@@ -664,6 +669,46 @@ qloudpulse-collect run --ui
   `--ui-bind 0.0.0.0:7781` lets other machines reach it; they still need the token.
 - **Download** gives the whole config file with the rules on the page, without saving it. When the config is on a
   file system the UI cannot write, such as a Kubernetes ConfigMap, that replaces **Save**.
+
+### AWS accounts and the setup
+
+`qloudpulse-collect ui` starts without a config, and then opens on the setup: the same six steps as on the web.
+
+1. **Who reads**: this collector, and the AWS identity it signs in with.
+2. **What to read**: the whole organization, or the accounts you list.
+3. **Bill**: the payer account, and the database and table of an export you have already.
+4. **Role**: our role or one you have, and other roles for some accounts.
+5. **Connect**: whether account ids and resource ids are hidden, and whether bundles go to qloudpulse. The first bundle
+   waits until you approve it. Saving writes the config, with a key and a view token when there are none.
+6. **Running**: what works, and what is left to do.
+
+The `?` beside a field says what it is, where to find the value, and gives an example.
+
+Once it is set up, the page is a list of accounts: the role of each, whether it works, and when it was last read. Those
+that need a change come first. **Check all roles** tries them without collecting anything.
+
+| Role status | What it means |
+|---|---|
+| Works | The role can be used, and no read was refused |
+| N reads missing | A run was refused these IAM actions. Add them to the role |
+| Can't be used | The role is not there, or does not trust the collector |
+| No answer from AWS | AWS did not say, such as without a network |
+| Not checked yet | Nothing is known of this role, such as after it changed |
+
+A check assumes each role and calls nothing else through it, so missing reads show after a run. The statuses are in
+`.roles.json` in the output directory, with the accounts' names, and stay on this machine.
+
+- **Change role** tries the new role first. When AWS refuses it, the file keeps the old one, and the page says why.
+- **Change setup** opens the six steps with your answers. Saving changes only what is different in the file, so your
+  comments stay, and [syncs with the web](#one-aws-setup-here-and-on-the-web) at once. The page says what the sync did,
+  also when the file's value replaced one from the web. If the file changed after you opened the page, nothing is
+  saved.
+- **Paste a role to check it** compares a role you have with what the client needs. The page gives commands for AWS
+  CloudShell that only read the role. Paste what they print, and the page shows the trust policy to use, with the
+  statements for others kept, the reads to add, and any `Deny` that blocks one. This happens on your machine: nothing
+  you paste is sent, saved or logged. It says when the role has a permissions boundary, but reads neither that nor the
+  organization's own policies (SCPs).
+- **A config the UI cannot write** can't be changed here. The last step then shows the file to put in its place.
 
 ### In Kubernetes
 

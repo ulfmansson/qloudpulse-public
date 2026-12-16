@@ -190,7 +190,7 @@ fn of_organization(setting: &Setting) -> bool {
 }
 
 /// The partition `config`'s roles are in, else the one `setup`'s are in.
-fn partition(config: &Config, setup: &AwsSetup) -> String {
+pub(crate) fn partition(config: &Config, setup: &AwsSetup) -> String {
     let known = config.organization.as_ref().map(|o| o.role_arn.as_str());
     known
         .into_iter()
@@ -283,7 +283,7 @@ fn rest(config: &Config, other: &Config) -> Result<serde_json::Value> {
 }
 
 /// The table `name`, made at the end of the file when it is not there.
-fn table<'a>(doc: &'a mut DocumentMut, name: &str) -> Result<&'a mut dyn TableLike> {
+pub(crate) fn table<'a>(doc: &'a mut DocumentMut, name: &str) -> Result<&'a mut dyn TableLike> {
     doc.entry(name)
         .or_insert_with(|| Item::Table(Table::new()))
         .as_table_like_mut()
@@ -291,7 +291,7 @@ fn table<'a>(doc: &'a mut DocumentMut, name: &str) -> Result<&'a mut dyn TableLi
 }
 
 /// Sets `key`, keeping the comment beside it, or takes it out. A value that is the same already is not touched.
-fn set(table: &mut dyn TableLike, key: &str, value: Option<&str>) {
+pub(crate) fn set(table: &mut dyn TableLike, key: &str, value: Option<&str>) {
     let Some(value) = value else {
         table.remove(key);
         return;

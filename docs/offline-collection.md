@@ -168,12 +168,15 @@ Without our database the client plans its own calls:
   startup, the `Host` header is checked against DNS rebinding, a strict CSP is set, and every asset is embedded, so the
   page talks to nothing but localhost. Another address needs an explicit `--ui-bind`, and the token is still required.
 - Server-rendered HTML (axum + askama) with a little plain JS, embedded with `include_str!`. No npm build.
-- Four views:
-  1. **Analyze**: tag keys, distinct values, which resources carry them, feature impact, scan findings.
-  2. **Rules editor** with a raw/redacted side-by-side preview of the same record. Writes the TOML with `toml_edit`,
+- Starts without a config, on the AWS setup, which writes one.
+- Five views:
+  1. **AWS accounts**: each account's role and whether it works, the setup in six steps, and a check of a role a person
+     pastes. The check runs in the binary, and what is pasted is sent and kept nowhere.
+  2. **Analyze**: tag keys, distinct values, which resources carry them, feature impact, scan findings.
+  3. **Rules editor** with a raw/redacted side-by-side preview of the same record. Writes the TOML with `toml_edit`,
      so comments survive, through the same validation as the CLI.
-  3. **Bundle browser**: open any produced `.tgz`, check the manifest sums, browse every record as it would leave.
-  4. **Run history**: last runs, warnings, delivery hook result.
+  4. **Bundle browser**: open any produced `.tgz`, check the manifest sums, browse every record as it would leave.
+  5. **Run history**: last runs, warnings, delivery hook result.
 - Raw data for the dashboard comes from a **"collect sample now"** action held **in memory only** for the session.
   Raw data never hits disk from the UI.
 - Under `run`, config edits take effect at the next cycle.

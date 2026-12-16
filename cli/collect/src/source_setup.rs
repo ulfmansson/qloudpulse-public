@@ -24,6 +24,7 @@ use crate::config_file;
 use crate::log;
 use crate::run::Client;
 use anyhow::{Result, bail, ensure};
+use jiff::Timestamp;
 use serde::{Deserialize, Deserializer, Serialize};
 use std::path::Path;
 use std::sync::Mutex;
@@ -225,7 +226,16 @@ pub fn sync(path: &Path) -> Outcome {
         return Outcome::Off;
     }
     let transport = UreqTransport::with_timeout(Duration::from_secs(10));
-    sync_with(&transport, path, &|config| Ok(Client::new(config, vec![])?.check()))
+    let outcome = sync_with(&transport, path, &|config| Ok(Client::new(config, vec![])?.check()));
+    *LAST.lock().unwrap_or_else(|e| e.into_inner()) = Some((Timestamp::now(), outcome.clone()));
+    outcome
+}
+
+/// This process's last sync, for the local UI.
+static LAST: Mutex<Option<(Timestamp, Outcome)>> = Mutex::new(None);
+
+pub fn last() -> Option<(Timestamp, Outcome)> {
+    LAST.lock().unwrap_or_else(|e| e.into_inner()).clone()
 }
 
 /// [`sync`] over `transport`, with `check` to try a config's roles.

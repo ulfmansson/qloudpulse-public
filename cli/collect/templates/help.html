@@ -1,0 +1,3 @@
+{# A help button and the text it opens, for the field above it. The text is an English sentence or three: what it is, where to find it, an example. #}
+{% macro button(id, about) %}<button type="button" class="help" aria-expanded="false" aria-controls="help-{{ id }}" aria-label="Help: {{ about }}">?</button>{% endmacro %}
+{% macro open(id) %}<div class="help-text small" id="help-{{ id }}" hidden>{% endmacro %}
