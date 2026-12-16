@@ -677,7 +677,8 @@ qloudpulse-collect run --ui
 1. **Who reads**: this collector, and the AWS identity it signs in with.
 2. **What to read**: the whole organization, or the accounts you list.
 3. **Bill**: the payer account, and the database and table of an export you have already.
-4. **Role**: our role or one you have, and other roles for some accounts.
+4. **Role**: our role or one you have, the role that lists an organization's accounts, and other roles for some
+   accounts.
 5. **Connect**: whether account ids and resource ids are hidden, and whether bundles go to qloudpulse. The first bundle
    waits until you approve it. Saving writes the config, with a key and a view token when there are none.
 6. **Running**: what works, and what is left to do.

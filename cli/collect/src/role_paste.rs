@@ -12,15 +12,15 @@ use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 
-/// What the role is for.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Use {
+/// What the role is for: one or more of these.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Use {
     /// Reading an account.
-    Account,
-    /// Reading an account, and the bill in it.
-    AccountAndBill,
-    /// Reading the bill alone.
-    Bill,
+    pub account: bool,
+    /// Reading the bill.
+    pub bill: bool,
+    /// Listing the organization's accounts.
+    pub lists: bool,
 }
 
 /// Which role is checked, for whom.
@@ -30,7 +30,6 @@ pub struct Asked<'a> {
     pub runs_as: &'a str,
     /// The external id the config gives with the role.
     pub external_id: Option<&'a str>,
-    pub for_use: Use,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -107,14 +106,14 @@ pub fn reads(config: Option<&Config>, for_use: Use) -> Vec<String> {
     let options = config.map(Config::options).unwrap_or_default();
     let carbon = config.is_none_or(|c| c.carbon);
     let mut out = BTreeSet::new();
-    let account = matches!(for_use, Use::Account | Use::AccountAndBill);
+    let Use { account, bill, lists } = for_use;
     for op in &CallPlan::embedded().operations {
         let on = op.option.as_ref().is_none_or(|o| options.contains(o));
         let used = match op.collector.as_str() {
-            // The hub's, and any identity may ask who it is.
-            "aws-organization" => false,
+            "aws-organization" => lists,
+            // Any identity may ask who it is.
             "client" => account && op.service != "sts",
-            "aws-cur-collect" | "aws-forecast-collect" => for_use != Use::Account,
+            "aws-cur-collect" | "aws-forecast-collect" => bill,
             "aws-carbon-collect" => account && carbon,
             _ => account,
         };
@@ -129,7 +128,7 @@ pub fn reads(config: Option<&Config>, for_use: Use) -> Vec<String> {
                 .map(|a| a.to_string()),
         );
     }
-    if for_use != Use::Account {
+    if bill {
         // Athena reads the table's definition, the export's files and its own results as the caller.
         out.extend(["glue:GetDatabase", "glue:GetTable", "s3:GetObject", "s3:PutObject"].map(String::from));
     }
@@ -474,7 +473,6 @@ mod tests {
         Asked {
             runs_as: RUNNER,
             external_id: None,
-            for_use: Use::Account,
         }
     }
 
@@ -500,7 +498,13 @@ mod tests {
     }
 
     fn account_reads() -> Vec<String> {
-        reads(None, Use::Account)
+        reads(
+            None,
+            Use {
+                account: true,
+                ..Use::default()
+            },
+        )
     }
 
     #[test]
@@ -612,7 +616,18 @@ mod tests {
 
     #[test]
     fn the_bill_needs_its_own_reads() {
-        let bill = reads(None, Use::Bill);
+        let bill = reads(
+            None,
+            Use {
+                bill: true,
+                ..Use::default()
+            },
+        );
+        let lists = Use {
+            lists: true,
+            ..Use::default()
+        };
+        assert_eq!(reads(None, lists), ["organizations:ListAccounts"]);
         assert!(bill.contains(&"athena:StartQueryExecution".to_string()));
         assert!(!bill.contains(&"ec2:DescribeInstances".to_string()));
         assert!(!account_reads().contains(&"athena:StartQueryExecution".to_string()));

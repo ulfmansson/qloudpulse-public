@@ -26,6 +26,8 @@ pub struct Form {
     /// `ours` or `own`.
     pub role: String,
     pub default_role: String,
+    /// The role that lists the organization's accounts; empty for ours.
+    pub listing: String,
     /// A line for each account with another role: `id, role`.
     pub others: String,
     pub account_ids: String,
@@ -86,6 +88,17 @@ pub fn role_arn(partition: &str, id: &str, role: &str) -> Result<String, String>
     Ok(arn)
 }
 
+/// The listing role's setting for `role`, a name or an ARN in the management account: `None` for ours.
+pub fn listing_role(partition: &str, management: &str, role: &str) -> Result<Option<String>, String> {
+    let name = role_name(role);
+    if is_account_id(management) {
+        role_arn(partition, management, role)?;
+    } else if let Some(problem) = name_problem(name) {
+        return Err(problem.into());
+    }
+    Ok((name != ORGANIZATION_ROLE).then(|| name.to_string()))
+}
+
 fn ids(text: &str) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for id in text.split(|c: char| c.is_whitespace() || c == ',' || c == ';') {
@@ -142,6 +155,7 @@ impl Form {
         }
         let default = if let Some(management) = setup.get(&Setting::ManagementAccount) {
             form.management = management.into();
+            form.listing = setup.get(&Setting::ListingRole).unwrap_or_default().into();
             setup.get(&Setting::MemberRole).map(str::to_string)
         } else {
             if setup.accounts().next().is_some() {
@@ -177,6 +191,7 @@ impl Form {
             table: get("table"),
             role: get("role"),
             default_role: get("default_role"),
+            listing: get("listing"),
             others: get("others"),
             account_ids: get("account_ids"),
             resource_ids: get("resource_ids"),
@@ -234,6 +249,12 @@ impl Form {
                 bad.push(wrong(4, problem));
             } else if org {
                 out.set(Setting::MemberRole, Some(default.into()));
+            }
+        }
+        if org && !self.listing.is_empty() {
+            match listing_role(&partition, &self.management, &self.listing) {
+                Ok(name) => out.set(Setting::ListingRole, name),
+                Err(e) => bad.push(wrong(4, format!("The role that lists the accounts: {e}"))),
             }
         }
         if !org && name_problem(default).is_none() {
@@ -373,6 +394,7 @@ pub fn what(setting: &Setting, name: &dyn Fn(&str) -> String) -> String {
     match setting {
         Setting::ManagementAccount => "the management account".into(),
         Setting::MemberRole => "the default role".into(),
+        Setting::ListingRole => "the role that lists the accounts".into(),
         Setting::PayerAccount => "the payer account".into(),
         Setting::BillRole => "the bill's role".into(),
         Setting::Account(id) => format!("the role in {}", name(id)),
@@ -384,7 +406,7 @@ pub fn shown(setting: &Setting, value: Option<&str>) -> String {
     match (setting, value) {
         (Setting::ManagementAccount | Setting::PayerAccount, Some(v)) => v.to_string(),
         (_, Some(v)) => role_name(v).to_string(),
-        (Setting::MemberRole, None) => ORGANIZATION_ROLE.into(),
+        (Setting::MemberRole | Setting::ListingRole, None) => ORGANIZATION_ROLE.into(),
         (Setting::BillRole, None) => "the account's own role".into(),
         (Setting::Account(_), None) => "the default role".into(),
         (_, None) => "not set".into(),
@@ -495,6 +517,11 @@ pub fn sync_lines(
     use crate::source_setup::Outcome;
     let synced = match outcome {
         Outcome::Off | Outcome::NoRoute => return vec![],
+        Outcome::Unanswered(why) if why == "403" => {
+            let text = "qloudpulse refused to sync this setup, so the web may show another. The token here is for another \
+                        source, or its owner may not change your company's connections.";
+            return vec![("warn", text.into())];
+        }
         Outcome::Unanswered(_) => {
             let text = "qloudpulse did not answer, so the web may show an older setup. The next sync is before the next \
                         cycle of run.";
@@ -614,6 +641,16 @@ mod tests {
             others: format!("{B}, reader\nx\n{A}, {}", role(B, "reader")),
             ..Form::default()
         };
+        let org = |management: &str, listing: &str| Form {
+            management: management.into(),
+            listing: listing.into(),
+            ..Form::of(None)
+        };
+        let listing = |f: Form| f.setup(None).unwrap().get(&Setting::ListingRole).map(str::to_string);
+        assert_eq!(listing(org(A, "devops/lister")).as_deref(), Some("devops/lister"));
+        assert_eq!(listing(org(A, &role(A, "lister"))).as_deref(), Some("lister"));
+        assert_eq!(listing(org(A, "qloudpulse-collect")), None, "ours has no name");
+        assert_eq!(org(A, &role(B, "lister")).setup(None).unwrap_err()[0].step, 4);
         let steps: Vec<usize> = form.setup(None).unwrap_err().iter().map(|w| w.step).collect();
         assert_eq!(steps, [2, 3, 4, 4, 4, 4]);
         assert_eq!(role_arn("aws", A, &role(A, "x/reader")).unwrap(), role(A, "x/reader"));

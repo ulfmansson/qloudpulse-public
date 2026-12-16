@@ -206,7 +206,7 @@ h3.plain-h { font: 650 14px/1.4 var(--sans); text-transform: none; letter-spacin
 .foot { margin-top: 4px; }
 /* Only the chosen answer's fields; a browser without :has shows them all. */
 @supports selector(:has(a)) {
-  section:has(input[value=list]:checked) .if-org, section:has(input[value=org]:checked) .if-list { display: none; }
+  .setup:has(input[value=list]:checked) .if-org, .setup:has(input[value=org]:checked) .if-list { display: none; }
   section:has(input[name=bill][value=new]:checked) .if-have, section:has(input[name=role][value=ours]:checked) .if-own { display: none; }
 }
 @media (max-width: 700px) {

@@ -600,6 +600,10 @@ mod tests {
             let again = body(post_form(&s, &app, "/accounts/role", &fields));
             assert!(again.contains(why) && again.contains(role), "{again}");
         }
+        let there = format!("arn:aws:iam::{B}:role/lister");
+        assert!(page(&s, &app, "/accounts?change=listingRole").contains("New role to list the accounts"));
+        let fields = [("key", "listingRole"), ("role", there.as_str()), ("go", "change")];
+        assert!(body(post_form(&s, &app, "/accounts/role", &fields)).contains("not in account"));
         let r = post_form(
             &s,
             &app,
@@ -668,6 +672,7 @@ mod tests {
             "database",
             "default-role",
             "ids",
+            "listing",
             "management",
             "others",
             "payer",

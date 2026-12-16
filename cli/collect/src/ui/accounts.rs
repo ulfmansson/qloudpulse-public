@@ -193,7 +193,6 @@ impl Paste {
         let asked = Asked {
             runs_as: &runs_as,
             external_id,
-            for_use,
         };
         match role_paste::check(&self.pasted, &asked, &role_paste::reads(config, for_use)) {
             Ok(report) => self.report = Some(ReportView::of(report)),
@@ -333,6 +332,7 @@ fn role_now(config: &Config, key: &str) -> Option<String> {
             Some(o) => Some(o.member_role_name().to_string()),
             None => common_role(&AwsSetup::of(config)),
         },
+        Some(Setting::ListingRole) => config.organization.as_ref().map(|o| o.role_arn.clone()),
         Some(Setting::Account(id)) => config.role_of(&id),
         Some(Setting::BillRole) => {
             let cur = config.cur.as_ref()?;
@@ -378,16 +378,25 @@ fn list(s: &Arc<Shared>, config: &Config, q: &Fields, open: Option<Open>) -> Res
     if let Some(o) = &config.organization {
         let seen = roles.hub(config);
         shared.push(Row {
-            key: String::new(),
+            key: Setting::ListingRole.to_string(),
             title: "Organization".into(),
             sub: o.management_account().into(),
             role: role_name(&o.role_arn).into(),
             kind: "Lists the accounts",
-            status: status(seen, busy(&Setting::ManagementAccount)),
+            status: status(seen, busy(&Setting::ManagementAccount) || busy(&Setting::ListingRole)),
             read_at: String::new(),
             read: String::new(),
-            can_change: false,
-            change: None,
+            can_change: writable,
+            change: change(
+                "listingRole",
+                format!("New role to list the accounts, in {}", o.management_account()),
+                OLD.into(),
+                if setup.get(&Setting::ListingRole).is_some() {
+                    "Use our role"
+                } else {
+                    ""
+                },
+            ),
         });
     }
     if let Some(c) = &config.cur {
@@ -650,24 +659,52 @@ fn change(s: &Arc<Shared>, fields: &Fields) -> Result<Response> {
         } else {
             get("role").to_string()
         };
-        let (for_use, external_id) = match key.parse() {
-            Ok(Setting::BillRole) => (
-                // Without a role of its own the bill is read through its account's.
-                Use::Bill,
-                config.cur.as_ref().and_then(|c| c.external_id.clone()),
-            ),
-            Ok(Setting::Account(id)) => (
-                match &config.cur {
-                    Some(c) if c.account == id && c.role_arn.is_none() => Use::AccountAndBill,
-                    _ => Use::Account,
-                },
-                config
-                    .accounts
-                    .iter()
-                    .find(|a| a.id == id)
-                    .and_then(|a| a.external_id.clone()),
-            ),
-            _ => (Use::Account, None),
+        let lists = |name: &str| {
+            let hub = config.organization.as_ref().map(|o| role_name(&o.role_arn));
+            hub == Some(name)
+        };
+        let bill_in = |id: &str| {
+            config
+                .cur
+                .as_ref()
+                .is_some_and(|c| c.account == id && c.role_arn.is_none())
+        };
+        let for_use = match key.parse() {
+            Ok(Setting::BillRole) => Use {
+                bill: true,
+                ..Use::default()
+            },
+            // Without a default role of its own, the management account is read through the role that lists.
+            Ok(Setting::ListingRole) => {
+                let reads = config.organization.as_ref().is_some_and(|o| o.member_role.is_none());
+                Use {
+                    account: reads || role_now(&config, DEFAULT).as_deref() == Some(role_name(&role)),
+                    bill: reads
+                        && config
+                            .organization
+                            .as_ref()
+                            .is_some_and(|o| bill_in(o.management_account())),
+                    lists: true,
+                }
+            }
+            Ok(Setting::Account(id)) => Use {
+                account: true,
+                bill: bill_in(&id),
+                lists: false,
+            },
+            _ => Use {
+                account: true,
+                bill: false,
+                lists: lists(role_name(&role)),
+            },
+        };
+        let external_id = match key.parse() {
+            Ok(Setting::BillRole) => config.cur.as_ref().and_then(|c| c.external_id.clone()),
+            Ok(Setting::Account(id)) => {
+                let own = config.accounts.iter().find(|a| a.id == id);
+                own.and_then(|a| a.external_id.clone())
+            }
+            _ => None,
         };
         let mut paste = Paste::new(s, &role, fields);
         paste.check(s, Some(&config), external_id.as_deref(), for_use);
@@ -699,6 +736,21 @@ fn change(s: &Arc<Shared>, fields: &Fields) -> Result<Response> {
                     None
                 }
             }
+        }
+        Ok(Setting::ListingRole) => {
+            let organization = config
+                .organization
+                .as_ref()
+                .context("the config reads no organization")?;
+            match (
+                back,
+                setup_form::listing_role(&partition, organization.management_account(), get("role")),
+            ) {
+                (true, _) => want.set(Setting::ListingRole, None),
+                (_, Ok(name)) => want.set(Setting::ListingRole, name),
+                (_, Err(e)) => return again(e, None),
+            }
+            None
         }
         Ok(Setting::BillRole) => {
             let payer = config.cur.as_ref().context("the config reads no bill")?.account.clone();
@@ -870,7 +922,16 @@ fn steps(s: &Arc<Shared>, fields: &Fields) -> Result<Response> {
     let go = get("go");
     if go == "paste" {
         let mut paste = Paste::new(s, form.default_name(), fields);
-        paste.check(s, config.as_ref(), None, Use::Account);
+        let listing = match form.listing.as_str() {
+            "" => ORGANIZATION_ROLE,
+            role => role_name(role),
+        };
+        let for_use = Use {
+            account: true,
+            bill: false,
+            lists: form.scope == "org" && listing == form.default_name(),
+        };
+        paste.check(s, config.as_ref(), None, for_use);
         return setup_page(s, config.as_ref(), form, 4, vec![], Some(paste));
     }
     let answer = form.setup(config.as_ref());
