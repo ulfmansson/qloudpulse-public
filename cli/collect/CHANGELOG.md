@@ -10,6 +10,8 @@ whose section has no date, or while Unreleased still has lines.
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-16
+
 - **The AWS setup is one, in the config and on the web, and is kept the same**: which accounts are read, through which
   roles, which role lists an organization's accounts, and whose bill. With `[deliver.qloudpulse]`, `run` syncs it as
   it starts and before each cycle (`POST /v1/collect-source-setup`), and a change on either side reaches the other with
