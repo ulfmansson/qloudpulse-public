@@ -437,9 +437,12 @@ impl Client {
                     org.role_arn
                 ));
             } else if !org.exclude.iter().any(|x| x == management) && !accounts.iter().any(|a| a.id == management) {
+                let role = match self.config.account(management) {
+                    Some(a) => a.role_arn.clone(),
+                    None => org.member_role_arn(management),
+                };
                 missing.accounts.push(format!(
-                    "the management account {management}: {} could not be assumed",
-                    org.member_role_arn(management)
+                    "the management account {management}: {role} could not be assumed"
                 ));
             }
         }
@@ -534,7 +537,7 @@ impl Client {
 
     /// The payer account's credentials: the `[cur]` role when set, else the payer among the accounts read, else the
     /// organization's hub when the payer is its management account (one `exclude` leaves out of the reading) and
-    /// the hub reads, which it does not beside `member_role`.
+    /// the hub reads, which it does not beside `member_role`, nor in an account `[[accounts]]` names.
     fn payer(&self, c: &crate::config::CurConfig, accounts: &[Account], hub: Option<&Account>) -> Result<Account> {
         match &c.role_arn {
             Some(role) => Ok(Account {
@@ -543,7 +546,7 @@ impl Client {
             }),
             None => accounts
                 .iter()
-                .chain(hub)
+                .chain(hub.filter(|h| self.config.account(&h.id).is_none()))
                 .find(|a| a.id == c.account)
                 .cloned()
                 .context("the payer account is not among the accounts read; set [cur] role_arn"),
@@ -554,9 +557,10 @@ impl Client {
     /// `member_role`, the management account is read through the hub itself and every other one through its own
     /// `qloudpulse-collect` role, assumed from the hub's session. With it, every account, the management account
     /// included, is read through that role, assumed with the client's own credentials as `[[accounts]]` roles are:
-    /// the hub only lists. An account `[[accounts]]` names already is left as it is; one whose role cannot be assumed
-    /// is named in what this returns, and the run goes on without it. Returns the listing, and the hub when it reads
-    /// (the payer's last resort for `[cur]`).
+    /// the hub only lists. An account `[[accounts]]` names is left as it is, also when its role there was refused: no
+    /// role of the organization is tried in it. One whose role cannot be assumed here is named in what this returns,
+    /// and the run goes on without it. Returns the listing, and the hub when it reads (the payer's last resort for
+    /// `[cur]`).
     fn organization(
         &self,
         caller: &Caller,
@@ -579,7 +583,7 @@ impl Client {
                 outcome.excluded.push(id.clone());
                 continue;
             }
-            if accounts.iter().any(|a| &a.id == id) {
+            if self.config.account(id).is_some() {
                 continue;
             }
             if *id == management && !own_role {
