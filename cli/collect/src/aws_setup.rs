@@ -17,6 +17,8 @@ pub enum Setting {
     ManagementAccount,
     /// `[organization] member_role`.
     MemberRole,
+    /// The role in `[organization] role_arn`, by its name: it lists the accounts. Unset for our own.
+    ListingRole,
     /// `[cur] account`.
     PayerAccount,
     /// `[cur] role_arn`.
@@ -30,6 +32,7 @@ impl std::fmt::Display for Setting {
         match self {
             Setting::ManagementAccount => f.write_str("managementAccount"),
             Setting::MemberRole => f.write_str("memberRole"),
+            Setting::ListingRole => f.write_str("listingRole"),
             Setting::PayerAccount => f.write_str("payerAccount"),
             Setting::BillRole => f.write_str("billRole"),
             Setting::Account(id) => write!(f, "account:{id}"),
@@ -43,6 +46,7 @@ impl std::str::FromStr for Setting {
         Ok(match s {
             "managementAccount" => Setting::ManagementAccount,
             "memberRole" => Setting::MemberRole,
+            "listingRole" => Setting::ListingRole,
             "payerAccount" => Setting::PayerAccount,
             "billRole" => Setting::BillRole,
             _ => {
@@ -57,8 +61,9 @@ impl Setting {
     /// Where the setting is in the file, for a person who changes it by hand.
     pub fn in_file(&self) -> String {
         match self {
-            Setting::ManagementAccount => "[organization] role_arn".into(),
+            Setting::ManagementAccount => "the account in [organization] role_arn".into(),
             Setting::MemberRole => "[organization] member_role".into(),
+            Setting::ListingRole => "the role in [organization] role_arn".into(),
             Setting::PayerAccount => "[cur] account".into(),
             Setting::BillRole => "[cur] role_arn".into(),
             Setting::Account(id) => format!("[[accounts]] id = \"{id}\""),
@@ -71,7 +76,7 @@ impl Setting {
             Setting::ManagementAccount | Setting::PayerAccount => {
                 ensure!(is_account_id(value), "{self} is not a 12-digit account id")
             }
-            Setting::MemberRole => {
+            Setting::MemberRole | Setting::ListingRole => {
                 if let Some(e) = member_role_error(value) {
                     anyhow::bail!("{e}");
                 }
@@ -97,6 +102,8 @@ impl AwsSetup {
         if let Some(o) = &config.organization {
             setup.set(Setting::ManagementAccount, Some(o.management_account().into()));
             setup.set(Setting::MemberRole, o.member_role.clone());
+            let listing = o.role_arn.split_once(":role/").map(|(_, name)| name.to_string());
+            setup.set(Setting::ListingRole, listing.filter(|name| name != ORGANIZATION_ROLE));
         }
         if let Some(c) = &config.cur {
             setup.set(Setting::PayerAccount, Some(c.account.clone()));
@@ -155,6 +162,7 @@ impl AwsSetup {
         }
         for (part, whole) in [
             (Setting::MemberRole, Setting::ManagementAccount),
+            (Setting::ListingRole, Setting::ManagementAccount),
             (Setting::BillRole, Setting::PayerAccount),
         ] {
             ensure!(
@@ -171,6 +179,14 @@ impl AwsSetup {
             self.set(s.clone(), from.get(s).map(str::to_string));
         }
     }
+}
+
+/// Whether `setting` is one of `[organization]`.
+fn of_organization(setting: &Setting) -> bool {
+    matches!(
+        setting,
+        Setting::ManagementAccount | Setting::MemberRole | Setting::ListingRole
+    )
 }
 
 /// The partition `config`'s roles are in, else the one `setup`'s are in.
@@ -196,17 +212,15 @@ pub fn edited(text: &str, path: &Path, to: &AwsSetup) -> Result<String> {
         return Ok(text.to_string());
     }
     let mut doc: DocumentMut = text.parse().context("reading the config")?;
-    if changes
-        .iter()
-        .any(|s| matches!(s, Setting::ManagementAccount | Setting::MemberRole))
-    {
+    if changes.iter().any(of_organization) {
         match to.get(&Setting::ManagementAccount) {
             None => remove_table(&mut doc, "organization"),
             Some(management) => {
-                let named = before.organization.as_ref().map(|o| o.management_account());
-                let hub = (named != Some(management)).then(|| {
+                let moved = changes.contains(&Setting::ManagementAccount) || changes.contains(&Setting::ListingRole);
+                let hub = moved.then(|| {
                     let partition = partition(&before, to);
-                    format!("arn:{partition}:iam::{management}:role/{ORGANIZATION_ROLE}")
+                    let name = to.get(&Setting::ListingRole).unwrap_or(ORGANIZATION_ROLE);
+                    format!("arn:{partition}:iam::{management}:role/{name}")
                 });
                 let table = table(&mut doc, "organization")?;
                 if let Some(hub) = &hub {
@@ -424,8 +438,8 @@ enum Verdict {
 /// [`crate::run::Client::check`] for a config: it assumes roles as a cycle does, and collects nothing.
 ///
 /// A role that cannot be used leaves the old one in place. `member_role` is refused only when it works in none of the
-/// accounts. What belongs together stays together: the organization with its role, the payer with the bill's role, and
-/// the accounts that an organization was to replace.
+/// accounts. What belongs together stays together: the organization with its roles, the payer with the bill's role, the
+/// accounts that an organization was to replace, and one role that is to both list the accounts and read them.
 pub fn settle(text: &str, path: &Path, want: &AwsSetup, check: &dyn Fn(Config) -> Result<Check>) -> Result<Settled> {
     let before = Config::parse_at(text.as_bytes(), path)?;
     let file = AwsSetup::of(&before);
@@ -434,6 +448,8 @@ pub fn settle(text: &str, path: &Path, want: &AwsSetup, check: &dyn Fn(Config) -
     let mut want = want.clone();
     let mut out = Settled::default();
     let mut undone: Vec<Setting> = Vec::new();
+    let mut default_alone = None;
+    let one_role = want.get(&Setting::MemberRole) == want.get(&Setting::ListingRole);
 
     let after = Config::parse_at(edited(text, path, &want)?.as_bytes(), path)?;
     for (setting, verdict) in verdicts(&after, &want, &changes, check) {
@@ -457,11 +473,22 @@ pub fn settle(text: &str, path: &Path, want: &AwsSetup, check: &dyn Fn(Config) -
             out.why = why;
         }
         undone.extend(match setting {
-            Setting::ManagementAccount | Setting::MemberRole if changes.contains(&Setting::ManagementAccount) => {
+            s if of_organization(&s) && changes.contains(&Setting::ManagementAccount) => {
                 let gone = |s: &&Setting| matches!(s, Setting::Account(_)) && want.get(s).is_none();
-                let mut all = vec![Setting::ManagementAccount, Setting::MemberRole];
+                let mut all = vec![Setting::ManagementAccount, Setting::MemberRole, Setting::ListingRole];
                 all.extend(changes.iter().filter(gone).cloned());
                 all
+            }
+            // Without a default role of its own the organization is read through the role that lists it, so a listing
+            // role is not written with a default role that was not tried beside it.
+            Setting::MemberRole if one_role || file.get(&Setting::MemberRole).is_none() => {
+                vec![Setting::MemberRole, Setting::ListingRole]
+            }
+            Setting::ListingRole if changes.contains(&Setting::MemberRole) => {
+                if !one_role {
+                    default_alone = Some(want.get(&Setting::MemberRole).map(str::to_string));
+                }
+                vec![Setting::MemberRole, Setting::ListingRole]
             }
             Setting::BillRole => vec![Setting::PayerAccount, Setting::BillRole],
             other => vec![other],
@@ -477,8 +504,20 @@ pub fn settle(text: &str, path: &Path, want: &AwsSetup, check: &dyn Fn(Config) -
             out.why = "no account would be left to read".into();
         }
     }
-    out.text = edited(text, path, &want)?;
-    out.changed = file.changes(&want);
+    if let Some(role) = default_alone {
+        // The old listing role still lists, so the new default role can be tried through it.
+        want.set(Setting::MemberRole, role);
+        let rest = settle(text, path, &want, check)?;
+        out.refused.extend(rest.refused);
+        out.text = rest.text;
+        out.changed = rest.changed;
+        if out.why.is_empty() {
+            out.why = rest.why;
+        }
+    } else {
+        out.text = edited(text, path, &want)?;
+        out.changed = file.changes(&want);
+    }
     out.waiting = changes
         .into_iter()
         .filter(|s| !out.changed.contains(s) && !out.refused.iter().any(|r| r.setting == *s))
@@ -497,8 +536,7 @@ fn verdicts(
     let mut out = Vec::new();
     // Only what changed is tried: the rest of a large organization was tried by the last cycle.
     let mut trial = after.clone();
-    let organization = want.get(&Setting::ManagementAccount).is_some()
-        && (changed(&Setting::ManagementAccount) || changed(&Setting::MemberRole));
+    let organization = want.get(&Setting::ManagementAccount).is_some() && changes.iter().any(of_organization);
     trial.accounts.retain(|a| changed(&Setting::Account(a.id.clone())));
     match &mut trial.organization {
         // An account with a role of its own says nothing of the organization's.
@@ -571,12 +609,16 @@ fn verdicts(
     }
     if let (Some(hub), Some(o)) = (&hub, &after.organization) {
         let is_member = |r: &str| role_account(r).is_some_and(|id| r == o.member_role_arn(&id));
-        let member_failed = |f: &crate::access::Failure| f.role.as_deref().is_some_and(is_member);
+        // The role that lists may be the one that reads: in the management account it failed to list, not to read.
+        let member_failed = |f: &crate::access::Failure| f.role.as_deref().is_some_and(|r| r != hub && is_member(r));
         // Where no account at all can be read `check` names no organization, but its members were tried: it listed.
         let listed = result.organization.is_some() || result.failures.iter().any(member_failed);
-        if changed(&Setting::ManagementAccount) || !listed {
+        let moved = changed(&Setting::ManagementAccount) || changed(&Setting::ListingRole);
+        if moved || !listed {
             let setting = if changed(&Setting::ManagementAccount) {
                 Setting::ManagementAccount
+            } else if moved {
+                Setting::ListingRole
             } else {
                 // The hub in the file does not list the accounts, so the new role cannot be tried in any.
                 Setting::MemberRole
@@ -585,13 +627,29 @@ fn verdicts(
                 Verdict::Refused(e) if setting == Setting::MemberRole => Verdict::Unknown(e),
                 other => other,
             };
+            // Moved to another account with a role of another name: that name is what was refused too.
+            if let Verdict::Refused(e) = &verdict
+                && setting == Setting::ManagementAccount
+                && changed(&Setting::ListingRole)
+                && want.get(&Setting::ListingRole).is_some()
+            {
+                out.push((Setting::ListingRole, Verdict::Refused(e.clone())));
+            }
             out.push((setting, verdict));
         }
-        if listed {
+        // Accounts read through a role the client assumes itself do not depend on the one that lists them.
+        let reads_anew =
+            o.member_role.is_none() || changed(&Setting::ManagementAccount) || changed(&Setting::MemberRole);
+        if listed && reads_anew {
             let some = result.accounts.iter().any(|id| !accounts.contains(id));
             // Every account has a role of its own, or is left out: nothing to try it in.
             let none_tried = !result.failures.iter().any(|f| f.role.is_none() || member_failed(f));
-            out.push((Setting::MemberRole, verdict(some || none_tried, &is_member)));
+            // Through our own member role, which the listing role assumes: a new one that cannot is the one at fault.
+            let setting = match moved && !changed(&Setting::ManagementAccount) && !changed(&Setting::MemberRole) {
+                true => Setting::ListingRole,
+                false => Setting::MemberRole,
+            };
+            out.push((setting, verdict(some || none_tried, &is_member)));
         }
     }
     if try_bill {
@@ -758,7 +816,17 @@ exclude = ["123456789012"]
         assert_eq!(organization.get(&ManagementAccount), Some(A));
         assert_eq!(organization.get(&MemberRole), Some("reader"));
         assert!(read("source_id = \"main\"").own_account_only());
-        for s in [ManagementAccount, MemberRole, PayerAccount, BillRole, account(A)] {
+        assert_eq!(organization.get(&ListingRole), Some("our-hub"));
+        let ours = ORGANIZATION.replace("our-hub", "qloudpulse-collect");
+        assert_eq!(read(&ours).get(&ListingRole), None);
+        for s in [
+            ManagementAccount,
+            MemberRole,
+            ListingRole,
+            PayerAccount,
+            BillRole,
+            account(A),
+        ] {
             assert_eq!(s.to_string().parse::<Setting>().unwrap(), s);
         }
         for bad in ["identifiers", "account:", "account:12", "deliver.qloudpulse"] {
@@ -816,6 +884,7 @@ exclude = ["123456789012"]
             &[
                 (ManagementAccount, None),
                 (MemberRole, None),
+                (ListingRole, None),
                 (account(B), Some(&role(B, "reader"))),
             ],
         );
@@ -831,7 +900,8 @@ exclude = ["123456789012"]
         let out = edited(ORGANIZATION, path(), &to).unwrap();
         assert_eq!(out, ORGANIZATION.replace("\"reader\"", "\"devops/reader\""));
         let china = ORGANIZATION.replace("arn:aws:", "arn:aws-cn:");
-        let out = edited(&china, path(), &change(&china, &[(ManagementAccount, Some(B))])).unwrap();
+        let to = change(&china, &[(ManagementAccount, Some(B)), (ListingRole, None)]);
+        let out = edited(&china, path(), &to).unwrap();
         assert!(out.contains("\"arn:aws-cn:iam::444455556666:role/qloudpulse-collect\" # not ours"));
         assert!(out.contains("exclude = [\"123456789012\"]"));
     }
@@ -948,6 +1018,92 @@ exclude = ["123456789012"]
     }
 
     #[test]
+    fn the_listing_role_is_the_one_in_the_hubs_arn() {
+        let to = change(ORGANIZATION, &[(ListingRole, Some("devops/lister"))]);
+        let out = edited(ORGANIZATION, path(), &to).unwrap();
+        assert_eq!(out, ORGANIZATION.replace("our-hub", "devops/lister"));
+        let out = edited(&out, path(), &change(&out, &[(ListingRole, None)])).unwrap();
+        assert_eq!(out, ORGANIZATION.replace("our-hub", "qloudpulse-collect"));
+        // Moved to another account, it keeps its name.
+        let to = change(ORGANIZATION, &[(ManagementAccount, Some(B))]);
+        assert!(edited(ORGANIZATION, path(), &to).unwrap().contains(&role(B, "our-hub")));
+    }
+
+    #[test]
+    fn a_listing_role_that_does_not_list_is_refused_alone() {
+        let (bad, change) = (role(A, "lister"), [(ListingRole, Some("lister"))]);
+        let unlisted = Aws {
+            no_listing: true,
+            ..Aws::default()
+        };
+        for aws in [Aws::refusing(std::slice::from_ref(&bad)), unlisted] {
+            let s = settled(ORGANIZATION, &aws, &change);
+            assert_eq!(refused(&s), [(ListingRole, "lister")], "{s:?}");
+            assert_eq!(s.text, ORGANIZATION);
+        }
+        // The accounts' own role is not at stake: the client assumes it itself.
+        let aws = Aws::refusing(&[role(A, "reader"), role(B, "reader")]);
+        assert_eq!(settled(ORGANIZATION, &aws, &change).changed, [ListingRole]);
+        // Through our member role the listing role reads too: one that cannot is of no use.
+        let ours = format!(
+            "source_id = \"main\"\n[organization]\nrole_arn = \"{}\"\n",
+            role(A, "qloudpulse-collect")
+        );
+        let excluded = format!("{ours}exclude = [\"{A}\"]\n");
+        let aws = Aws::refusing(&[role(B, "qloudpulse-collect"), role(C, "qloudpulse-collect")]);
+        let s = settled(&excluded, &aws, &change);
+        assert_eq!(
+            (refused(&s), s.text.as_str()),
+            (vec![(ListingRole, "lister")], excluded.as_str())
+        );
+        assert_eq!(settled(&ours, &Aws::default(), &change).changed, [ListingRole]);
+    }
+
+    #[test]
+    fn one_role_that_lists_and_reads_is_written_for_both_or_neither() {
+        let change = [(MemberRole, Some("new")), (ListingRole, Some("new"))];
+        let aws = Aws::default();
+        let s = settled(ORGANIZATION, &aws, &change);
+        assert_eq!(s.changed, [MemberRole, ListingRole]);
+        assert!(s.text.contains(&role(A, "new")) && s.text.contains("member_role = \"new\""));
+        let in_management = aws.tried().iter().filter(|r| **r == role(A, "new")).count();
+        assert_eq!(in_management, 1, "tried once there");
+
+        let s = settled(ORGANIZATION, &Aws::refusing(&[role(A, "new")]), &change);
+        assert_eq!(refused(&s), [(ListingRole, "new")], "{s:?}");
+        assert_eq!((s.text.as_str(), s.waiting), (ORGANIZATION, vec![MemberRole]));
+        // Elsewhere it is not needed.
+        let s = settled(ORGANIZATION, &Aws::refusing(&[role(B, "new")]), &change);
+        assert_eq!(s.changed, [MemberRole, ListingRole]);
+
+        // Two roles: a default role that works nowhere does not hold back the one that lists.
+        let two = [(MemberRole, Some("new")), (ListingRole, Some("lister"))];
+        let nowhere = Aws::refusing(&[role(A, "new"), role(B, "new")]);
+        let s = settled(ORGANIZATION, &nowhere, &two);
+        assert_eq!(
+            (refused(&s), s.changed.clone()),
+            (vec![(MemberRole, "new")], vec![ListingRole])
+        );
+        // Nor the other way around.
+        let s = settled(ORGANIZATION, &Aws::refusing(&[role(A, "lister")]), &two);
+        assert_eq!(
+            (refused(&s), s.changed.clone()),
+            (vec![(ListingRole, "lister")], vec![MemberRole])
+        );
+        let s = settled(
+            ORGANIZATION,
+            &Aws::refusing(&[role(A, "lister"), role(A, "new"), role(B, "new")]),
+            &two,
+        );
+        assert_eq!(refused(&s), [(ListingRole, "lister"), (MemberRole, "new")]);
+        assert_eq!(s.text, ORGANIZATION);
+        // But without one in the file the accounts would be read through the new one, which was not tried.
+        let none = ORGANIZATION.replace("member_role = \"reader\"\n", "");
+        let s = settled(&none, &nowhere, &two);
+        assert_eq!((s.text.as_str(), s.waiting), (none.as_str(), vec![ListingRole]));
+    }
+
+    #[test]
     fn a_refused_organization_leaves_the_accounts_it_was_to_replace() {
         let hub = role(A, "qloudpulse-collect");
         let to = [
@@ -997,7 +1153,7 @@ exclude = ["123456789012"]
         let s = settled(
             ORGANIZATION,
             &Aws::default(),
-            &[(ManagementAccount, None), (MemberRole, None)],
+            &[(ManagementAccount, None), (MemberRole, None), (ListingRole, None)],
         );
         assert_eq!(s.text, ORGANIZATION);
     }
@@ -1011,6 +1167,7 @@ exclude = ["123456789012"]
             (PayerAccount, "1234".into()),
             (BillRole, "bill".into()),
             (MemberRole, "reader".into()),
+            (ListingRole, "reader".into()),
         ] {
             let to = change(LISTED, &[(wrong.0.clone(), Some(&wrong.1))]);
             assert!(

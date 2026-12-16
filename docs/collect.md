@@ -259,6 +259,9 @@ whose role cannot be assumed is named in the status strip and the log with the r
 (`1 account of the organization without the devops-infrastructure-reader role: …`), and the run goes on. The role
 also needs what `qloudpulse-collect policy` prints: whatever it lacks shows as a failure of that call.
 
+That role can list the accounts too, so that no hub is needed: name it in `[organization] role_arn` as well, as it is
+in the management account, and let it call `organizations:ListAccounts`. It is then assumed once there.
+
 The hub then only lists accounts. The same template makes it alone when its `MemberRole` parameter names the role:
 no stack set, no read policy, no `sts:AssumeRole`, and no `activate-organizations-access`. Its outputs print both
 lines of config:
@@ -499,6 +502,7 @@ bundles go.** Only these settings are sent and taken:
 |---|---|
 | Management account | the account of `[organization] role_arn` |
 | Default role | `[organization] member_role` |
+| The role that lists the accounts | the role of `[organization] role_arn`, by its name |
 | An account and its role | `[[accounts]]` `id` and `role_arn` |
 | Payer account | `[cur] account` |
 | The bill's role | `[cur] role_arn` |
@@ -514,11 +518,12 @@ is not used at all.
   web gets it. The log names the setting.
 - **A new role is tried first.** The client assumes each new role before it writes it. One that AWS refuses is not
   written: the file keeps the role it had, and the web says which role was refused. A default role is refused when it
-  works in no account; the accounts where only it fails are in the [access report](#what-to-change-in-aws). When AWS
-  cannot be asked, the change waits for the next sync.
+  works in no account; the accounts where only it fails are in the [access report](#what-to-change-in-aws). A role that
+  is to list the organization's accounts is refused when it cannot. When one new role is to do both, both are written or
+  neither. When AWS cannot be asked, the change waits for the next sync.
 - **The rest of the file stays as it is**: comments, order, `external_id`, `exclude`, `scope_tag_keys` and everything
-  above. An account taken off the web goes with its `[[accounts]]` entry. A new organization gets the hub
-  `arn:aws:iam::<management account>:role/qloudpulse-collect`, unless the file names a role in that account already.
+  above. An account taken off the web goes with its `[[accounts]]` entry. A new organization is listed through
+  `arn:aws:iam::<management account>:role/qloudpulse-collect`, unless the web names another role there.
   The last account is never taken out: without one the client would read the account of its own credentials.
 - **A file that cannot be written is left alone**, such as a Kubernetes ConfigMap or a file that is read-only. What it
   says still reaches the web, which cannot change it. The log says what to change by hand. A read-only file is
@@ -526,7 +531,7 @@ is not used at all.
 - **Nothing is synced** with `account_ids = "pseudonymize"` (accounts and roles would give the ids away), without
   `[deliver.qloudpulse]` or a token for it, or by the build that cannot contact qloudpulse.
 - **It never stops a run.** A qloudpulse without the sync answers 404, and the client checks `[[accounts]]` instead, as
-  under [Every hour](#every-hour). Any other answer changes nothing. Both are logged with `QLOUDPULSE_COLLECT_LOG=debug`.
+  under [Every hour](#every-hour). Any other answer, such as 403 or 502, changes nothing. Both are logged with `QLOUDPULSE_COLLECT_LOG=debug`.
 
 Each change is in the log, with the setting's name and the account:
 

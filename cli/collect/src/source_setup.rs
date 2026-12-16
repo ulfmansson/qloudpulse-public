@@ -76,6 +76,8 @@ struct WireSetup {
     management_account: Option<String>,
     #[serde(deserialize_with = "there")]
     member_role: Option<String>,
+    #[serde(deserialize_with = "there")]
+    listing_role: Option<String>,
     accounts: Vec<WireAccount>,
     #[serde(deserialize_with = "there")]
     payer_account: Option<String>,
@@ -119,6 +121,7 @@ impl WireSetup {
         WireSetup {
             management_account: get(Setting::ManagementAccount),
             member_role: get(Setting::MemberRole),
+            listing_role: get(Setting::ListingRole),
             accounts: setup
                 .accounts()
                 .map(|(id, role)| WireAccount {
@@ -135,6 +138,7 @@ impl WireSetup {
         let mut setup = AwsSetup::default();
         setup.set(Setting::ManagementAccount, self.management_account);
         setup.set(Setting::MemberRole, self.member_role);
+        setup.set(Setting::ListingRole, self.listing_role);
         setup.set(Setting::PayerAccount, self.payer_account);
         setup.set(Setting::BillRole, self.bill_role);
         for a in self.accounts {
@@ -425,7 +429,7 @@ mod tests {
 
     fn accounts(roles: &[(&str, String)]) -> Value {
         let accounts = roles.iter().map(|(id, role)| json!({"accountId": id, "roleArn": role}));
-        json!({"managementAccount": null, "memberRole": null, "accounts": accounts.collect::<Vec<_>>(),
+        json!({"managementAccount": null, "memberRole": null, "listingRole": null, "accounts": accounts.collect::<Vec<_>>(),
                "payerAccount": null, "billRole": null})
     }
 
@@ -572,6 +576,7 @@ mod tests {
             with(&|a| a["changes"] = json!([named, "deliver.qloudpulse"])),
             // Cut short.
             with(&|a| drop(a["setup"].as_object_mut().unwrap().remove("billRole"))),
+            with(&|a| drop(a["setup"].as_object_mut().unwrap().remove("listingRole"))),
             with(&|a| drop(a.as_object_mut().unwrap().remove("changes"))),
             // Values of the wrong shape.
             with(&|a| a["setup"]["accounts"][1]["roleArn"] = json!(role(A, "reader"))),

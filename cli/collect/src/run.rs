@@ -607,7 +607,8 @@ impl Client {
             if accounts.iter().any(|a| &a.id == id) {
                 continue;
             }
-            if *id == management && !own_role {
+            // The role that lists may be the one every account has: it is assumed already.
+            if *id == management && (!own_role || org.member_role_arn(id) == org.role_arn) {
                 access.roles.insert(id.clone(), org.role_arn.clone());
                 accounts.push(hub.clone());
                 continue;
