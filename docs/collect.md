@@ -693,6 +693,7 @@ that need a change come first. **Check all roles** tries them without collecting
 | Works | The role can be used, and no read was refused |
 | N reads missing | A run was refused these IAM actions. Add them to the role |
 | Can't be used | The role is not there, or does not trust the collector |
+| No role | The bill's account is not read and the bill has no role of its own. Give it one |
 | No answer from AWS | AWS did not say, such as without a network |
 | Not checked yet | Nothing is known of this role, such as after it changed |
 
@@ -706,7 +707,8 @@ A check assumes each role and calls nothing else through it, so missing reads sh
   saved.
 - **Paste a role to check it** compares a role you have with what the client needs. The page gives commands for AWS
   CloudShell that only read the role. Paste what they print, and the page shows the trust policy to use, with the
-  statements for others kept, the reads to add, and any `Deny` that blocks one. This happens on your machine: nothing
+  statements for others kept, the reads to add, and any `Deny` that blocks one. With our role in an organization, the
+  role in each other account has to trust the role that lists the accounts, and the page says so. This happens on your machine: nothing
   you paste is sent, saved or logged. It says when the role has a permissions boundary, but reads neither that nor the
   organization's own policies (SCPs).
 - **A config the UI cannot write** can't be changed here. The last step then shows the file to put in its place.

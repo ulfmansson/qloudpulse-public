@@ -5,7 +5,7 @@ use super::pages::{Head, head, hm, html, respond, when};
 use super::setup_form::{self, Form, Local, Saved, Wrong, common_role, role_arn, role_name};
 use super::state::{Checked, Saving, Shared, lock};
 use crate::aws_setup::{AwsSetup, Setting, partition};
-use crate::config::{Config, ORGANIZATION_ROLE};
+use crate::config::{Config, ORGANIZATION_ROLE, OrganizationConfig};
 use crate::log;
 use crate::role_paste::{self, Asked, Level, Report, Use};
 use crate::role_status::{Roles, Seen, State};
@@ -146,6 +146,64 @@ impl ReportView {
     }
 }
 
+/// What a pasted role is for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum For {
+    /// The bill alone.
+    Bill,
+    /// Listing the organization's accounts.
+    Listing,
+    /// One account, with a role of its own.
+    Own,
+    /// Any account that has none.
+    Default,
+}
+
+/// What a pasted role has to allow, and whom it has to trust.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Needs {
+    for_use: Use,
+    /// The role that lists the accounts, where that one assumes this one and not the collector.
+    lister: Option<String>,
+    /// The roles it has to assume.
+    assumes: Option<String>,
+}
+
+impl Needs {
+    /// What `role`, an ARN, needs in `organization`. `payer`: the payer account when the bill has no role of its own.
+    fn of(purpose: For, organization: Option<&OrganizationConfig>, payer: Option<&str>, role: &str) -> Needs {
+        if purpose == For::Bill {
+            let for_use = Use {
+                bill: true,
+                ..Use::default()
+            };
+            return Needs {
+                for_use,
+                ..Needs::default()
+            };
+        }
+        let id = crate::access::role_account(role).unwrap_or_default();
+        let name = role_name(role);
+        let o = organization.filter(|_| purpose != For::Own);
+        let manages = o.is_some_and(|o| o.management_account() == id);
+        let lists = purpose == For::Listing || (manages && o.is_some_and(|o| role_name(&o.role_arn) == name));
+        // Without a default role of its own, the organization is read through the role that lists it.
+        let through = o.filter(|o| o.member_role.is_none());
+        let account = !lists || through.is_some() || o.is_some_and(|o| o.member_role_name() == name);
+        Needs {
+            for_use: Use {
+                account,
+                bill: account && payer == Some(&id),
+                lists,
+            },
+            lister: through
+                .filter(|_| !lists && !manages && name == ORGANIZATION_ROLE)
+                .map(|o| o.role_arn.clone()),
+            assumes: through.filter(|_| lists).map(|o| o.member_role_arn("*")),
+        }
+    }
+}
+
 /// The box that checks a role a person pastes.
 pub struct Paste {
     pub command: String,
@@ -173,16 +231,20 @@ impl Paste {
     }
 
     /// Compares what was pasted with what the client calls. Here: nothing of it is sent, logged or kept.
-    fn check(&mut self, s: &Shared, config: Option<&Config>, external_id: Option<&str>, for_use: Use) {
+    fn check(&mut self, s: &Shared, config: Option<&Config>, external_id: Option<&str>, needs: &dyn Fn(&str) -> Needs) {
         if self.pasted.trim().is_empty() {
             self.error = "Paste the role first.".into();
             return;
         }
+        let role = role_paste::pasted_role(&self.pasted).unwrap_or_default();
+        let needs = needs(&role);
         if self.runner.is_empty() {
             self.runner = find_runner(s, config).unwrap_or_default();
         }
-        let root = |id: &str| format!("arn:aws:iam::{id}:root");
+        let partition = role.split(':').nth(1).unwrap_or("aws");
+        let root = |id: &str| format!("arn:{partition}:iam::{id}:root");
         let runs_as = match self.runner.as_str() {
+            _ if needs.lister.is_some() => needs.lister.clone().unwrap_or_default(),
             id if crate::config::is_account_id(id) => root(id),
             arn if crate::access::role_account(arn).is_some() || arn.ends_with(":root") => arn.to_string(),
             _ => {
@@ -193,8 +255,10 @@ impl Paste {
         let asked = Asked {
             runs_as: &runs_as,
             external_id,
+            by_lister: needs.lister.is_some(),
+            assumes: needs.assumes.as_deref(),
         };
-        match role_paste::check(&self.pasted, &asked, &role_paste::reads(config, for_use)) {
+        match role_paste::check(&self.pasted, &asked, &role_paste::reads(config, needs.for_use)) {
             Ok(report) => self.report = Some(ReportView::of(report)),
             Err(e) => self.error = e.to_string(),
         }
@@ -420,7 +484,15 @@ fn list(s: &Arc<Shared>, config: &Config, q: &Fields, open: Option<Open>) -> Res
             } else {
                 "The account's own role"
             },
-            status: status(seen, busy(&Setting::BillRole)),
+            status: if c.role_arn.is_none() && config.role_of(&c.account).is_none() {
+                Status::new(
+                    "bad",
+                    "No role",
+                    "This account is not among those that are read. Give the bill a role of its own.",
+                )
+            } else {
+                status(seen, busy(&Setting::BillRole))
+            },
             read_at,
             read,
             can_change: writable,
@@ -477,7 +549,19 @@ fn list(s: &Arc<Shared>, config: &Config, q: &Fields, open: Option<Open>) -> Res
             let key = setting.to_string();
             let seen = roles.account(config, id);
             let by_default = is_default(id);
-            let checking = busy(&setting) || (by_default && busy(&Setting::MemberRole));
+            // Without a default role of its own, the management account is read through the role that lists.
+            let hub = config.organization.as_ref().filter(|o| {
+                by_default
+                    && o.member_role.is_none()
+                    && o.management_account() == id
+                    && role_name(&o.role_arn) != default
+            });
+            let shared = if hub.is_some() {
+                Setting::ListingRole
+            } else {
+                Setting::MemberRole
+            };
+            let checking = busy(&setting) || (by_default && busy(&shared));
             let (read_at, read) = last_read(seen);
             let name = roles.name(id);
             Row {
@@ -487,7 +571,11 @@ fn list(s: &Arc<Shared>, config: &Config, q: &Fields, open: Option<Open>) -> Res
                     .role_of(id)
                     .map(|r| role_name(&r).to_string())
                     .unwrap_or_default(),
-                kind: if by_default { "Default" } else { "Only this account" },
+                kind: match (by_default, hub) {
+                    (true, Some(_)) => "Also lists the accounts",
+                    (true, None) => "Default",
+                    _ => "Only this account",
+                },
                 status: status(seen, checking),
                 read_at,
                 read,
@@ -659,45 +747,19 @@ fn change(s: &Arc<Shared>, fields: &Fields) -> Result<Response> {
         } else {
             get("role").to_string()
         };
-        let lists = |name: &str| {
-            let hub = config.organization.as_ref().map(|o| role_name(&o.role_arn));
-            hub == Some(name)
+        let typed = !get("role").is_empty();
+        let mut organization = config.organization.clone();
+        if let Some(o) = organization.as_mut().filter(|_| key == DEFAULT && typed) {
+            o.member_role = Some(role_name(&role).into());
+        }
+        let purpose = match key.parse() {
+            Ok(Setting::BillRole) => For::Bill,
+            Ok(Setting::ListingRole) => For::Listing,
+            Ok(Setting::Account(id)) if typed || setup.get(&Setting::Account(id.clone())).is_some() => For::Own,
+            _ => For::Default,
         };
-        let bill_in = |id: &str| {
-            config
-                .cur
-                .as_ref()
-                .is_some_and(|c| c.account == id && c.role_arn.is_none())
-        };
-        let for_use = match key.parse() {
-            Ok(Setting::BillRole) => Use {
-                bill: true,
-                ..Use::default()
-            },
-            // Without a default role of its own, the management account is read through the role that lists.
-            Ok(Setting::ListingRole) => {
-                let reads = config.organization.as_ref().is_some_and(|o| o.member_role.is_none());
-                Use {
-                    account: reads || role_now(&config, DEFAULT).as_deref() == Some(role_name(&role)),
-                    bill: reads
-                        && config
-                            .organization
-                            .as_ref()
-                            .is_some_and(|o| bill_in(o.management_account())),
-                    lists: true,
-                }
-            }
-            Ok(Setting::Account(id)) => Use {
-                account: true,
-                bill: bill_in(&id),
-                lists: false,
-            },
-            _ => Use {
-                account: true,
-                bill: false,
-                lists: lists(role_name(&role)),
-            },
-        };
+        let payer = config.cur.as_ref().filter(|c| c.role_arn.is_none());
+        let payer = payer.map(|c| c.account.as_str());
         let external_id = match key.parse() {
             Ok(Setting::BillRole) => config.cur.as_ref().and_then(|c| c.external_id.clone()),
             Ok(Setting::Account(id)) => {
@@ -707,7 +769,9 @@ fn change(s: &Arc<Shared>, fields: &Fields) -> Result<Response> {
             _ => None,
         };
         let mut paste = Paste::new(s, &role, fields);
-        paste.check(s, Some(&config), external_id.as_deref(), for_use);
+        paste.check(s, Some(&config), external_id.as_deref(), &|role| {
+            Needs::of(purpose, organization.as_ref(), payer, role)
+        });
         return again(String::new(), Some(paste));
     }
     let back = get("go") == "back";
@@ -721,6 +785,9 @@ fn change(s: &Arc<Shared>, fields: &Fields) -> Result<Response> {
             } else {
                 role_name(get("role"))
             };
+            if let Some(problem) = setup_form::elsewhere(&partition, get("role")).filter(|_| !back) {
+                return again(problem, None);
+            }
             match role_arn(&partition, "123456789012", name) {
                 Err(e) => Some(e),
                 Ok(_) if config.organization.is_some() => {
@@ -922,16 +989,23 @@ fn steps(s: &Arc<Shared>, fields: &Fields) -> Result<Response> {
     let go = get("go");
     if go == "paste" {
         let mut paste = Paste::new(s, form.default_name(), fields);
+        let now = config.as_ref().map(AwsSetup::of).unwrap_or_default();
+        let partition = config.as_ref().map_or_else(|| "aws".into(), |c| partition(c, &now));
         let listing = match form.listing.as_str() {
             "" => ORGANIZATION_ROLE,
-            role => role_name(role),
+            role => role,
         };
-        let for_use = Use {
-            account: true,
-            bill: false,
-            lists: form.scope == "org" && listing == form.default_name(),
-        };
-        paste.check(s, config.as_ref(), None, for_use);
+        let hub = role_arn(&partition, &form.management, listing).ok();
+        let organization = hub.filter(|_| form.scope == "org").map(|role_arn| OrganizationConfig {
+            role_arn,
+            member_role: (form.role == "own").then(|| form.default_name().into()),
+            exclude: vec![],
+        });
+        let own_bill = now.get(&Setting::BillRole).is_some() && now.get(&Setting::PayerAccount) == Some(&form.payer);
+        let payer = (!own_bill).then_some(form.payer.as_str());
+        paste.check(s, config.as_ref(), None, &|role| {
+            Needs::of(For::Default, organization.as_ref(), payer, role)
+        });
         return setup_page(s, config.as_ref(), form, 4, vec![], Some(paste));
     }
     let answer = form.setup(config.as_ref());
@@ -1154,4 +1228,67 @@ fn checklist(s: &Shared, config: &Config, company: &str, sends: bool) -> Vec<Lin
         None => line("Bill", "", "Not set up", "Costs are missing without it."),
     });
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const A: &str = "111122223333";
+    const B: &str = "444455556666";
+
+    fn role(id: &str, name: &str) -> String {
+        format!("arn:aws:iam::{id}:role/{name}")
+    }
+
+    fn organization(listing: &str, member_role: Option<&str>) -> OrganizationConfig {
+        OrganizationConfig {
+            role_arn: role(A, listing),
+            member_role: member_role.map(String::from),
+            exclude: vec![],
+        }
+    }
+
+    #[test]
+    fn our_role_in_a_member_account_trusts_the_role_that_lists_and_does_not_list() {
+        let o = organization(ORGANIZATION_ROLE, None);
+        let needs = Needs::of(For::Default, Some(&o), Some(B), &role(B, ORGANIZATION_ROLE));
+        assert_eq!(needs.lister.as_deref(), Some(o.role_arn.as_str()));
+        assert!(needs.for_use.account && needs.for_use.bill && !needs.for_use.lists);
+        assert_eq!(needs.assumes, None);
+        // The one in the management account lists, is the collector's to assume, and assumes the others.
+        let needs = Needs::of(For::Default, Some(&o), Some(B), &role(A, ORGANIZATION_ROLE));
+        assert_eq!(needs.lister, None);
+        assert!(needs.for_use.account && !needs.for_use.bill && needs.for_use.lists);
+        let others = "arn:aws:iam::*:role/qloudpulse-collect";
+        assert_eq!(needs.assumes.as_deref(), Some(others));
+        let needs = Needs::of(For::Listing, Some(&o), None, &role(A, "lister"));
+        assert!(needs.for_use.account && needs.for_use.lists);
+        assert_eq!(needs.assumes.as_deref(), Some(others));
+    }
+
+    #[test]
+    fn a_companys_own_role_trusts_the_collector() {
+        let o = organization("lister", Some("reader"));
+        for (purpose, id, name) in [
+            (For::Default, A, "reader"),
+            (For::Default, B, "reader"),
+            (For::Own, B, ORGANIZATION_ROLE),
+        ] {
+            let needs = Needs::of(purpose, Some(&o), None, &role(id, name));
+            assert_eq!((needs.lister, needs.assumes), (None, None), "{id} {name}");
+            assert!(needs.for_use.account && !needs.for_use.lists);
+        }
+        let needs = Needs::of(For::Listing, Some(&o), None, &role(A, "lister"));
+        assert!(!needs.for_use.account && needs.for_use.lists, "it only lists");
+        assert_eq!(needs.assumes, None);
+        // One role for both lists in the management account alone.
+        let o = organization("reader", Some("reader"));
+        let lists = |id| {
+            Needs::of(For::Default, Some(&o), None, &role(id, "reader"))
+                .for_use
+                .lists
+        };
+        assert!(lists(A) && !lists(B));
+    }
 }

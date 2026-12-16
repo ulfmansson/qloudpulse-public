@@ -636,6 +636,24 @@ mod tests {
             "{report}"
         );
         assert!(report.contains("role/ci"), "statements for others stay");
+        // Ours in a member account: the role that lists assumes it, so the collector is not what it has to trust.
+        let ours = pasted.replace("role/audit", "role/qloudpulse-collect");
+        let fields = [
+            ("step", "4"),
+            ("scope", "org"),
+            ("role", "ours"),
+            ("management", A),
+            ("pasted", &ours),
+            ("runner", &runner),
+            ("go", "paste"),
+        ];
+        let report = body(post_form(&s, &app, "/accounts/setup", &fields));
+        assert!(
+            report.contains("Let the role trust the role that lists the accounts"),
+            "{report}"
+        );
+        let (_, report) = report.split_once("needed</h3>").expect("a report");
+        assert!(!report.contains("organizations:ListAccounts"), "{report}");
         let fields = [("step", "4"), ("pasted", "hello"), ("runner", &runner), ("go", "paste")];
         let report = body(post_form(&s, &app, "/accounts/setup", &fields));
         assert!(report.contains(r#"role="alert""#), "{report}");

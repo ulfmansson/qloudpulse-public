@@ -88,9 +88,24 @@ pub fn role_arn(partition: &str, id: &str, role: &str) -> Result<String, String>
     Ok(arn)
 }
 
+/// Why `role` cannot give the organization or every account a role's name: it is in another partition than the config,
+/// where the name alone would be another role.
+pub fn elsewhere(partition: &str, role: &str) -> Option<String> {
+    let its = role.trim().strip_prefix("arn:")?.split(':').next()?;
+    (its != partition).then(|| {
+        format!(
+            "This role is in the partition {its}, and this setup is in {partition}. Set home_region in the config file \
+             to a region of {its} first."
+        )
+    })
+}
+
 /// The listing role's setting for `role`, a name or an ARN in the management account: `None` for ours.
 pub fn listing_role(partition: &str, management: &str, role: &str) -> Result<Option<String>, String> {
     let name = role_name(role);
+    if let Some(problem) = elsewhere(partition, role) {
+        return Err(problem);
+    }
     if is_account_id(management) {
         role_arn(partition, management, role)?;
     } else if let Some(problem) = name_problem(name) {
@@ -246,6 +261,8 @@ impl Form {
         let default = self.default_name();
         if self.role == "own" {
             if let Some(problem) = name_problem(default) {
+                bad.push(wrong(4, problem));
+            } else if let Some(problem) = elsewhere(&partition, &self.default_role) {
                 bad.push(wrong(4, problem));
             } else if org {
                 out.set(Setting::MemberRole, Some(default.into()));
@@ -651,6 +668,15 @@ mod tests {
         assert_eq!(listing(org(A, &role(A, "lister"))).as_deref(), Some("lister"));
         assert_eq!(listing(org(A, "qloudpulse-collect")), None, "ours has no name");
         assert_eq!(org(A, &role(B, "lister")).setup(None).unwrap_err()[0].step, 4);
+        // A name alone would be another role there.
+        let gov = org(A, &role(A, "lister").replace("arn:aws:", "arn:aws-us-gov:"));
+        let said = gov.setup(None).unwrap_err();
+        assert!(said[0].step == 4 && said[0].text.contains("aws-us-gov"), "{said:?}");
+        let text = "source_id = \"a\"\nhome_region = \"us-gov-west-1\"\n";
+        let there = Config::parse_at(text.as_bytes(), Path::new("/x/collect.toml")).unwrap();
+        let want = gov.setup(Some(&there)).unwrap();
+        let out = edited(text, Path::new("/x/collect.toml"), &want).unwrap();
+        assert!(out.contains("arn:aws-us-gov:iam::111122223333:role/lister"), "{out}");
         let steps: Vec<usize> = form.setup(None).unwrap_err().iter().map(|w| w.step).collect();
         assert_eq!(steps, [2, 3, 4, 4, 4, 4]);
         assert_eq!(role_arn("aws", A, &role(A, "x/reader")).unwrap(), role(A, "x/reader"));

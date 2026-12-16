@@ -30,6 +30,10 @@ pub struct Asked<'a> {
     pub runs_as: &'a str,
     /// The external id the config gives with the role.
     pub external_id: Option<&'a str>,
+    /// `runs_as` is the role that lists the organization's accounts, which assumes this one for the client.
+    pub by_lister: bool,
+    /// The roles this one has to assume, as a policy's resource.
+    pub assumes: Option<&'a str>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -148,6 +152,12 @@ const WRITES: &[&str] = &[
     "s3:DeleteObject",
 ];
 
+/// The ARN of the role in `pasted`, which says whose it is before it is compared.
+pub fn pasted_role(pasted: &str) -> Option<String> {
+    let all = printed(pasted).ok()?;
+    all.iter().find_map(|p| p["Role"]["Arn"].as_str().map(str::to_string))
+}
+
 /// Reads `pasted` and compares it with what `asked` needs. `needed`: the IAM actions ([`reads`]).
 pub fn check(pasted: &str, asked: &Asked, needed: &[String]) -> Result<Report> {
     let mut report = Report::default();
@@ -178,6 +188,9 @@ pub fn check(pasted: &str, asked: &Asked, needed: &[String]) -> Result<Report> {
     let boundary = std::mem::take(&mut report.findings);
     trusted(&trust, asked, &mut report);
     allowed(&statements, needed, &mut report);
+    if let Some(roles) = asked.assumes {
+        assumes(&statements, roles, &mut report);
+    }
     report.findings.extend(boundary);
     Ok(report)
 }
@@ -280,6 +293,10 @@ fn account_of(principal: &str) -> Option<String> {
 /// What the trust policy says of whoever the client runs as.
 fn trusted(trust: &Value, asked: &Asked, report: &mut Report) {
     let who = asked.runs_as;
+    let name = match asked.by_lister {
+        true => "the role that lists the accounts",
+        false => "the collector",
+    };
     let account = account_of(who);
     // The account's root stands for every identity in it.
     let whole = |p: &str| {
@@ -292,7 +309,7 @@ fn trusted(trust: &Value, asked: &Asked, report: &mut Report) {
     if list(&trust["Statement"]).any(|s| effect(s, "Deny") && names(s)) {
         report.add(
             Level::Look,
-            "A Deny in the trust policy can block the collector",
+            format!("A Deny in the trust policy can block {name}"),
             "Adding a statement can't override it. Check the Deny.",
         );
     }
@@ -317,13 +334,11 @@ fn trusted(trust: &Value, asked: &Asked, report: &mut Report) {
         let one = mine.iter().any(|s| texts(&s["Principal"]["AWS"]).any(|p| p == who));
         report.add(
             Level::Ok,
-            "The role trusts the collector",
+            format!("The role trusts {name}"),
             if one || role_account(who).is_none() {
                 who.to_string()
             } else {
-                "It trusts the collector's whole account, so the collector's own role must be allowed to call \
-                 sts:AssumeRole on it."
-                    .into()
+                format!("It trusts the whole account of {who}, which must be allowed to call sts:AssumeRole on it.")
             },
         );
         return;
@@ -333,19 +348,19 @@ fn trusted(trust: &Value, asked: &Asked, report: &mut Report) {
         report.add(
             if external { Level::Change } else { Level::Look },
             if external {
-                "The role asks for an external id"
+                "The role asks for an external id".to_string()
             } else {
-                "The role trusts the collector under a condition"
+                format!("The role trusts {name} under a condition")
             },
             if external {
                 "Put that id in the config file, as external_id beside the role."
             } else {
-                "Whether the collector meets it can't be told here. Check the condition."
+                "Whether it is met can't be told here. Check the condition."
             },
         );
         return;
     }
-    report.add(Level::Change, "Let the role trust the collector", who);
+    report.add(Level::Change, format!("Let the role trust {name}"), who);
     let mut all: Vec<Value> = list(&trust["Statement"]).cloned().collect();
     let mut statement = json!({
         "Sid": "QloudpulseCollect",
@@ -375,6 +390,31 @@ fn trusted(trust: &Value, asked: &Asked, report: &mut Report) {
 
 fn pretty(policy: &Value) -> String {
     serde_json::to_string_pretty(policy).unwrap_or_default()
+}
+
+/// Whether the role may assume `roles`, the same role in each other account.
+fn assumes(statements: &[Value], roles: &str, report: &mut Report) {
+    const ACTION: &str = "sts:AssumeRole";
+    let about = |e: &'static str| statements.iter().filter(move |s| effect(s, e) && covers(s, ACTION));
+    let all = |s: &Value| texts(&s["Resource"]).any(|r| matches(r, roles));
+    if about("Deny").next().is_some() {
+        report.add(Level::Look, format!("A Deny can block {ACTION}"), roles);
+    }
+    if about("Allow").any(|s| all(s) && !conditional(s)) {
+        report.add(Level::Ok, "It may assume the role in the other accounts", roles);
+    } else if about("Allow").next().is_some() {
+        let text = format!("{ACTION} is allowed on some resources, or under a condition");
+        report.add(Level::Look, text, format!("It has to assume {roles}"));
+    } else {
+        report.add(Level::Change, "Let it assume the role in the other accounts", roles);
+        report.proposals.push(Proposal {
+            title: "Add this as a new policy on the role",
+            text: "It allows that role alone, in your other accounts.",
+            json: pretty(&json!({"Version": "2012-10-17", "Statement": [{
+                "Sid": "QloudpulseCollectAssume", "Effect": "Allow", "Action": ACTION, "Resource": roles,
+            }]})),
+        });
+    }
 }
 
 /// Which of the `needed` reads the role's policies allow.
@@ -473,6 +513,8 @@ mod tests {
         Asked {
             runs_as: RUNNER,
             external_id: None,
+            by_lister: false,
+            assumes: None,
         }
     }
 
@@ -585,6 +627,27 @@ mod tests {
         assert_eq!(levels(&r, "also change things"), [Level::Look]);
         let add: Value = serde_json::from_str(&r.proposals[0].json).unwrap();
         assert_eq!(add["Statement"][0]["Action"], json!(["tag:GetResources"]));
+    }
+
+    #[test]
+    fn a_role_that_lists_has_to_assume_the_others() {
+        let roles = "arn:aws:iam::*:role/qloudpulse-collect";
+        let asked = Asked {
+            assumes: Some(roles),
+            ..asked()
+        };
+        let with = |resource: &str| {
+            let allow = json!([{"Effect": "Allow", "Action": "sts:AssumeRole", "Resource": resource}]);
+            check(&(role(trusts(RUNNER)) + &policy(allow)), &asked, &[]).unwrap()
+        };
+        assert_eq!(with(roles).changes(), 0);
+        assert_eq!(levels(&with("*"), "It may assume"), [Level::Ok]);
+        let one = with("arn:aws:iam::444455556666:role/qloudpulse-collect");
+        assert_eq!(levels(&one, "sts:AssumeRole is allowed on some"), [Level::Look]);
+        let none = check(&role(trusts(RUNNER)), &asked, &[]).unwrap();
+        assert_eq!(levels(&none, "Let it assume"), [Level::Change]);
+        let add: Value = serde_json::from_str(&none.proposals[0].json).unwrap();
+        assert_eq!(add["Statement"][0]["Resource"], roles, "never every role");
     }
 
     #[test]

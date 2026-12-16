@@ -189,7 +189,7 @@ fn of_organization(setting: &Setting) -> bool {
     )
 }
 
-/// The partition `config`'s roles are in, else the one `setup`'s are in.
+/// The partition `config`'s roles are in, else the one `setup`'s are in, else its home region's.
 pub(crate) fn partition(config: &Config, setup: &AwsSetup) -> String {
     let known = config.organization.as_ref().map(|o| o.role_arn.as_str());
     known
@@ -197,7 +197,11 @@ pub(crate) fn partition(config: &Config, setup: &AwsSetup) -> String {
         .chain(config.accounts.iter().map(|a| a.role_arn.as_str()))
         .chain(setup.accounts().map(|(_, role)| role))
         .find_map(|arn| arn.split(':').nth(1).filter(|p| p.starts_with("aws")))
-        .unwrap_or("aws")
+        .unwrap_or(match config.home_region.split('-').next() {
+            Some("cn") => "aws-cn",
+            _ if config.home_region.starts_with("us-gov-") => "aws-us-gov",
+            _ => "aws",
+        })
         .to_string()
 }
 
