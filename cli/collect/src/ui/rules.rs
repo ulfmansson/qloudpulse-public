@@ -368,8 +368,8 @@ fn set_list(t: &mut Table, key: &str, old: &[String], new: &[String]) {
     set_keeping_decor(t, key, Value::Array(arr));
 }
 
-/// Writes `text` over the config, unless the file changed since the page read it (`base_sha`). The new file is
-/// loaded again before the call returns; if it does not load, the old one is put back.
+/// Writes `text` over the config ([`crate::config_file::save`]), unless the file changed since the page read it
+/// (`base_sha`).
 pub fn save(path: &Path, base_sha: &str, text: &str) -> Result<()> {
     let current = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
     if sha256_hex(&current) != base_sha {
@@ -378,17 +378,7 @@ pub fn save(path: &Path, base_sha: &str, text: &str) -> Result<()> {
             path.display()
         );
     }
-    let tmp = path.with_extension("toml.ui-partial");
-    std::fs::write(&tmp, text).with_context(|| format!("writing {}", tmp.display()))?;
-    if let Ok(meta) = std::fs::metadata(path) {
-        std::fs::set_permissions(&tmp, meta.permissions())?;
-    }
-    std::fs::rename(&tmp, path).with_context(|| format!("replacing {}", path.display()))?;
-    if let Err(e) = Config::load(path) {
-        std::fs::write(path, &current)?;
-        return Err(e.context("the saved file did not load, so the old one is back"));
-    }
-    Ok(())
+    crate::config_file::save(path, &current, text)
 }
 
 /// What `pack` does to records before it writes them: drop the planning calls, redact, rewrite identifiers.
@@ -537,7 +527,7 @@ mod tests {
         save(&path, &sha, &starter()).unwrap();
         assert_eq!(std::fs::read_to_string(&path).unwrap(), starter());
         let err = save(&path, &sha256_hex(starter().as_bytes()), "source_id = \"bad id!\"\n").unwrap_err();
-        assert!(format!("{err:#}").contains("old one is back"));
+        assert!(format!("{err:#}").contains("was not saved"), "{err:#}");
         assert_eq!(std::fs::read_to_string(&path).unwrap(), starter());
     }
 }

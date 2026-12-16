@@ -20,6 +20,9 @@ setup:
 #                      puts it in a ConfigMap of its own, and a change to it restarts the pod.
 #   existingConfigMap  a ConfigMap you manage, with the file under the key qloudpulse-collect.toml.
 #
+# The pod cannot write a ConfigMap, so the AWS setup on the web cannot change it: the log says what to change by hand.
+# With setup.code the config is on the volume and follows the web.
+#
 # With neither, the pod reads the ConfigMap named as the release, qloudpulse-collect for the commands in docs/collect.md.
 config: ""
 existingConfigMap: ""

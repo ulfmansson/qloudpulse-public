@@ -34,7 +34,7 @@ struct Daily {
 }
 
 /// Where this config's reports go; `None` when it sends none.
-fn target(config: &Config) -> Option<&QloudpulseTarget> {
+pub(crate) fn target(config: &Config) -> Option<&QloudpulseTarget> {
     (config.identifiers.account_ids != IdAction::Pseudonymize)
         .then_some(config.deliver.qloudpulse.as_ref())
         .flatten()
@@ -185,9 +185,14 @@ fn send(transport: &dyn Transport, request: &HttpRequest) -> Result<Option<Strin
     anyhow::ensure!(answer.status == 200, "{}", answer.status);
     let url = serde_json::from_slice::<Answer>(&answer.body)?.url;
     log::debug("access reported", &[("outcome", "200".into())]);
-    let shown = url::Url::parse(&url).is_ok_and(|u| matches!(u.scheme(), "https" | "http"))
+    Ok(shown(url))
+}
+
+/// `url` when it is a page's address that can be shown at a terminal.
+pub(crate) fn shown(url: String) -> Option<String> {
+    let ok = url::Url::parse(&url).is_ok_and(|u| matches!(u.scheme(), "https" | "http"))
         && !url.chars().any(|c| c.is_control() || c.is_whitespace());
-    Ok(shown.then_some(url))
+    ok.then_some(url)
 }
 
 #[cfg(test)]

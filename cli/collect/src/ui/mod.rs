@@ -15,15 +15,13 @@ mod state;
 pub use server::CSP;
 pub use state::{Options, RunLog, Shared};
 
-use crate::aws::UreqTransport;
-use crate::aws::credentials::CredentialSource;
 use crate::config::Config;
 use crate::log;
 use crate::run::{Client, Phase, Turn, due};
 use anyhow::Result;
 use jiff::Timestamp;
 use state::{Checked, Cycle, Sample, lock};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 
 /// 127.0.0.1 and a fixed port, so a bookmark keeps working. Another address needs `--ui-bind`.
@@ -81,32 +79,13 @@ where
     Ok(())
 }
 
-/// The client `run` and the sample use: a fresh read of the config, so a saved rule applies from the next cycle.
-pub fn client(config_path: &Path, every: Option<u32>) -> Result<Client> {
-    let (mut config, config_bytes) = Config::load(config_path)?;
-    if let Some(n) = every {
-        config.run.every_hours = n;
-    }
-    let credentials = CredentialSource::new(config.profile.as_deref(), &config.home_region)?;
-    Ok(Client {
-        config,
-        config_bytes,
-        credentials,
-        transport: Box::new(UreqTransport::new()),
-        force_daily: false,
-        progress: None,
-        organization: Default::default(),
-        access: Default::default(),
-        missing: Default::default(),
-    })
-}
-
 /// `run --ui`: the UI, and the loop of `run` beside it: a cycle at the start, then one at each aligned time
 /// ([`due`]), until [`crate::stop::STOP`] is asked (at once while it waits, after the running cycle otherwise). Each
-/// cycle reads the config again, so what the rules editor saves applies from the next one; a config that no longer
-/// loads keeps the last good one running.
+/// cycle after the first syncs the AWS setup with qloudpulse ([`crate::source_setup`]) and reads the config again, so
+/// what the rules editor saves applies from the next one; a config that no longer loads keeps the last good one
+/// running.
 pub fn run_with_ui(config_path: PathBuf, every: Option<u32>, options: Options) -> Result<()> {
-    let mut current = client(&config_path, every)?;
+    let mut current = Client::open(&config_path, every)?;
     current.pseudonyms()?;
     let shared = start(
         config_path.clone(),
@@ -135,15 +114,20 @@ pub fn run_with_ui(config_path: PathBuf, every: Option<u32>, options: Options) -
                 break;
             }
         }
-        match client(&config_path, every) {
+        // The window is the last full hour before this moment, however long a sync or a sample makes the cycle wait.
+        let started = Timestamp::now();
+        #[cfg(feature = "upload")]
+        if last.is_some() {
+            let _collecting = lock(&shared.collector);
+            crate::source_setup::sync(&config_path);
+        }
+        match Client::open(&config_path, every) {
             Ok(c) => current = c,
             Err(e) => log::warn(
                 "config not reloaded; the last good one runs",
                 &[("error", format!("{e:#}"))],
             ),
         }
-        // The window is the last full hour before this moment, whatever a sample makes the cycle wait.
-        let started = Timestamp::now();
         last = Some(started);
         {
             let mut log_ = lock(run);
@@ -246,7 +230,7 @@ pub(crate) fn start_check(shared: Arc<Shared>) {
         move || {
             let result = {
                 let _collecting = lock(&shared.collector);
-                client(&shared.config_path, None).map(|c| c.check())
+                Client::open(&shared.config_path, None).map(|c| c.check())
             };
             *lock(&shared.check) = match result {
                 Ok(check) => done(check.failures.is_empty(), check.text()),
@@ -276,7 +260,7 @@ pub(crate) fn start_sample(shared: Arc<Shared>) {
         move || {
             let result = {
                 let _collecting = lock(&shared.collector);
-                client(&shared.config_path, None).and_then(|mut c| {
+                Client::open(&shared.config_path, None).and_then(|mut c| {
                     c.progress = Some(Box::new({
                         let shared = shared.clone();
                         move |now| {

@@ -735,6 +735,10 @@ home_region = "eu-west-1"
 # Regions to read. Leave it out to read every region enabled in the account.
 # regions = ["eu-west-1", "us-east-1"]
 
+# Which accounts are read, through which roles, and the bill's account and role ([[accounts]], [organization], [cur])
+# are kept the same here and on qloudpulse's AWS accounts page while [deliver.qloudpulse] is set. Where both changed,
+# this file wins. Nothing else in this file is sent to the web or changed by it.
+
 # Accounts to read through a role you created in each. Leave them and [organization] out to read the credentials'
 # own account.
 # [[accounts]]

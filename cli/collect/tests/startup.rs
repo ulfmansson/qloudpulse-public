@@ -1,12 +1,14 @@
 //! `run` and `run --ui` through the binary, against an AWS on 127.0.0.1 that refuses the one role: exit status 1
 //! before the loop, though the hour's bundle is there already. And with the role, the loop starts and SIGTERM ends it
-//! with 0.
+//! with 0. Before that, the setup is synced with a qloudpulse on 127.0.0.1.
 #![cfg(unix)]
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
+#[cfg(feature = "upload")]
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 const HUB: &str = "arn:aws:iam::111122223333:role/qloudpulse-collect";
@@ -23,13 +25,13 @@ fn aws(refuse: bool) -> String {
     address
 }
 
-fn answer(stream: TcpStream, refuse: bool) {
-    let mut reader = BufReader::new(stream);
+/// A request's head, in lower case, and its body.
+fn request(reader: &mut BufReader<TcpStream>) -> Option<(String, String)> {
     let (mut head, mut length) = (String::new(), 0);
     loop {
         let mut line = String::new();
         if reader.read_line(&mut line).unwrap_or(0) == 0 {
-            return;
+            return None;
         }
         if line == "\r\n" {
             break;
@@ -42,7 +44,22 @@ fn answer(stream: TcpStream, refuse: bool) {
     }
     let mut body = vec![0; length];
     reader.read_exact(&mut body).unwrap();
-    let body = String::from_utf8_lossy(&body);
+    Some((head, String::from_utf8_lossy(&body).into_owned()))
+}
+
+fn respond(reader: &mut BufReader<TcpStream>, status: u16, answer: &str) {
+    let _ = write!(
+        reader.get_mut(),
+        "HTTP/1.1 {status} X\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{answer}",
+        answer.len()
+    );
+}
+
+fn answer(stream: TcpStream, refuse: bool) {
+    let mut reader = BufReader::new(stream);
+    let Some((head, body)) = request(&mut reader) else {
+        return;
+    };
     let (status, answer) = if body.contains("Action=AssumeRole") && refuse {
         (
             403,
@@ -65,11 +82,40 @@ fn answer(stream: TcpStream, refuse: bool) {
     } else {
         (400, r#"{"__type":"ValidationException"}"#)
     };
-    let _ = write!(
-        reader.get_mut(),
-        "HTTP/1.1 {status} X\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{answer}",
-        answer.len()
-    );
+    respond(&mut reader, status, answer);
+}
+
+/// A qloudpulse whose web names `member` as the organization's role, or, with `None`, one built before the sync.
+/// What it was asked, a line each.
+#[cfg(feature = "upload")]
+fn web(member: Option<&'static str>) -> (String, Arc<Mutex<Vec<String>>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = format!("http://{}", listener.local_addr().unwrap());
+    let asked = Arc::new(Mutex::new(vec![]));
+    let log = asked.clone();
+    std::thread::spawn(move || {
+        for stream in listener.incoming().map_while(Result::ok) {
+            let mut reader = BufReader::new(stream);
+            let Some((head, body)) = request(&mut reader) else {
+                continue;
+            };
+            let path = head.split_whitespace().nth(1).unwrap_or_default().to_string();
+            log.lock().unwrap().push(format!("{path} {body}"));
+            match member {
+                Some(member) if path == "/v1/collect-source-setup" => {
+                    let asked: serde_json::Value = serde_json::from_str(&body).unwrap();
+                    let mut setup = asked["file"].clone();
+                    setup["memberRole"] = member.into();
+                    let changed = asked["file"]["memberRole"] != member;
+                    let changes: &[&str] = if changed { &["memberRole"] } else { &[] };
+                    let answer = serde_json::json!({"setup": setup, "changes": changes, "replaced": [], "url": ""});
+                    respond(&mut reader, 200, &answer.to_string());
+                }
+                _ => respond(&mut reader, 404, "{}"),
+            }
+        }
+    });
+    (address, asked)
 }
 
 /// The client in `root`, with a config that reads an organization and the last full hour packed already.
@@ -148,11 +194,57 @@ fn a_refused_role_ends_run_and_run_ui_with_status_1() {
 fn with_the_access_the_loop_starts() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().canonicalize().unwrap();
-    let mut run = client(&root, &aws(false))
-        .arg("run")
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
+    starts(client(&root, &aws(false)).arg("run"));
+}
+
+#[cfg(feature = "upload")]
+#[test]
+fn the_setup_is_synced_before_the_access_is_checked() {
+    for member in [Some("our-reader"), None] {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let (web, asked) = web(member);
+        let mut run = client(&root, &aws(false));
+        let config = root.join("qloudpulse-collect.toml");
+        let before = format!(
+            "# Ours.\n{}[deliver.qloudpulse]\nendpoint = \"{web}\"\n",
+            std::fs::read_to_string(&config).unwrap()
+        );
+        std::fs::write(&config, &before).unwrap();
+        let token = "qpev_acme.0a1b2c3d.abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQ";
+        let seen = starts(run.env("QLOUDPULSE_TOKEN", token).arg("run"));
+        let after = std::fs::read_to_string(&config).unwrap();
+        let synced: Vec<serde_json::Value> = asked
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|l| l.strip_prefix("/v1/collect-source-setup "))
+            .map(|body| serde_json::from_str(body).unwrap())
+            .collect();
+        match member {
+            Some(member) => {
+                let line = format!("role_arn = \"{HUB}\"\n");
+                assert_eq!(
+                    after,
+                    before.replace(&line, &format!("{line}member_role = \"{member}\"\n"))
+                );
+                let said: Vec<_> = synced.iter().map(|b| b["file"]["memberRole"].clone()).collect();
+                assert_eq!(said, [serde_json::Value::Null, member.into()], "the file named none");
+                assert!(
+                    seen.iter().any(|l| l.contains("setup changed from qloudpulse")),
+                    "{seen:#?}"
+                );
+            }
+            None => {
+                assert_eq!((after, synced.len()), (before, 1));
+            }
+        }
+    }
+}
+
+/// `run` until it has checked its access; then SIGTERM ends it with 0. What it logged.
+fn starts(run: &mut Command) -> Vec<String> {
+    let mut run = run.stderr(Stdio::piped()).spawn().unwrap();
     let stderr = run.stderr.take().unwrap();
     let (line, lines) = std::sync::mpsc::channel();
     let reader = std::thread::spawn(move || {
@@ -178,4 +270,5 @@ fn with_the_access_the_loop_starts() {
     let status = run.wait().unwrap();
     reader.join().unwrap();
     assert_eq!(status.code(), Some(0), "{seen:#?}");
+    seen
 }
