@@ -3,7 +3,7 @@
 use crate::access::{Access, Cause, Failure, Kind, Purpose, cause};
 use crate::aws::caller::Account;
 use crate::aws::credentials::CredentialSource;
-use crate::aws::{Caller, Transport};
+use crate::aws::{Caller, Transport, UreqTransport};
 use crate::bundle;
 use crate::callplan::CallPlan;
 use crate::check::Check;
@@ -157,6 +157,31 @@ impl Turn {
 }
 
 impl Client {
+    /// The client for `config`, with the machine's credentials and network. `config_bytes`: the file it came from.
+    pub fn new(config: Config, config_bytes: Vec<u8>) -> Result<Client> {
+        let credentials = CredentialSource::new(config.profile.as_deref(), &config.home_region)?;
+        Ok(Client {
+            config,
+            config_bytes,
+            credentials,
+            transport: Box::new(UreqTransport::new()),
+            force_daily: false,
+            progress: None,
+            organization: Default::default(),
+            access: Default::default(),
+            missing: Default::default(),
+        })
+    }
+
+    /// The client for the config at `path`, read now. `every` overrides `[run] every_hours`.
+    pub fn open(path: &Path, every: Option<u32>) -> Result<Client> {
+        let (mut config, config_bytes) = Config::load(path)?;
+        if let Some(n) = every {
+            config.run.every_hours = n;
+        }
+        Client::new(config, config_bytes)
+    }
+
     fn at(&self, phase: Phase) {
         if let Some(tell) = &self.progress {
             tell(phase);
@@ -836,9 +861,30 @@ impl Client {
         Ok(Turn::AlreadyCollected(path))
     }
 
+    /// Takes the config at `path` when its text is another than the one this client runs on.
+    fn reload(&mut self, path: &Path, every: Option<u32>) {
+        if std::fs::read(path).is_ok_and(|now| now == self.config_bytes) {
+            return;
+        }
+        match Client::open(path, every) {
+            Ok(client) => {
+                log::info("config changed; running on the new one", &[]);
+                *self = client;
+            }
+            Err(e) => log::warn(
+                "config not reloaded; the last good one runs",
+                &[("error", format!("{e:#}"))],
+            ),
+        }
+    }
+
     /// Runs a cycle when `run` starts, then one at each aligned time, until [`crate::stop::STOP`] is asked: at once
     /// while it waits, after the running cycle otherwise. A failed cycle is logged and the loop goes on.
-    pub fn run_until_stopped(&self) {
+    ///
+    /// Before each cycle after the first the config at `path` is synced with qloudpulse
+    /// ([`crate::source_setup`]), and read again when it changed, whoever changed it; one that no longer loads keeps
+    /// the last good one running.
+    pub fn run_until_stopped(mut self, path: &Path, every: Option<u32>) {
         let stop = &crate::stop::STOP;
         let mut last = None;
         while stop.asked().is_none() {
@@ -850,7 +896,13 @@ impl Client {
                     break;
                 }
             }
+            // The window is the last full hour before this moment, however long the sync takes.
             let started = Timestamp::now();
+            if last.is_some() {
+                #[cfg(feature = "upload")]
+                crate::source_setup::sync(path);
+                self.reload(path, every);
+            }
             last = Some(started);
             if let Err(e) = self.turn(started) {
                 log::error("cycle failed", &[("error", format!("{e:#}"))]);

@@ -10,6 +10,16 @@ whose section has no date, or while Unreleased still has lines.
 
 ## [Unreleased]
 
+- **The AWS setup is one, in the config and on the web, and is kept the same**: which accounts are read, through which
+  roles, and whose bill. With `[deliver.qloudpulse]`, `run` syncs it as it starts and before each cycle
+  (`POST /v1/collect-source-setup`), and a change on either side reaches the other with nobody accepting it. The file
+  wins when both changed the same setting. A new role is tried before it is written, and one that AWS refuses leaves
+  the old one in place. Comments and every other setting stay. **The web can change which accounts and roles are read,
+  and never what is hidden or where bundles go.** Nothing is synced with `account_ids = "pseudonymize"`, and a config
+  that cannot be written is left alone. This takes the place of the question about `[[accounts]]` as `run` starts,
+  which stays for a qloudpulse without the sync.
+  [One AWS setup](../../docs/collect.md#one-aws-setup-here-and-on-the-web).
+- **`run` and `run --ui` read a changed config before the next cycle**, with no restart.
 - **`run` and `run --ui` no longer start when AWS refuses the access a whole run depends on**: they say everything
   that has to change, send it to qloudpulse where that is on, and end with status 1. Checked are the client's own
   credentials, the organization's hub and its listing, the role that reads the management account, and the bill, with

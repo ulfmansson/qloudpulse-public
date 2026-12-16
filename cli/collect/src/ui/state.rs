@@ -138,7 +138,7 @@ pub struct Shared {
 impl Shared {
     pub fn new(config_path: PathBuf, bind: SocketAddr, allow_hosts: Vec<String>, run: Option<RunLog>) -> Shared {
         Shared {
-            config_writable: AtomicBool::new(writable_dir(&config_path)),
+            config_writable: AtomicBool::new(crate::config_file::writable(&config_path)),
             config_path,
             bind,
             allow_hosts,
@@ -198,22 +198,6 @@ fn host_name(host: &str) -> &str {
     match host.rsplit_once(':') {
         Some((name, port)) if !name.contains(':') && port.chars().all(|c| c.is_ascii_digit()) => name,
         _ => host,
-    }
-}
-
-/// Whether a file can be written next to `config_path`, the way the rules editor saves (a new file, then a rename).
-fn writable_dir(config_path: &std::path::Path) -> bool {
-    let dir = match config_path.parent() {
-        Some(d) if !d.as_os_str().is_empty() => d,
-        _ => std::path::Path::new("."),
-    };
-    let probe = dir.join(format!(".qloudpulse-collect-ui-probe-{}", random_hex(4)));
-    match std::fs::OpenOptions::new().write(true).create_new(true).open(&probe) {
-        Ok(_) => {
-            let _ = std::fs::remove_file(&probe);
-            true
-        }
-        Err(_) => false,
     }
 }
 
@@ -301,7 +285,7 @@ mod tests {
     fn a_read_only_directory_is_noticed() {
         let dir = tempfile::tempdir().unwrap();
         let config = dir.path().join("c.toml");
-        assert!(writable_dir(&config));
+        assert!(crate::config_file::writable(&config));
         assert!(
             std::fs::read_dir(dir.path()).unwrap().next().is_none(),
             "the probe is gone"
@@ -312,7 +296,7 @@ mod tests {
             std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o555)).unwrap();
             // root writes anyway; the check is only meaningful for anyone else.
             if std::fs::write(dir.path().join("x"), "").is_err() {
-                assert!(!writable_dir(&config));
+                assert!(!crate::config_file::writable(&config));
             }
             std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
         }

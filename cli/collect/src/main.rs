@@ -1,7 +1,7 @@
 use anyhow::{Context, Result, bail};
 use clap::{CommandFactory as _, FromArgMatches as _, Parser, Subcommand};
+#[cfg(feature = "upload")]
 use qloudpulse_collect::aws::UreqTransport;
-use qloudpulse_collect::aws::credentials::CredentialSource;
 use qloudpulse_collect::callplan::CallPlan;
 use qloudpulse_collect::config::{Config, starter_for, with_organization};
 use qloudpulse_collect::pseudonym::Pseudonymizer;
@@ -16,7 +16,8 @@ use std::path::{Path, PathBuf};
 ///
 /// The client contacts qloudpulse only for `init --setup`, which exchanges a setup code for the source's config and
 /// token, and for `upload`, or `run` with [deliver.qloudpulse] configured, which send a finished bundle and say how
-/// far a setup got (a step's name, nothing collected) and what access a run lacked (accounts, roles and IAM actions).
+/// far a setup got (a step's name, nothing collected), what access a run lacked (accounts, roles and IAM actions), and
+/// keep the AWS setup of the config and the web the same (accounts and roles).
 #[derive(Parser)]
 #[command(version = env!("QLOUDPULSE_LONG_VERSION"), name = "qloudpulse-collect")]
 struct Cli {
@@ -468,14 +469,20 @@ fn load(path: &Path) -> Result<(Config, Vec<u8>)> {
     })
 }
 
-/// Before `run` starts: whether `[[accounts]]` reads what qloudpulse feeds from this source, and, with a person at
-/// the terminal, the offer to change it. Never stops the run; see [`qloudpulse_collect::source_accounts`].
+/// Before `run` starts: the AWS setup synced with qloudpulse ([`qloudpulse_collect::source_setup`]). One built before
+/// the sync, or a config that is not synced, is instead asked whether it feeds what `[[accounts]]` reads, with the
+/// offer to change it when a person is at the terminal ([`qloudpulse_collect::source_accounts`]). Neither stops the
+/// run.
 #[cfg(feature = "upload")]
-fn check_source_accounts(path: &Path, log_json: bool) -> Result<()> {
+fn sync_setup(path: &Path, log_json: bool) -> Result<()> {
+    use qloudpulse_collect::source_setup::{Outcome, sync};
     use std::io::IsTerminal as _;
-    let (config, _) = load(path)?;
-    let interactive = !log_json && std::io::stdin().is_terminal() && std::io::stderr().is_terminal();
-    qloudpulse_collect::source_accounts::check(&config, path, interactive);
+    load(path)?;
+    if matches!(sync(path), Outcome::Off | Outcome::NoRoute) {
+        let (config, _) = load(path)?;
+        let interactive = !log_json && std::io::stdin().is_terminal() && std::io::stderr().is_terminal();
+        qloudpulse_collect::source_accounts::check(&config, path, interactive);
+    }
     Ok(())
 }
 
@@ -492,18 +499,7 @@ fn exit_if_refused(client: &Client) {
 
 fn client(path: &Path) -> Result<Client> {
     let (config, config_bytes) = load(path)?;
-    let credentials = CredentialSource::new(config.profile.as_deref(), &config.home_region)?;
-    Ok(Client {
-        config,
-        config_bytes,
-        credentials,
-        transport: Box::new(UreqTransport::new()),
-        force_daily: false,
-        progress: None,
-        organization: Default::default(),
-        access: Default::default(),
-        missing: Default::default(),
-    })
+    Client::new(config, config_bytes)
 }
 
 /// The bundle `upload` sends when none is named, packing the newest raw snapshot first if it has none yet.
@@ -945,7 +941,7 @@ fn run(cli: Cli, config_from_env: bool) -> Result<()> {
             anyhow::ensure!(!once, "--ui runs the loop; leave out --once");
             let options = qloudpulse_collect::ui::Options::new(ui_bind, ui_allow_host)?;
             #[cfg(feature = "upload")]
-            check_source_accounts(&config_path, cli.log_json)?;
+            sync_setup(&config_path, cli.log_json)?;
             qloudpulse_collect::stop::listen()?;
             exit_if_refused(&client(&config_path)?);
             qloudpulse_collect::ui::run_with_ui(config_path, every, options)?;
@@ -962,7 +958,7 @@ fn run(cli: Cli, config_from_env: bool) -> Result<()> {
         }
         Command::Run { once, every, .. } => {
             #[cfg(feature = "upload")]
-            check_source_accounts(&config_path, cli.log_json)?;
+            sync_setup(&config_path, cli.log_json)?;
             let mut client = client(&config_path)?;
             if let Some(n) = every {
                 client.config.run.every_hours = n;
@@ -993,7 +989,7 @@ fn run(cli: Cli, config_from_env: bool) -> Result<()> {
             } else {
                 qloudpulse_collect::stop::listen()?;
                 exit_if_refused(&client);
-                client.run_until_stopped();
+                client.run_until_stopped(&config_path, every);
             }
         }
         Command::RotateKey { force } => {

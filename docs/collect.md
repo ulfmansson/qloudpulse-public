@@ -472,9 +472,11 @@ Use `run --once` for cron, a systemd timer or a Kubernetes CronJob.
   region are read at the same time, each one's collectors in qloudpulse's order, and ECS for every pair after all the
   inventory. The bundle is the same as a serial run's; `parallel = 1` reads them one by one. Raise it for an
   organization with many accounts; lower it when the log shows AWS throttling the calls, which are retried.
-- **It checks `[[accounts]]` against qloudpulse.** With `[deliver.qloudpulse]`, `run` first asks which accounts
-  qloudpulse feeds from this source's bundles (`GET /v1/collection-sources/<source id>`, with the upload token; the
-  answer is `{"sourceId": …, "accounts": [{"accountId": …, "name": …}]}`). When an admin has moved bundles to an
+- **It keeps its AWS setup the same as on the web**, before each cycle:
+  [One AWS setup, here and on the web](#one-aws-setup-here-and-on-the-web).
+- **It checks `[[accounts]]` against a qloudpulse without that sync.** With `[deliver.qloudpulse]`, `run` then asks
+  which accounts qloudpulse feeds from this source's bundles (`GET /v1/collection-sources/<source id>`, with the
+  upload token; the answer is `{"sourceId": …, "accounts": [{"accountId": …, "name": …}]}`). When an admin has moved bundles to an
   account the config does not read, it warns about each difference: the account fed and not read gets no data, and
   the one read and not fed would become bundle-fed again with its next upload, since qloudpulse takes a bundle for an
   account as an admin's choice of bundles for it. In a terminal it then offers to change `[[accounts]]`: take out what
@@ -483,6 +485,54 @@ Use `run --once` for cron, a systemd timer or a Kubernetes CronJob.
   added by bundle while every fed one is read, a source that feeds nothing yet, `[organization]`, a config that reads
   its credentials' own account, and a qloudpulse that does not answer (404 from one built before the check) are not
   asked about, and nothing here ever stops the run.
+
+### One AWS setup, here and on the web
+
+Which accounts are read, through which roles, and whose bill is one setup. It is in the config file and on
+qloudpulse's AWS accounts page (`/account/aws`), and with `[deliver.qloudpulse]` the two are kept the same: change it
+on either side and the other follows, with nobody accepting the change.
+
+**So the web can change which accounts and roles this client reads. It can never change what is hidden or where
+bundles go.** Only these settings are sent and taken:
+
+| On the web | In the file |
+|---|---|
+| Management account | the account of `[organization] role_arn` |
+| Default role | `[organization] member_role` |
+| An account and its role | `[[accounts]]` `id` and `role_arn` |
+| Payer account | `[cur] account` |
+| The bill's role | `[cur] role_arn` |
+
+`[identifiers]`, `[tags]`, `[fields]`, `[scan]`, `[encrypt]`, `[deliver]`, `[run]`, the key and the tokens are never
+sent, and an answer that holds any other setting, or a value that is not an account id or a role in that very account,
+is not used at all.
+
+- **When**: as `run` starts, before each later cycle, and when you save in the UI. The client always makes the
+  connection (`POST /v1/collect-source-setup`, with the upload token); qloudpulse never connects to it. A config that
+  changed, by the web or by you, applies from the next cycle, with no restart.
+- **The file wins.** When both sides changed the same setting since the last sync, the file's value is kept and the
+  web gets it. The log names the setting.
+- **A new role is tried first.** The client assumes each new role before it writes it. One that AWS refuses is not
+  written: the file keeps the role it had, and the web says which role was refused. A default role is refused when it
+  works in no account; the accounts where only it fails are in the [access report](#what-to-change-in-aws). When AWS
+  cannot be asked, the change waits for the next sync.
+- **The rest of the file stays as it is**: comments, order, `external_id`, `exclude`, `scope_tag_keys` and everything
+  above. An account taken off the web goes with its `[[accounts]]` entry. A new organization gets the hub
+  `arn:aws:iam::<management account>:role/qloudpulse-collect`, unless the file names a role in that account already.
+  The last account is never taken out: without one the client would read the account of its own credentials.
+- **A file that cannot be written is left alone**, such as a Kubernetes ConfigMap or a file that is read-only. What it
+  says still reaches the web, which cannot change it. The log says what to change by hand. A read-only file is
+  also the way to keep the web from changing what is read.
+- **Nothing is synced** with `account_ids = "pseudonymize"` (accounts and roles would give the ids away), without
+  `[deliver.qloudpulse]` or a token for it, or by the build that cannot contact qloudpulse.
+- **It never stops a run.** A qloudpulse without the sync answers 404, and the client checks `[[accounts]]` instead, as
+  under [Every hour](#every-hour). Any other answer changes nothing. Both are logged with `QLOUDPULSE_COLLECT_LOG=debug`.
+
+Each change is in the log, with the setting's name and the account:
+
+```text
+info setup changed from qloudpulse setting=account:444455556666
+```
 
 ### Check access before a run
 
@@ -635,12 +685,12 @@ On its first start the pod runs `init --setup` in an init container: it exchange
 source's upload token, the key and the view token on its volume, in `/var/lib/qloudpulse/config`, the secrets readable
 by the client alone. Nothing is run elsewhere and nothing is created with `kubectl`. The code reaches the pod through a
 Secret of the chart's, never a ConfigMap. From then on the config on the volume is the company's file, which the UI's
-rules editor saves in place. Later starts find it and never try the used code again; a new code, given the same way,
-sets the source up again with the same key. The first bundle waits for approval on the UI's Bundles page (step 5)
-unless the admin chose not to hold it. Back up the key and the view token from the volume. `config`,
-`existingConfigMap` and `existingSecret` are for a config you manage yourself, as below, and cannot be given with a
-code. A code needs a client of 0.2.5 or later, which the chart runs; an `image.tag` of 0.2.4 or before does not take
-one.
+rules editor saves in place, and which follows [the AWS setup on the web](#one-aws-setup-here-and-on-the-web). Later
+starts find it and never try the used code again; a new code, given the same way, sets the source up again with the same
+key. The first bundle waits for approval on the UI's Bundles page (step 5) unless the admin chose not to hold it. Back
+up the key and the view token from the volume. `config`, `existingConfigMap` and `existingSecret` are for a config you
+manage yourself, as below, and cannot be given with a code. A code needs a client of 0.2.5 or later, which the chart
+runs; an `image.tag` of 0.2.4 or before does not take one.
 
 **1. The image.** Each release, from the first after 0.2.2, publishes one for `linux/amd64` and `linux/arm64`:
 `public.ecr.aws/m6u7u4v9/qloudpulse-collect:<version>`. It is distroless `static`, which holds the CA
@@ -689,6 +739,9 @@ kubectl -n qloudpulse create configmap qloudpulse-collect --from-file="$HOME/.co
 ```bash
 kubectl -n qloudpulse create secret generic qloudpulse-collect --from-file="$HOME/.config/qloudpulse/qloudpulse-collect.key" --from-file="$HOME/.config/qloudpulse/qloudpulse-collect.view-token"
 ```
+
+The pod cannot write a ConfigMap, so [the web cannot change its AWS setup](#one-aws-setup-here-and-on-the-web): the log
+says what to change by hand. With a setup code the config is on the pod's volume, and follows the web.
 
 A file the config names beside itself, such as `[encrypt] public_key_file`, goes into the ConfigMap too, with one
 more `--from-file`. With the chart, you can give the config to Helm instead of creating the ConfigMap:

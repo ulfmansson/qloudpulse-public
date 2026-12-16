@@ -327,7 +327,7 @@ fn role_re() -> &'static Regex {
 
 /// The account of a role's ARN; `None` for what is not one, as qloudpulse checks it (a path of at most 512
 /// characters with the `/` on both sides).
-fn role_account(arn: &str) -> Option<String> {
+pub(crate) fn role_account(arn: &str) -> Option<String> {
     role_re()
         .captures(arn)
         .filter(|c| c[2].len() <= 511)
