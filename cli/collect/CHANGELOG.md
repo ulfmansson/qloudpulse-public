@@ -10,6 +10,8 @@ whose section has no date, or while Unreleased still has lines.
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-17
+
 - **`run` reads the bill once a day whenever the machine is awake**, with the inventory behind it, the forecast,
   carbon and the spot price history. Only a cycle that started in the hour `[run] daily_hour` read them, so a laptop
   asleep at that hour sent none that day, and `every_hours = 6` with `daily_hour = 7` never did. Now the first cycle at
