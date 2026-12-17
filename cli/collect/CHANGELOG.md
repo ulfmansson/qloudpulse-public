@@ -28,6 +28,16 @@ whose section has no date, or while Unreleased still has lines.
 - **After the machine wakes from sleep, `run` starts a cycle that came due meanwhile within a minute.** It started as
   much too late as the machine had slept: a laptop asleep from 07:10 to 11:00 ran its 08:05 cycle around 11:55. A
   system clock that is set while `run` waits is followed too. [Every hour](../../docs/collect.md#every-hour).
+- **S3 answers again.** Every S3 and S3 Control request was sent with `x-amz-content-sha256` twice, and AWS refused it
+  as `SignatureDoesNotMatch`: no bucket, bucket setting or account's public access block was read, and `[deliver.s3]`
+  could not upload. The header is now sent and signed once.
+- **No credentials in the raw snapshot.** Some AWS error answers repeat the request they refuse, S3's with the role's
+  access key and session token, and those were recorded in the raw snapshot and would have left in a bundle packed with
+  `--allow-findings`. They are now taken out before an answer is recorded, for every service; the error's code and
+  message stay. Snapshots collected before this still hold them: delete the ones in `work_dir/raw` you do not need.
+- **The scan finds AWS session tokens**, as `aws-session-token`, and stops `pack` for them.
+- **A Secrets Manager secret's ARN no longer stops `pack`.** Its `secret:<name>` was taken for a password, so a bill with
+  such secrets on it could not be packed. A real `secret: value` still stops it, also beside such an ARN.
 
 ## [0.3.0] - 2026-12-16
 

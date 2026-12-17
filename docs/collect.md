@@ -433,10 +433,14 @@ qloudpulse-collect view-token
   shows up in `git status`, whichever repository a config puts them in. When `init`, `rotate-key` or
   `view-token --create` writes the key or the view token inside a git repository, it says so: check that the
   repository ignores the file, since whoever has the key can reverse every pseudonym.
-- **Scan before packing.** What would leave is scanned, after your rules, for AWS keys, private keys, tokens,
-  passwords and email addresses. `pack` stops while any is left, naming the kind, the count and a masked sample,
-  until a rule redacts it, `[scan] allow` lets it through, or you pass `--allow-findings`. Public IP addresses are
-  reported but never block. In `run`, a stopped pack keeps its raw snapshot so you can look.
+- **Scan before packing.** What would leave is scanned, after your rules, for AWS keys and session tokens, private
+  keys, other tokens, passwords and email addresses. `pack` stops while any is left, naming the kind, the count and a
+  masked sample, until a rule redacts it, `[scan] allow` lets it through, or you pass `--allow-findings`. Public IP
+  addresses are reported but never block. A Secrets Manager secret's ARN is its name and not a finding. In `run`, a
+  stopped pack keeps its raw snapshot so you can look.
+- **No credentials on disk.** Some AWS error answers repeat the request they refuse, with the role's access key and
+  session token in it. Those are taken out before the answer is recorded, so the raw snapshot does not hold them
+  either. The error's code and message stay.
 - **Environment before redaction** (`[environment]`): adds the tag `qloudpulse:environment` from a tag you name, or
   from rules on the `Name` tag, before any rule runs. It is always kept, so `Name` can be pseudonymized and costs
   still group by environment.
