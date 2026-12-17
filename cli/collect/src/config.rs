@@ -296,7 +296,8 @@ pub struct RunConfig {
     /// Minutes past the hour to start, so the hour just ended is complete.
     #[serde(default = "five")]
     pub minute: u32,
-    /// The UTC hour whose run also reads the daily parts: the bill and the 90-day spot price history.
+    /// The UTC hour from which the day's daily parts are read, by the first cycle that starts at it or after it: the
+    /// bill, the inventory behind it, the forecast, carbon and the 90-day spot price history. See [`crate::daily`].
     #[serde(default)]
     pub daily_hour: u32,
     /// Keep raw snapshots after packing. Off: they are deleted once the bundle is written.
@@ -325,6 +326,15 @@ impl Default for RunConfig {
             delete_delivered: true,
             parallel: 8,
         }
+    }
+}
+
+impl RunConfig {
+    /// The UTC hour from which a cycle reads the day's daily parts: `daily_hour`, or the hour of the day's last cycle
+    /// when none starts that late, as with `every_hours = 6` and `daily_hour = 20`.
+    pub fn daily_from(&self) -> u32 {
+        let every = self.every_hours.max(1);
+        self.daily_hour.min(23 / every * every)
     }
 }
 
@@ -812,7 +822,7 @@ encrypt = []        # e.g. ["Owner"]: sent encrypted; whoever has the view token
 # path = "privateDnsName"
 # action = "pseudonymize"
 
-# The bill: CUR 2.0 through Athena in the payer account, once a day (the daily_hour run). Only query results are
+# The bill: CUR 2.0 through Athena in the payer account, once a day ([run] daily_hour). Only query results are
 # recorded, never the CUR files. The role needs Athena on the workgroup, Glue on the database and table, read on the
 # CUR export bucket and write on the workgroup's results location.
 # [cur]
@@ -852,7 +862,7 @@ allow_values = []   # whole-value regexes to skip, e.g. ["^noreply@example\\.com
 [run]
 every_hours = 1
 minute = 5          # start 5 minutes past the hour, so the hour just ended is complete
-daily_hour = 0      # this UTC hour's run also reads the 90-day spot price history
+daily_hour = 0      # once a day, the first run from this UTC hour on also reads the bill, carbon and spot prices
 keep_raw = false
 keep_bundles = 168
 delete_delivered = true   # delete a bundle once every [deliver] target has it

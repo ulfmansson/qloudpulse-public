@@ -9,9 +9,11 @@ use crate::callplan::CallPlan;
 use crate::check::Check;
 use crate::collect::{self, OrganizationOutcome, Run};
 use crate::config::{Config, OrganizationConfig};
+use crate::daily;
 use crate::deliver::Deliverer;
 use crate::log;
 use crate::pseudonym::Pseudonymizer;
+use crate::record::Record;
 use crate::snapshot::{Snapshot, SnapshotMeta};
 use crate::stop::Stop;
 use crate::window::Window;
@@ -53,7 +55,7 @@ pub struct Missing {
 /// Whether a collection read the bill.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub enum Bill {
-    /// It did not try: no `[cur]`, or another hour than the daily one.
+    /// It did not try: no `[cur]`, or not the cycle that reads the daily parts.
     #[default]
     NotDue,
     Read,
@@ -212,13 +214,26 @@ impl Client {
         }
     }
 
-    /// Reads every configured account and region into a raw snapshot.
+    /// Reads every configured account and region into a raw snapshot, for a person to look at. The daily parts are
+    /// read in their own hour or with [`Client::force_daily`]: unlike a cycle's, such a snapshot may never be sent, so
+    /// it neither makes up for a daily part that was missed nor counts as one.
     pub fn collect(&self, now: Timestamp) -> Result<Snapshot> {
-        let read = self.collect_in_memory(now);
+        self.write(self.read_and_keep_roles(now, self.in_daily_hour(now))?)
+    }
+
+    fn in_daily_hour(&self, now: Timestamp) -> bool {
+        self.force_daily || utc_hour(now) == self.config.run.daily_hour
+    }
+
+    fn read_and_keep_roles(&self, now: Timestamp, daily: bool) -> Result<(SnapshotMeta, Vec<Record>)> {
+        let read = self.read_in_memory(now, daily);
         if let Some(access) = self.access.lock().ok().as_deref().and_then(Option::as_ref) {
             crate::role_status::keep(self, access, now);
         }
-        let (meta, records) = read?;
+        read
+    }
+
+    fn write(&self, (meta, records): (SnapshotMeta, Vec<Record>)) -> Result<Snapshot> {
         crate::paths::create_data_dir(&self.config.work_dir)
             .with_context(|| format!("creating {}", self.config.work_dir.display()))?;
         let snapshot = Snapshot::write(Snapshot::dir_for(&self.config.work_dir, &meta.window), meta, records)?;
@@ -233,11 +248,15 @@ impl Client {
     }
 
     /// The same reading as [`Client::collect`], kept in memory: the local UI's sample never touches the disk.
-    pub fn collect_in_memory(&self, now: Timestamp) -> Result<(SnapshotMeta, Vec<crate::record::Record>)> {
+    pub fn collect_in_memory(&self, now: Timestamp) -> Result<(SnapshotMeta, Vec<Record>)> {
+        self.read_in_memory(now, self.in_daily_hour(now))
+    }
+
+    fn read_in_memory(&self, now: Timestamp, daily: bool) -> Result<(SnapshotMeta, Vec<Record>)> {
         let caller = self.caller();
         self.set_missing(Missing::default());
         let mut access = Access::default();
-        let read = self.read(&caller, now, &mut access);
+        let read = self.read(&caller, now, daily, &mut access);
         let records = caller.into_records();
         access.refused_calls(&records, CallPlan::embedded());
         access.finished = read.is_ok();
@@ -482,8 +501,9 @@ impl Client {
         })
     }
 
-    /// Reads everything through `caller`, which records it, and notes in `access` what was missing.
-    fn read(&self, caller: &Caller, now: Timestamp, access: &mut Access) -> Result<SnapshotMeta> {
+    /// Reads everything through `caller`, which records it, and notes in `access` what was missing. With `daily` the
+    /// daily parts too. An error comes before any of those is asked for (see [`crate::daily`]).
+    fn read(&self, caller: &Caller, now: Timestamp, daily: bool, access: &mut Access) -> Result<SnapshotMeta> {
         let window = Window::last_full_hour(now);
         let home = &self.config.home_region;
         let Reached {
@@ -517,7 +537,6 @@ impl Client {
             Some(r) => r.clone(),
             None => collect::enabled_regions(caller, &accounts[0], home).context("listing enabled regions")?,
         };
-        let daily = self.force_daily || utc_hour(now) == self.config.run.daily_hour;
         access.daily = daily;
         let run = Run {
             caller,
@@ -895,9 +914,32 @@ impl Client {
         }
     }
 
-    /// Collect, pack, drop the raw snapshot (unless kept), deliver everything pending, prune.
+    /// The one cycle of `run --once`.
+    ///
+    /// With nothing in `output_dir` from an earlier cycle, the daily parts are read in their own hour alone: a CronJob
+    /// whose pod has no volume starts like that every hour, and would pay for the bill each time.
     pub fn cycle(&self, now: Timestamp) -> Result<PathBuf> {
-        let snapshot = self.collect(now)?;
+        let earlier = daily::known(&self.config) || self.config.output_dir.join(LAST_PACKED).exists();
+        let hour = earlier || self.in_daily_hour(now);
+        self.cycle_with(now, hour && daily::due(&self.config, now))
+    }
+
+    /// Collect, pack, drop the raw snapshot (unless kept), deliver everything pending, prune.
+    fn cycle_with(&self, now: Timestamp, daily: bool) -> Result<PathBuf> {
+        let started = (daily || self.force_daily)
+            .then(|| daily::start(&self.config, now))
+            .transpose()?;
+        let read = self.read_and_keep_roles(now, started.is_some());
+        if read.is_err()
+            && let Some(s) = &started
+        {
+            s.nothing_read();
+        }
+        let snapshot = self.write(read?)?;
+        // Before packing: what the scan stops is in the raw snapshot, and is not paid for again.
+        if let Some(s) = started {
+            s.read();
+        }
         self.at(Phase::Packing);
         // A bundle the scan stops is not written, and its raw snapshot is kept so you can look at it.
         let bundle = self
@@ -962,13 +1004,14 @@ impl Client {
             })
     }
 
-    /// A cycle of the `run` loop: [`Client::cycle`], unless the window's bundle was packed already. A process that
-    /// starts again within the hour (a pod that restarts) then collects nothing a second time, even when the bundle
-    /// was delivered and deleted meanwhile; it still delivers what is owed.
+    /// A cycle of the `run` loop, with the daily parts when the day's are not read yet ([`crate::daily`]), unless the
+    /// window's bundle was packed already. A process that starts again within the hour (a pod that restarts) then
+    /// collects nothing a second time, even when the bundle was delivered and deleted meanwhile; it still delivers
+    /// what is owed.
     pub fn turn(&self, now: Timestamp) -> Result<Turn> {
         let path = self.bundle_path(now);
         if !self.already_packed(&path) {
-            return self.cycle(now).map(Turn::Packed);
+            return self.cycle_with(now, daily::due(&self.config, now)).map(Turn::Packed);
         }
         log::info(
             "already collected",
