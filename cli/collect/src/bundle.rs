@@ -6,7 +6,7 @@
 use crate::callplan::CallPlan;
 use crate::collect::Outcome;
 use crate::config::{Config, TagDefault};
-use crate::identifiers::{IdStats, Identifiers};
+use crate::identifiers::{ARN_EMAILS, IdStats, Identifiers};
 use crate::pseudonym::Pseudonymizer;
 use crate::record::{Record, dedupe};
 use crate::redact::{Redactor, Stats};
@@ -166,14 +166,18 @@ pub fn pack(
         .into_iter()
         .filter(|r| r.collector != "client")
         .collect();
-    let stats = Redactor::new(config, pseudonyms).records(&mut records);
+    let mut stats = Redactor::new(config, pseudonyms).records(&mut records);
     let mut outcome = snapshot.meta.outcome.clone();
     let id_stats = Identifiers {
         accounts: config.identifiers.account_ids,
         resources: config.identifiers.resource_ids,
+        arn_emails: config.identifiers.arn_emails,
         pseudonyms,
     }
     .apply(&mut records, &mut outcome);
+    if id_stats.arn_emails > 0 {
+        stats.fields.insert(ARN_EMAILS.into(), id_stats.arn_emails);
+    }
     let scan = crate::scan::scan(&records, &config.scan);
     let blocking = scan.blocking();
     if !blocking.is_empty() && !allow_findings {

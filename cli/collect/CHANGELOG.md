@@ -38,6 +38,12 @@ whose section has no date, or while Unreleased still has lines.
 - **The scan finds AWS session tokens**, as `aws-session-token`, and stops `pack` for them.
 - **A Secrets Manager secret's ARN no longer stops `pack`.** Its `secret:<name>` was taken for a password, so a bill with
   such secrets on it could not be packed. A real `secret: value` still stops it, also beside such an ARN.
+- **Email addresses in the ARNs of users, roles and their sessions are hidden by default.** The bill names whoever signs
+  in through IAM Identity Center in its resource ids, which stopped `pack`, and no rule could reach them. Each address
+  is now replaced by the pseudonym it has as a tag's value, in answers, errors and requests, and the rest of the ARN
+  stays. An address anywhere else still stops `pack`. **This also applies where `[scan]` allows addresses**: to keep
+  sending them, set `arn_emails = "keep"` under `[identifiers]`.
+  [Rules](../../docs/collect.md#rules).
 
 ## [0.3.0] - 2026-12-16
 

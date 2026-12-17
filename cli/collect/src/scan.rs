@@ -78,6 +78,9 @@ pub struct ScanConfig {
     pub allow_values: Vec<String>,
 }
 
+/// An email address, as the scan finds one and [`crate::identifiers`] hides one in an ARN.
+pub(crate) const EMAIL: &str = r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}\b";
+
 struct Rule {
     kind: &'static str,
     severity: Severity,
@@ -110,7 +113,7 @@ fn rules() -> &'static [Rule] {
                 Severity::Block,
                 r#"(?i)\b(?:password|passwd|pwd|secret|api[_-]?key|access[_-]?token|auth[_-]?token)\b\s*[:=]\s*["']?[^\s"'<>,;&]{6,}"#,
             ),
-            r("email", Severity::Block, r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}\b"),
+            r("email", Severity::Block, EMAIL),
             r("public-ip", Severity::Warn, r"\b(?:\d{1,3}\.){3}\d{1,3}\b"),
         ]
     })

@@ -277,7 +277,7 @@ pub enum IdAction {
     Pseudonymize,
 }
 
-#[derive(Debug, Clone, Copy, Default, Deserialize, Serialize)]
+#[derive(Debug, Clone, Copy, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct IdentifierConfig {
     /// 12-digit account IDs, wherever they appear (ARNs included): another 12-digit number when pseudonymized.
@@ -286,6 +286,23 @@ pub struct IdentifierConfig {
     /// EC2-style resource IDs (`i-`, `vol-`, `eni-`, …): the same prefix and length when pseudonymized.
     #[serde(default)]
     pub resource_ids: IdAction,
+    /// Email addresses in the ARNs of IAM users and roles and of their sessions: the pseudonym a tag's value gets.
+    #[serde(default = "pseudonymize")]
+    pub arn_emails: IdAction,
+}
+
+impl Default for IdentifierConfig {
+    fn default() -> Self {
+        IdentifierConfig {
+            account_ids: IdAction::Keep,
+            resource_ids: IdAction::Keep,
+            arn_emails: pseudonymize(),
+        }
+    }
+}
+
+fn pseudonymize() -> IdAction {
+    IdAction::Pseudonymize
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -831,6 +848,9 @@ encrypt = []        # e.g. ["Owner"]: sent encrypted; whoever has the view token
 [identifiers]
 account_ids = "keep"
 resource_ids = "keep"
+# Email addresses in the ARNs of users, roles and their sessions, as on the bill: "pseudonymize", or "keep" (then also
+# allow them in [scan]). An address anywhere else is up to the rules above and [scan].
+arn_emails = "pseudonymize"
 
 # Derive the environment before redaction and send it as the tag qloudpulse:environment, so resource names can be
 # pseudonymized and costs still group by environment. From a tag you have, else from rules on the Name tag.

@@ -4,12 +4,17 @@
 //! An account ID stays 12 digits and a resource ID keeps its prefix and length (`i-0abc…` → `i-` and as many hex
 //! digits), so parsers, ARN checks and joins between the bill and the inventory still work. The same ID always gives
 //! the same pseudonym, under the customer's key.
+//!
+//! An email address in the ARN of an IAM user, a role or a session of one gets the pseudonym a tag's value gets, and
+//! the rest of the ARN stays. The bill names them: whoever signs in through IAM Identity Center has a session named by
+//! their address. This one is on unless the config keeps them.
 
 use crate::collect::Outcome;
 use crate::config::IdAction;
 use crate::pseudonym::Pseudonymizer;
 use crate::record::Record;
 use regex::{Captures, Regex};
+use std::cell::Cell;
 use std::collections::BTreeSet;
 use std::sync::OnceLock;
 
@@ -45,9 +50,39 @@ fn resource_id() -> &'static Regex {
     })
 }
 
+/// In [`crate::redact::Stats::fields`]: how many addresses were hidden in ARNs, in answers and requests.
+pub const ARN_EMAILS: &str = "email in user and role ARNs pseudonymize ([identifiers] arn_emails)";
+
+/// `text` with the pseudonym of each email address that is in the ARN of an IAM user or role, or of a session of one,
+/// in any partition; and how many. An address anywhere else stays, for the scan to find.
+pub fn hide_arn_emails(text: &str, pseudonyms: &Pseudonymizer) -> (String, usize) {
+    static ARN: OnceLock<Regex> = OnceLock::new();
+    static EMAIL: OnceLock<Regex> = OnceLock::new();
+    if !text.contains('@') {
+        return (text.to_string(), 0);
+    }
+    let arn = ARN.get_or_init(|| {
+        Regex::new(
+            r"\b(arn:aws(?:-[a-z]+)*:(?:iam::[0-9]{12}:(?:user|role)|sts::[0-9]{12}:(?:assumed-role|federated-user))/)([A-Za-z0-9_+=,.@/-]+)",
+        )
+        .expect("valid")
+    });
+    let email = EMAIL.get_or_init(|| Regex::new(crate::scan::EMAIL).expect("valid"));
+    let mut hidden = 0;
+    let out = arn.replace_all(text, |c: &Captures| {
+        let name = email.replace_all(&c[2], |e: &Captures| {
+            hidden += 1;
+            pseudonyms.pseudonym(&e[0])
+        });
+        format!("{}{name}", &c[1])
+    });
+    (out.into_owned(), hidden)
+}
+
 pub struct Identifiers<'a> {
     pub accounts: IdAction,
     pub resources: IdAction,
+    pub arn_emails: IdAction,
     pub pseudonyms: &'a Pseudonymizer,
 }
 
@@ -56,11 +91,14 @@ pub struct Identifiers<'a> {
 pub struct IdStats {
     pub account_ids: usize,
     pub resource_ids: usize,
+    /// How many times an address was hidden in an ARN. The manifest says it under [`ARN_EMAILS`].
+    #[serde(skip)]
+    pub arn_emails: usize,
 }
 
 impl Identifiers<'_> {
     fn on(&self) -> bool {
-        self.accounts == IdAction::Pseudonymize || self.resources == IdAction::Pseudonymize
+        [self.accounts, self.resources, self.arn_emails].contains(&IdAction::Pseudonymize)
     }
 
     pub fn apply(&self, records: &mut [Record], outcome: &mut Outcome) -> IdStats {
@@ -85,8 +123,16 @@ impl Identifiers<'_> {
             accounts.retain(|a| a.len() == 12 && a.bytes().all(|b| b.is_ascii_digit()));
         }
         let mut resources = BTreeSet::new();
+        let arn_emails = Cell::new(0);
         let rewrite = |text: &str, resources: &mut BTreeSet<String>| -> String {
-            let mut out = text.to_string();
+            let mut out = match self.arn_emails {
+                IdAction::Pseudonymize => {
+                    let (out, hidden) = hide_arn_emails(text, self.pseudonyms);
+                    arn_emails.set(arn_emails.get() + hidden);
+                    out
+                }
+                IdAction::Keep => text.to_string(),
+            };
             if !accounts.is_empty() {
                 out = twelve_digits()
                     .replace_all(&out, |c: &Captures| {
@@ -170,6 +216,7 @@ impl Identifiers<'_> {
         IdStats {
             account_ids: accounts.len(),
             resource_ids: resources.len(),
+            arn_emails: arn_emails.get(),
         }
     }
 }
@@ -214,6 +261,7 @@ mod tests {
         let ids = Identifiers {
             accounts: IdAction::Pseudonymize,
             resources: IdAction::Pseudonymize,
+            arn_emails: IdAction::Pseudonymize,
             pseudonyms: &p,
         };
         // 100 GiB in bytes: twelve digits that are no account. Worked out, so the number is not written here.
@@ -295,7 +343,8 @@ mod tests {
             stats,
             IdStats {
                 account_ids: 2,
-                resource_ids: 1
+                resource_ids: 1,
+                arn_emails: 0
             }
         );
     }
@@ -306,11 +355,74 @@ mod tests {
         let ids = Identifiers {
             accounts: IdAction::Keep,
             resources: IdAction::Keep,
+            arn_emails: IdAction::Keep,
             pseudonyms: &p,
         };
         let mut records = vec![record("111122223333", "", "/", "<x>i-0123456789abcdef0</x>")];
         let mut outcome = Outcome::default();
         ids.apply(&mut records, &mut outcome);
         assert_eq!(records[0].response.body, "<x>i-0123456789abcdef0</x>");
+    }
+    #[test]
+    fn an_address_in_a_user_or_role_arn_is_hidden_and_the_rest_of_it_stays() {
+        let p = Pseudonymizer::new(vec![5; 32], false);
+        let jane = p.pseudonym("jane.doe+x@corp.example");
+        for (before, address, after) in [
+            (
+                "arn:aws:sts::111122223333:assumed-role/AWSReservedSSO_Admin_0123/",
+                "jane.doe+x@corp.example",
+                "",
+            ),
+            (
+                "arn:aws-us-gov:sts::111122223333:federated-user/",
+                "jane.doe+x@corp.example",
+                "",
+            ),
+            ("arn:aws-cn:iam::111122223333:user/a/b/", "jane.doe+x@corp.example", ""),
+            (
+                "arn:aws:iam::111122223333:role/of/",
+                "jane.doe+x@corp.example",
+                "/reader",
+            ),
+            (
+                "{\"Message\":\"User: arn:aws:iam::111122223333:user/",
+                "jane.doe+x@corp.example",
+                " may not.\"}",
+            ),
+            (
+                "<Arn>arn:aws:iam::111122223333:user/",
+                "jane.doe+x@corp.example",
+                ".</Arn>",
+            ),
+        ] {
+            assert_eq!(
+                hide_arn_emails(&format!("{before}{address}{after}"), &p),
+                (format!("{before}{jane}{after}"), 1)
+            );
+        }
+        // The same wherever it is, and as a tag's value with the `pseudonymize` action.
+        let twice = "arn:aws:iam::111122223333:user/jane.doe+x@corp.example \
+                     arn:aws:sts::444455556666:assumed-role/r/jane.doe+x@corp.example";
+        let (out, hidden) = hide_arn_emails(twice, &p);
+        assert_eq!((out.matches(&jane).count(), hidden), (2, 2), "{out}");
+        assert!(!out.contains('@'));
+    }
+
+    #[test]
+    fn an_address_anywhere_else_is_left_for_the_scan() {
+        let p = Pseudonymizer::new(vec![5; 32], false);
+        for text in [
+            "jane@corp.example",
+            "AROAEXAMPLE:jane@corp.example",
+            "user/jane@corp.example",
+            "arn:aws:iam::111122223333:user/jane, jane@corp.example",
+            "arn:aws:iam::111122223333:user/jane jane@corp.example",
+            "arn:aws:iam::111122223333:mfa/jane@corp.example",
+            "arn:aws:sns:eu-west-1:111122223333:jane@corp.example",
+            "arn:aws:ses:eu-west-1:111122223333:identity/jane@corp.example",
+            "arn:aws:s3:::logs/user/jane@corp.example",
+        ] {
+            assert_eq!(hide_arn_emails(text, &p), (text.to_string(), 0));
+        }
     }
 }

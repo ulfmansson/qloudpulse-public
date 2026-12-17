@@ -8,8 +8,9 @@ use crate::bundle;
 use crate::callplan::CallPlan;
 use crate::check::Check;
 use crate::collect::{self, OrganizationOutcome, Run};
-use crate::config::{Config, OrganizationConfig};
+use crate::config::{Config, IdAction, OrganizationConfig};
 use crate::deliver::Deliverer;
+use crate::identifiers::hide_arn_emails;
 use crate::log;
 use crate::pseudonym::Pseudonymizer;
 use crate::snapshot::{Snapshot, SnapshotMeta};
@@ -559,10 +560,18 @@ impl Client {
                             missing.bill = Bill::Read;
                             self.at(Phase::Reading("the resources on the bill"));
                             let today = now.to_zoned_datetime(jiff::tz::TimeZone::UTC).date().to_string();
+                            // Without a key nothing can be packed either: `pack` says so.
+                            let pseudonyms = (self.config.identifiers.arn_emails == IdAction::Pseudonymize)
+                                .then(|| Pseudonymizer::load(&self.config.key_file, false).ok())
+                                .flatten();
+                            let packed = |id: &str| match &pseudonyms {
+                                Some(p) => hide_arn_emails(id, p).0,
+                                None => id.to_string(),
+                            };
                             // No account's calls follow from another's answers, so they can go side by side. Within
                             // one they keep qloudpulse's order.
                             failures.extend(run.side_by_side(accounts.len(), |i| {
-                                collect::infra::collect(&run, &accounts[i], &rows, &today)
+                                collect::infra::collect(&run, &accounts[i], &rows, &today, &packed)
                             }));
                         }
                         Err(e) => {
