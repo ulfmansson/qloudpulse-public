@@ -575,11 +575,11 @@ impl Client {
                             missing.bill = Bill::Read;
                             self.at(Phase::Reading("the resources on the bill"));
                             let today = now.to_zoned_datetime(jiff::tz::TimeZone::UTC).date().to_string();
-                            for account in &accounts {
-                                if let Err(e) = collect::infra::collect(&run, account, &rows, &today) {
-                                    failures.push(format!("{} infra: {e:#}", account.id));
-                                }
-                            }
+                            // No account's calls follow from another's answers, so they can go side by side. Within
+                            // one they keep qloudpulse's order.
+                            failures.extend(run.side_by_side(accounts.len(), |i| {
+                                collect::infra::collect(&run, &accounts[i], &rows, &today)
+                            }));
                         }
                         Err(e) => {
                             log::warn(
