@@ -35,6 +35,16 @@ pub struct Account {
     pub credentials: Credentials,
 }
 
+/// A call that failed, retries included.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FailedCall {
+    pub account: String,
+    pub service: String,
+    pub operation: String,
+    /// The AWS error code; `None` when AWS gave no answer, which leaves no record either.
+    pub code: Option<String>,
+}
+
 /// Throttling and server errors are retried this many times before the last answer is recorded.
 const ATTEMPTS: u32 = 6;
 
@@ -57,6 +67,7 @@ pub struct Caller<'a> {
     options: Vec<String>,
     records: Mutex<Vec<Record>>,
     memo: Mutex<HashMap<String, std::result::Result<Vec<Body>, AwsError>>>,
+    failed: Mutex<Vec<FailedCall>>,
     /// Waits between retries; tests set it to zero.
     pub backoff: Duration,
     /// The signing clock; tests fix it.
@@ -74,6 +85,7 @@ impl<'a> Caller<'a> {
             options,
             records: Mutex::new(Vec::new()),
             memo: Mutex::new(HashMap::new()),
+            failed: Mutex::new(Vec::new()),
             backoff: Duration::from_millis(500),
             now: SystemTime::now,
             endpoint: None,
@@ -83,6 +95,21 @@ impl<'a> Caller<'a> {
     /// How many answers are recorded so far.
     pub fn recorded(&self) -> usize {
         self.records.lock().map(|r| r.len()).unwrap_or(0)
+    }
+
+    /// How many calls have failed so far: the mark [`Caller::failed_since`] takes.
+    pub fn failed(&self) -> usize {
+        self.failed.lock().expect("failed calls").len()
+    }
+
+    /// The calls as `account` that failed after `mark`, each once: a repeat answered from memory is not a call.
+    pub fn failed_since(&self, mark: usize, account: &str) -> Vec<FailedCall> {
+        let failed = self.failed.lock().expect("failed calls");
+        failed[mark..]
+            .iter()
+            .filter(|f| f.account == account)
+            .cloned()
+            .collect()
     }
 
     pub fn into_records(self) -> Vec<Record> {
@@ -144,11 +171,21 @@ impl<'a> Caller<'a> {
             return answer.clone().map_err(Into::into);
         }
 
+        let note_failed = |code: Option<&str>| {
+            self.failed.lock().expect("failed calls").push(FailedCall {
+                account: account.id.clone(),
+                service: service.to_string(),
+                operation: operation.to_string(),
+                code: code.map(str::to_string),
+            });
+        };
         let mut pages = Vec::new();
         let mut request = first;
         let mut page = 1;
         let answer = loop {
-            let response = self.send(&request, svc.signing_name(), region, &account.credentials)?;
+            let response = self
+                .send(&request, svc.signing_name(), region, &account.credentials)
+                .inspect_err(|_| note_failed(None))?;
             let body = Body::parse(&response.body);
             let error = error_of(&response, &body);
             let mut records = self.records.lock().expect("records");
@@ -178,6 +215,7 @@ impl<'a> Caller<'a> {
             });
             drop(records);
             if let Some(error) = error {
+                note_failed(Some(&error.code));
                 break Err(error);
             }
             let token = protocol::next_token(op, &body);
@@ -386,6 +424,48 @@ mod tests {
             .unwrap_err();
         assert!(err.to_string().contains("usageMetrics"));
         assert_eq!(transport.calls.load(Ordering::SeqCst), 0);
+    }
+
+    /// Refuses one operation, and gives no answer to any other.
+    struct Failing;
+    impl Transport for Failing {
+        fn send(&self, request: &HttpRequest) -> Result<HttpResponse> {
+            if !String::from_utf8_lossy(&request.body).contains("DescribeVpcs") {
+                bail!("connection refused");
+            }
+            Ok(HttpResponse {
+                status: 400,
+                headers: vec![],
+                body: b"<Response><Errors><Error><Code>ExpiredToken</Code></Error></Errors></Response>".to_vec(),
+            })
+        }
+    }
+
+    #[test]
+    fn a_failed_call_is_noted_once_with_or_without_an_answer() {
+        let mut caller = Caller::new(CallPlan::embedded(), &Failing, vec![]);
+        caller.backoff = Duration::ZERO;
+        let call = |operation| caller.call("x", &account(), "eu-west-1", "ec2", operation, json!({}));
+        call("DescribeVolumes").unwrap_err();
+        let mark = caller.failed();
+        assert_eq!(mark, 1, "once, however often it was tried");
+        call("DescribeVpcs").unwrap_err();
+        call("DescribeVpcs").unwrap_err();
+        call("DescribeVolumes").unwrap_err();
+        let codes: Vec<_> = caller
+            .failed_since(mark, "111122223333")
+            .into_iter()
+            .map(|f| (f.operation, f.code))
+            .collect();
+        assert_eq!(
+            codes,
+            [
+                ("DescribeVpcs".to_string(), Some("ExpiredToken".to_string())),
+                ("DescribeVolumes".to_string(), None),
+            ],
+            "the repeated DescribeVpcs was answered from memory"
+        );
+        assert!(caller.failed_since(0, "444455556666").is_empty());
     }
 
     /// Records the URL and host of what it is sent.

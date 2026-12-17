@@ -477,10 +477,16 @@ Use `run --once` for cron, a systemd timer or a Kubernetes CronJob.
   one off the 6-hour grid.
 - **Accounts and regions are read side by side.** `[run] parallel` (default 8, at most 64) pairs of an account and a
   region are read at the same time, each one's collectors in qloudpulse's order, and ECS for every pair after all the
-  inventory. The bundle is the same as a serial run's; `parallel = 1` reads them one by one. Raise it for an
+  inventory. The daily inventory of the resources on the bill reads that many accounts at the same time, each one's
+  regions in turn. The bill itself is always read page by page, since each page says where the next one starts. The
+  bundle has the same answers as a serial run's; `parallel = 1` reads them one by one. Raise it for an
   organization with many accounts; lower it when the log shows AWS throttling the calls, which are retried.
 - **It keeps its AWS setup the same as on the web**, before each cycle:
   [One AWS setup, here and on the web](#one-aws-setup-here-and-on-the-web).
+- **What could not be read is in the manifest's `failures`**, in the log and in Run history. The daily inventory goes on
+  past a call that fails, and gives one line for each account and error with how many calls it stopped, such as
+  `111122223333 infra: 220 calls failed: ExpiredToken`. A resource that is gone and a setting that does not exist are
+  not failures, and refused access is in [What to change in AWS](#what-to-change-in-aws).
 - **It checks `[[accounts]]` against a qloudpulse without that sync.** With `[deliver.qloudpulse]`, `run` then asks
   which accounts qloudpulse feeds from this source's bundles (`GET /v1/collection-sources/<source id>`, with the
   upload token; the answer is `{"sourceId": …, "accounts": [{"accountId": …, "name": …}]}`). When an admin has moved bundles to an
