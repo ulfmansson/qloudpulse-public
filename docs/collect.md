@@ -383,6 +383,21 @@ action:
 12-digit number, `i-0abc…` becomes `i-` and as many other hex digits. The same ID gets the same pseudonym everywhere,
 inside ARNs and requests too, so the bill and the inventory still join. Both are kept by default.
 
+Email addresses in the ARNs of users, roles and their sessions are pseudonymized by default, wherever the ARN is. The
+bill names them in its resource ids: whoever signs in through IAM Identity Center has a session named by their address,
+as in `arn:aws:sts::111122223333:assumed-role/AWSReservedSSO_…/jane@corp.example`. Only the address is replaced, by the
+`p_…` that the `pseudonymize` action gives the same value in a tag, so it is the same in every bundle. The manifest
+counts them under `redaction.fields`. An address anywhere else is left to your rules, and stops `pack`. To send the
+addresses in ARNs as they are, also when `[scan]` already allows them, keep them here and allow them there:
+
+```toml
+[identifiers]
+arn_emails = "keep"
+
+[scan]
+allow = ["email"]   # or allow_values, for some addresses only
+```
+
 `[[fields]]` rules apply the same actions to any field, matched by the end of its path. The client refuses rules
 for fields qloudpulse prices from, such as instance type, size or engine. When a rule changes a value, for example a
 table name, the change carries into the later requests that name it. Nothing leaks through a request, and
@@ -433,10 +448,14 @@ qloudpulse-collect view-token
   shows up in `git status`, whichever repository a config puts them in. When `init`, `rotate-key` or
   `view-token --create` writes the key or the view token inside a git repository, it says so: check that the
   repository ignores the file, since whoever has the key can reverse every pseudonym.
-- **Scan before packing.** What would leave is scanned, after your rules, for AWS keys, private keys, tokens,
-  passwords and email addresses. `pack` stops while any is left, naming the kind, the count and a masked sample,
-  until a rule redacts it, `[scan] allow` lets it through, or you pass `--allow-findings`. Public IP addresses are
-  reported but never block. In `run`, a stopped pack keeps its raw snapshot so you can look.
+- **Scan before packing.** What would leave is scanned, after your rules, for AWS keys and session tokens, private
+  keys, other tokens, passwords and email addresses. `pack` stops while any is left, naming the kind, the count and a
+  masked sample, until a rule redacts it, `[scan] allow` lets it through, or you pass `--allow-findings`. Public IP
+  addresses are reported but never block. A Secrets Manager secret's ARN is its name and not a finding. In `run`, a
+  stopped pack keeps its raw snapshot so you can look.
+- **No credentials on disk.** Some AWS error answers repeat the request they refuse, with the role's access key and
+  session token in it. Those are taken out before the answer is recorded, so the raw snapshot does not hold them
+  either. The error's code and message stay.
 - **Environment before redaction** (`[environment]`): adds the tag `qloudpulse:environment` from a tag you name, or
   from rules on the `Name` tag, before any rule runs. It is always kept, so `Name` can be pseudonymized and costs
   still group by environment.

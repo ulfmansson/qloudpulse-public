@@ -4,7 +4,7 @@
 
 use crate::collect::Outcome;
 use crate::config::{Config, FieldAction, FieldRule, TagAction, TagDefault, TagReplace, TagRules};
-use crate::identifiers::Identifiers;
+use crate::identifiers::{ARN_EMAILS, Identifiers};
 use crate::pseudonym::Pseudonymizer;
 use crate::record::{Record, dedupe};
 use crate::redact::{Redactor, Stats};
@@ -392,14 +392,18 @@ pub fn redact(
         .into_iter()
         .filter(|r| r.collector != "client")
         .collect();
-    let stats = Redactor::new(config, pseudonyms).records(&mut records);
+    let mut stats = Redactor::new(config, pseudonyms).records(&mut records);
     let mut outcome = outcome.clone();
-    Identifiers {
+    let ids = Identifiers {
         accounts: config.identifiers.account_ids,
         resources: config.identifiers.resource_ids,
+        arn_emails: config.identifiers.arn_emails,
         pseudonyms,
     }
     .apply(&mut records, &mut outcome);
+    if ids.arn_emails > 0 {
+        stats.fields.insert(ARN_EMAILS.into(), ids.arn_emails);
+    }
     (records, stats)
 }
 

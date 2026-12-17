@@ -61,8 +61,9 @@ pub struct Billed {
 }
 
 /// The resources billed in the 7 days to `today` (`billedResources`): per resource the costliest real region
-/// (global only when there is no other), the costliest product; ordered by account and resource id.
-pub fn billed_resources(rows: &[BillRow], today: &str, account: &str) -> Vec<Billed> {
+/// (global only when there is no other), the costliest product; ordered by account and resource id, as `packed` gives
+/// it (see [`collect`]).
+pub fn billed_resources(rows: &[BillRow], today: &str, account: &str, packed: &dyn Fn(&str) -> String) -> Vec<Billed> {
     let from = days_before(today, 7);
     let mut by: BTreeMap<String, Vec<&BillRow>> = BTreeMap::new();
     for r in rows {
@@ -75,7 +76,8 @@ pub fn billed_resources(rows: &[BillRow], today: &str, account: &str) -> Vec<Bil
             by.entry(r.resource_id.clone()).or_default().push(r);
         }
     }
-    by.into_iter()
+    let mut billed: Vec<Billed> = by
+        .into_iter()
         .map(|(resource_id, rs)| {
             let region_of = |r: &BillRow| {
                 if r.region.is_empty() || r.region == GLOBAL {
@@ -99,7 +101,9 @@ pub fn billed_resources(rows: &[BillRow], today: &str, account: &str) -> Vec<Bil
                 resource_id,
             }
         })
-        .collect()
+        .collect();
+    billed.sort_by_cached_key(|b| packed(&b.resource_id));
+    billed
 }
 
 fn region_re() -> &'static Regex {
@@ -1071,9 +1075,18 @@ fn failures(account: &str, failed: &[FailedCall]) -> Vec<String> {
 
 /// One account's infra reads, given the bill's rows. Nothing when the bill shows no region in use. The reads go on
 /// past a call that fails, so what failed is returned, as [`failures`] puts it.
-pub fn collect(run: &Run, account: &Account, rows: &[BillRow], today: &str) -> Vec<String> {
+///
+/// `packed`: a resource id as the bundle will have it. qloudpulse plans these calls again from the bill in the bundle,
+/// and a batch of ARNs is one request: it finds that request only when both put the resources in the same order.
+pub fn collect(
+    run: &Run,
+    account: &Account,
+    rows: &[BillRow],
+    today: &str,
+    packed: &dyn Fn(&str) -> String,
+) -> Vec<String> {
     let mark = run.caller.failed();
-    read(run, account, rows, today);
+    read(run, account, rows, today, packed);
     let lines = failures(&account.id, &run.caller.failed_since(mark, &account.id));
     for line in &lines {
         log::warn("inventory incomplete", &[("error", line.clone())]);
@@ -1081,12 +1094,12 @@ pub fn collect(run: &Run, account: &Account, rows: &[BillRow], today: &str) -> V
     lines
 }
 
-fn read(run: &Run, account: &Account, rows: &[BillRow], today: &str) {
+fn read(run: &Run, account: &Account, rows: &[BillRow], today: &str, packed: &dyn Fn(&str) -> String) {
     let regions = regions_in_use(rows, today, &account.id);
     if regions.is_empty() {
         return;
     }
-    let billed = billed_resources(rows, today, &account.id);
+    let billed = billed_resources(rows, today, &account.id, packed);
     let distributions = call(
         run,
         account,
@@ -1233,7 +1246,7 @@ mod tests {
                 2.0,
             ),
         ];
-        assert!(collect(&run, &account, &rows, "2026-11-21").is_empty());
+        assert!(collect(&run, &account, &rows, "2026-11-21", &str::to_string).is_empty());
         let seen = quiet.0.lock().unwrap().clone();
         let has = |host: &str, what: &str| seen.iter().any(|s| s.starts_with(host) && s.contains(what));
         assert!(has("cloudfront.amazonaws.com", "distribution"));
@@ -1357,7 +1370,7 @@ mod tests {
             ),
         ];
         assert_eq!(regions_in_use(&rows, "2026-11-21", "111122223333"), ["eu-west-1"]);
-        let billed = billed_resources(&rows, "2026-11-21", "111122223333");
+        let billed = billed_resources(&rows, "2026-11-21", "111122223333", &str::to_string);
         let ids: Vec<&str> = billed.iter().map(|b| b.resource_id.as_str()).collect();
         assert_eq!(
             ids,

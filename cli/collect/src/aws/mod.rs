@@ -3,6 +3,7 @@
 
 pub mod caller;
 pub mod credentials;
+pub mod error_answer;
 pub mod protocol;
 pub mod session;
 pub mod sign;

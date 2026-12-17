@@ -1,5 +1,6 @@
 //! Calls an operation through every page, records each page, and answers a repeated identical call from memory.
 
+use super::error_answer::without_credentials;
 use super::protocol::{self, WireRequest};
 use super::session::{RenewalFailed, Session};
 use super::sign::sign_request;
@@ -8,6 +9,7 @@ use crate::body::Body;
 use crate::callplan::CallPlan;
 use crate::record::{Record, RecordedResponse, kept_headers};
 use anyhow::{Result, bail};
+use aws_credential_types::Credentials;
 use serde_json::Value;
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -187,11 +189,16 @@ impl<'a> Caller<'a> {
         let mut request = first;
         let mut page = 1;
         let answer = loop {
-            let response = self
+            let (response, credentials) = self
                 .send(&request, svc.signing_name(), region, &account.credentials)
                 .inspect_err(|e| note_failed(e.is::<RenewalFailed>().then_some(NOT_RENEWED)))?;
             let body = Body::parse(&response.body);
             let error = error_of(&response, &body);
+            let text = String::from_utf8_lossy(&response.body);
+            let recorded = match &error {
+                Some(_) => without_credentials(&text, &body, &credentials),
+                None => text.into_owned(),
+            };
             let mut records = self.records.lock().expect("records");
             if !memo {
                 records.retain(|r| {
@@ -213,7 +220,7 @@ impl<'a> Caller<'a> {
                 response: RecordedResponse {
                     status: response.status,
                     headers: kept_headers(&response.headers),
-                    body: String::from_utf8_lossy(&response.body).into_owned(),
+                    body: recorded,
                 },
                 error_code: error.as_ref().map(|e| e.code.clone()),
             });
@@ -238,7 +245,14 @@ impl<'a> Caller<'a> {
         answer.map_err(Into::into)
     }
 
-    fn send(&self, wire: &WireRequest, signing_name: &str, region: &str, session: &Session) -> Result<HttpResponse> {
+    /// The answer to `wire`, and the credentials it was signed with.
+    fn send(
+        &self,
+        wire: &WireRequest,
+        signing_name: &str,
+        region: &str,
+        session: &Session,
+    ) -> Result<(HttpResponse, Credentials)> {
         let mut attempt = 0;
         loop {
             attempt += 1;
@@ -265,7 +279,7 @@ impl<'a> Caller<'a> {
             let outcome = match session.current(&self.now) {
                 Ok(credentials) => {
                     sign_request(&mut request, &credentials, region, signing_name, (self.now)())?;
-                    self.transport.send(&request)
+                    self.transport.send(&request).map(|response| (response, credentials))
                 }
                 Err(e) if e.lasting() => return Err(e.into()),
                 // AWS did not answer the renewal, which is retried as a request it does not answer is.
@@ -273,7 +287,7 @@ impl<'a> Caller<'a> {
             };
             let retry = match &outcome {
                 Err(_) => true,
-                Ok(r) => {
+                Ok((r, _)) => {
                     r.status == 429
                         || r.status >= 500
                         || error_of(r, &Body::parse(&r.body)).is_some_and(|e| THROTTLING.contains(&e.code.as_str()))
@@ -333,7 +347,6 @@ pub fn error_of(response: &HttpResponse, body: &Body) -> Option<AwsError> {
 mod tests {
     use super::*;
     use crate::aws::credentials::{CredentialSource, Roles};
-    use aws_credential_types::Credentials;
     use serde_json::json;
     use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
@@ -610,6 +623,81 @@ mod tests {
         assert_eq!(
             records[0].request.host, "s3.eu-north-1.amazonaws.com",
             "the record names the AWS host"
+        );
+    }
+
+    /// Counts the `x-amz-content-sha256` headers of what it is sent.
+    struct Hashes(std::sync::Mutex<Vec<usize>>);
+    impl Transport for Hashes {
+        fn send(&self, request: &HttpRequest) -> Result<HttpResponse> {
+            let named = |(k, _): &&(String, String)| k.eq_ignore_ascii_case("x-amz-content-sha256");
+            self.0
+                .lock()
+                .unwrap()
+                .push(request.headers.iter().filter(named).count());
+            Ok(HttpResponse {
+                status: 200,
+                headers: vec![],
+                body: b"<R/>".to_vec(),
+            })
+        }
+    }
+
+    #[test]
+    fn s3_and_s3_control_get_the_body_hash_once() {
+        let hashes = Hashes(std::sync::Mutex::new(vec![]));
+        let caller = Caller::new(CallPlan::embedded(), &hashes, vec![]);
+        for (service, operation, params) in [
+            ("s3", "GetBucketAcl", json!({"Bucket": "logs"})),
+            (
+                "s3control",
+                "GetPublicAccessBlock",
+                json!({"AccountId": "111122223333"}),
+            ),
+        ] {
+            caller
+                .call("x", &account(), "eu-west-1", service, operation, params)
+                .unwrap();
+        }
+        assert_eq!(*hashes.0.lock().unwrap(), [1, 1]);
+    }
+
+    /// Refuses as S3 does, repeating the request with the token it was signed with.
+    struct Repeats;
+    impl Transport for Repeats {
+        fn send(&self, request: &HttpRequest) -> Result<HttpResponse> {
+            let token = request.headers.iter().find(|(k, _)| k == "x-amz-security-token");
+            let token = &token.expect("signed with a session").1;
+            Ok(HttpResponse {
+                status: 403,
+                headers: vec![],
+                body: format!(
+                    "<Error><Code>SignatureDoesNotMatch</Code><Message>No match.</Message><CanonicalRequest>GET\n/\n\n\
+                     x-amz-security-token:{token}\n</CanonicalRequest></Error>"
+                )
+                .into_bytes(),
+            })
+        }
+    }
+
+    #[test]
+    fn a_recorded_error_answer_holds_no_credentials() {
+        let caller = Caller::new(CallPlan::embedded(), &Repeats, vec![]);
+        let mut account = account();
+        let token = "a-made-up-session-token".to_string();
+        account.credentials = Credentials::new("AKID", "secret", Some(token.clone()), None, "test").into();
+        let params = json!({"Bucket": "logs"});
+        let err = caller
+            .call("x", &account, "eu-west-1", "s3", "GetBucketAcl", params)
+            .unwrap_err();
+        assert_eq!(err.downcast_ref::<AwsError>().unwrap().code, "SignatureDoesNotMatch");
+        let record = &caller.into_records()[0];
+        assert_eq!(record.error_code.as_deref(), Some("SignatureDoesNotMatch"));
+        let body = &record.response.body;
+        assert!(!body.contains(&token), "{body}");
+        assert!(
+            body.contains("<Code>SignatureDoesNotMatch</Code><Message>No match.</Message>"),
+            "{body}"
         );
     }
 

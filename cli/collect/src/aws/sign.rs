@@ -5,10 +5,10 @@ use anyhow::{Context, Result};
 use aws_credential_types::Credentials;
 use aws_sigv4::http_request::{PayloadChecksumKind, SignableBody, SignableRequest, SigningSettings, sign};
 use aws_sigv4::sign::v4;
-use sha2::{Digest, Sha256};
 use std::time::SystemTime;
 
-/// Adds the SigV4 headers to `request`. S3 also gets `x-amz-content-sha256`, which it requires.
+/// Adds the SigV4 headers to `request`. S3 also gets `x-amz-content-sha256`, which it requires: signing returns that
+/// header with the others (`XAmzSha256`), so it is not added here too, as S3 refuses a request that holds it twice.
 pub fn sign_request(
     request: &mut HttpRequest,
     credentials: &Credentials,
@@ -21,10 +21,6 @@ pub fn sign_request(
         settings.payload_checksum_kind = PayloadChecksumKind::XAmzSha256;
         settings.uri_path_normalization_mode = aws_sigv4::http_request::UriPathNormalizationMode::Disabled;
         settings.percent_encoding_mode = aws_sigv4::http_request::PercentEncodingMode::Single;
-        request.headers.push((
-            "x-amz-content-sha256".into(),
-            hex::encode(Sha256::digest(&request.body)),
-        ));
     }
     let identity = credentials.clone().into();
     let params = v4::SigningParams::builder()
@@ -75,5 +71,46 @@ mod tests {
         assert!(names.contains(&"authorization"), "{names:?}");
         assert!(names.contains(&"x-amz-date"), "{names:?}");
         assert!(names.contains(&"x-amz-security-token"), "{names:?}");
+    }
+    /// The example `GET` in S3's signing documentation ("Signature Calculations for the Authorization Header"), with
+    /// the signature it gives: a header sent or signed twice gives another one.
+    #[test]
+    fn s3_gets_the_signature_its_documentation_gives() {
+        let mut request = HttpRequest {
+            method: "GET".into(),
+            url: "https://examplebucket.s3.amazonaws.com/test.txt".into(),
+            headers: vec![
+                ("host".into(), "examplebucket.s3.amazonaws.com".into()),
+                ("range".into(), "bytes=0-9".into()),
+            ],
+            body: vec![],
+        };
+        let credentials = Credentials::new(
+            "AKIAIOSFODNN7EXAMPLE",
+            "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
+            None,
+            None,
+            "test",
+        );
+        // 20130524T000000Z
+        let time = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_369_353_600);
+        sign_request(&mut request, &credentials, "us-east-1", "s3", time).unwrap();
+        let all = |name: &str| -> Vec<&str> {
+            let named = request.headers.iter().filter(|(k, _)| k.eq_ignore_ascii_case(name));
+            named.map(|(_, v)| v.as_str()).collect()
+        };
+        assert_eq!(
+            all("x-amz-content-sha256"),
+            ["e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"],
+            "once, with the hash of an empty body"
+        );
+        assert_eq!(
+            all("authorization"),
+            [
+                "AWS4-HMAC-SHA256 Credential=AKIAIOSFODNN7EXAMPLE/20130524/us-east-1/s3/aws4_request, \
+              SignedHeaders=host;range;x-amz-content-sha256;x-amz-date, \
+              Signature=f0e8bdb87c964420e857bd35b5d6ed310bd44f0170aba48dd91039c6036bdb41"
+            ]
+        );
     }
 }
