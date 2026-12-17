@@ -475,13 +475,22 @@ Use `run --once` for cron, a systemd timer or a Kubernetes CronJob.
   and has been delivered and deleted since (`output_dir/.last-packed` names it), as after a restart within the hour,
   `run` collects nothing and only delivers what is still owed. With `--every 6h` the cycle at the start is the only
   one off the 6-hour grid.
-- **The bill and what goes with it are read once a day**: see [The daily part](#the-daily-part).
+- **On a laptop that sleeps**, a cycle that came due meanwhile starts within a minute after it wakes. It collects the
+  last full hour before that; the hours slept through are not made up for.
+- **The bill and what goes with it are read once a day**, also when the machine slept at that hour: see
+  [The daily part](#the-daily-part).
 - **Accounts and regions are read side by side.** `[run] parallel` (default 8, at most 64) pairs of an account and a
   region are read at the same time, each one's collectors in qloudpulse's order, and ECS for every pair after all the
   inventory. The daily inventory of the resources on the bill reads that many accounts at the same time, each one's
   regions in turn. The bill itself is always read page by page, since each page says where the next one starts. The
   bundle has the same answers as a serial run's; `parallel = 1` reads them one by one. Raise it for an
   organization with many accounts; lower it when the log shows AWS throttling the calls, which are retried.
+- **A run may take longer than an hour**, as a daily one with a large bill can. AWS gives a role's session an hour, so
+  the client assumes each role again five minutes before its session ends, the hub before its members, and reads your
+  own credentials anew for it. The roles need no longer session. When one cannot be assumed again, such as after your
+  SSO sign-in ended, the log says `credentials not renewed` or that the sign-in has expired, the run keeps what it has
+  read, and [What to change in AWS](#what-to-change-in-aws) applies. Session keys you set in the environment cannot be
+  renewed: once they end, no role can be assumed again.
 - **It keeps its AWS setup the same as on the web**, before each cycle:
   [One AWS setup, here and on the web](#one-aws-setup-here-and-on-the-web).
 - **What could not be read is in the manifest's `failures`**, in the log and in Run history. The daily inventory goes on
@@ -617,7 +626,8 @@ What to change: https://app.qloudpulse.com/account/offline?company=acme&source=m
   that AWS refuses end it, such as the role of any other account, in `[[accounts]]` or the organization, the forecast, or a call in one service: a run warns, goes on, and [reports it](#what-to-change-in-aws).
 - **Once started it never ends for this.** When one of the same things fails in a later cycle, the client goes on
   with what it can still read, and the cycle is marked: `cycle incomplete` in the log, at level `error`, with what is
-  missing, or `cycle failed` when nothing could be read. In the UI it is red in the status strip and in Run history.
+  missing, or `cycle failed` when nothing could be read. A management account read only in part, since its role could
+  not be assumed again, counts as missing. In the UI it is red in the status strip and in Run history.
   The bill is tried once a day, so the strip keeps saying that it was not read until a daily run reads it.
 - **`run --once` is not checked first**: it is a cycle of its own each time, and should send what it can read. It ends
   with status 1 when the cycle failed, and also when the bundle was packed and delivered without the organization's

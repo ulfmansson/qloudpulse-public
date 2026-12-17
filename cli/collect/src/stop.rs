@@ -59,6 +59,9 @@ impl Stop {
     }
 
     /// Sleeps for `duration`, or less when a stop is asked meanwhile. True when a stop was asked.
+    ///
+    /// The time a machine is suspended may not count (it does not on macOS and Linux), so a wait for a time of day
+    /// sleeps in short steps and reads the clock between them, as `run::wait_until_due` does.
     pub fn sleep(&self, duration: Duration) -> bool {
         let until = Instant::now() + duration;
         let mut asked = self.lock();

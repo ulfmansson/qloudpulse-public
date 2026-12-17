@@ -95,7 +95,7 @@ fn hourly_cycle_collects_redacts_packs_and_verifies() {
     let window = Window::last_full_hour(now);
     let account = Account {
         id: "111122223333".into(),
-        credentials: Credentials::new("AKID", "secret", None, None, "test"),
+        credentials: Credentials::new("AKID", "secret", None, None, "test").into(),
     };
     let phases = std::sync::Mutex::new(Vec::new());
     let tell = |phase| phases.lock().unwrap().push(phase);

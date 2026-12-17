@@ -19,7 +19,7 @@ pub use state::{Options, RunLog, Shared};
 
 use crate::config::Config;
 use crate::log;
-use crate::run::{Client, Phase, Turn, due};
+use crate::run::{Client, Phase, Turn, wait_until_due};
 use anyhow::Result;
 use jiff::Timestamp;
 use state::{Checked, Cycle, Sample, lock};
@@ -84,10 +84,10 @@ where
 }
 
 /// `run --ui`: the UI, and the loop of `run` beside it: a cycle at the start, then one at each aligned time
-/// ([`due`]), until [`crate::stop::STOP`] is asked (at once while it waits, after the running cycle otherwise). Each
-/// cycle after the first syncs the AWS setup with qloudpulse ([`crate::source_setup`]) and reads the config again, so
-/// what the rules editor saves applies from the next one; a config that no longer loads keeps the last good one
-/// running.
+/// ([`crate::run::due`]), until [`crate::stop::STOP`] is asked (at once while it waits, after the running cycle
+/// otherwise). Each cycle after the first syncs the AWS setup with qloudpulse ([`crate::source_setup`]) and reads the
+/// config again, so what the rules editor saves applies from the next one; a config that no longer loads keeps the
+/// last good one running.
 pub fn run_with_ui(config_path: PathBuf, every: Option<u32>, options: Options) -> Result<()> {
     let mut current = Client::open(&config_path, every)?;
     current.pseudonyms()?;
@@ -105,18 +105,14 @@ pub fn run_with_ui(config_path: PathBuf, every: Option<u32>, options: Options) -
     let stop = &crate::stop::STOP;
     let mut last = None;
     while stop.asked().is_none() {
-        let now = Timestamp::now();
-        let next = due(now, last, current.config.run.every_hours, current.config.run.minute);
-        if next > now {
-            {
-                let mut log_ = lock(run);
-                log_.next = Some(next);
-                log_.every_hours = current.config.run.every_hours;
-            }
-            log::info("waiting", &[("next", next.to_string())]);
-            if stop.sleep(std::time::Duration::try_from(next.duration_since(now)).unwrap_or_default()) {
-                break;
-            }
+        let (every_hours, minute) = (current.config.run.every_hours, current.config.run.minute);
+        let stopped = wait_until_due(stop, last, every_hours, minute, |next| {
+            let mut log_ = lock(run);
+            log_.next = Some(next);
+            log_.every_hours = every_hours;
+        });
+        if stopped {
+            break;
         }
         // The window is the last full hour before this moment, however long a sync or a sample makes the cycle wait.
         let started = Timestamp::now();

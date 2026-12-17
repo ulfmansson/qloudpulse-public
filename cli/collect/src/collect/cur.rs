@@ -640,7 +640,7 @@ mod tests {
         let caller = Caller::new(CallPlan::embedded(), &fake, vec![]);
         let account = Account {
             id: "111122223333".into(),
-            credentials: Credentials::new("A", "s", None, None, "t"),
+            credentials: Credentials::new("A", "s", None, None, "t").into(),
         };
         let s = CurSettings {
             region: "eu-west-1".into(),

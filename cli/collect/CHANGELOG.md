@@ -18,6 +18,14 @@ whose section has no date, or while Unreleased still has lines.
   Athena query. The first start after `daily_hour` reads them at once. `run --once` does the same where it finds what
   an earlier one left in `output_dir`; with nothing there, as in a CronJob without a volume, it reads them in
   `daily_hour` alone, as before. [The daily part](../../docs/collect.md#the-daily-part).
+- **A run longer than an hour no longer loses its access to AWS on the way.** Each role was assumed once, as the run
+  started, and AWS ends such a session after an hour. A daily run that took longer went on with credentials that had
+  ended: the inventory behind the bill and the carbon estimate were refused (`ExpiredToken`), and only carbon was
+  among the failures. Every role (`[[accounts]]`, the organization's hub and its members', `[cur]`) is now assumed
+  again five minutes before its session ends, with your credentials as they are then. A role that cannot be assumed
+  again is in the log, the manifest and the report of missing access, as one refused at the start is, and what was
+  read is kept. When it is the management account's, the run is marked `incomplete`. No new IAM action is needed.
+  [Longer than an hour](../../docs/collect.md#every-hour).
 - **The daily inventory behind the bill says what it could not read.** It went on past a call that failed and said
   nothing, so a run with hundreds of calls refused looked complete. The manifest's `failures`, the log and Run history
   now have one line for each account and error with how many calls it stopped, such as
@@ -25,6 +33,9 @@ whose section has no date, or while Unreleased still has lines.
   exist, and access refused, which is in [What to change in AWS](../../docs/collect.md#what-to-change-in-aws).
 - **The daily inventory reads accounts side by side**, as many at a time as `[run] parallel` says, instead of one by
   one. Each account's calls keep their order. [Every hour](../../docs/collect.md#every-hour).
+- **After the machine wakes from sleep, `run` starts a cycle that came due meanwhile within a minute.** It started as
+  much too late as the machine had slept: a laptop asleep from 07:10 to 11:00 ran its 08:05 cycle around 11:55. A
+  system clock that is set while `run` waits is followed too. [Every hour](../../docs/collect.md#every-hour).
 
 ## [0.3.0] - 2026-12-16
 

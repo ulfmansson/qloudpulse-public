@@ -1213,7 +1213,7 @@ mod tests {
         };
         let account = Account {
             id: "111122223333".into(),
-            credentials: Credentials::new("A", "s", None, None, "t"),
+            credentials: Credentials::new("A", "s", None, None, "t").into(),
         };
         let rows = vec![
             row("2026-11-20", "i-0abc", "eu-west-1", "AmazonEC2", 3.0),

@@ -1,11 +1,13 @@
 //! Credentials from the standard AWS chain (environment, profiles, SSO, instance and container roles, web identity),
 //! and roles assumed from them in other accounts. This is AWS's own `aws-config`; nothing here reaches qloudpulse.
 
+use super::session::Session;
 use crate::access::OwnCredentials;
 use anyhow::{Context, Result};
-use aws_config::{BehaviorVersion, Region, SdkConfig};
+use aws_config::{BehaviorVersion, ConfigLoader, Region, SdkConfig};
 use aws_credential_types::Credentials;
 use aws_credential_types::provider::ProvideCredentials;
+use std::sync::{Arc, Mutex};
 
 /// Where credentials come from: the chain and STS ([`CredentialSource::new`]), or a test's stand-in.
 pub trait Roles: Send + Sync {
@@ -17,13 +19,19 @@ pub trait Roles: Send + Sync {
 }
 
 pub struct CredentialSource {
-    roles: Box<dyn Roles>,
+    roles: Arc<dyn Roles>,
 }
 
 /// The real one: the standard chain, and STS through `aws-config`.
 struct Chain {
     runtime: tokio::runtime::Runtime,
+    /// Where and how STS is called.
     config: SdkConfig,
+    /// Reads the environment and the AWS files anew each time it is asked to load.
+    loader: Box<dyn Fn() -> ConfigLoader + Send + Sync>,
+    /// Held while the client's own credentials are read. Roles are renewed side by side, and an SSO sign-in's token
+    /// is refreshed once: the next reader finds the new one in the cache file.
+    reading: Mutex<()>,
 }
 
 impl CredentialSource {
@@ -39,42 +47,56 @@ impl CredentialSource {
                 aws_smithy_http_client::tls::rustls_provider::CryptoMode::AwsLc,
             ))
             .build_https();
-        let mut loader = aws_config::defaults(BehaviorVersion::latest())
-            .region(Region::new(region.to_string()))
-            .http_client(http);
-        if let Some(profile) = profile {
-            loader = loader.profile_name(profile);
-        }
-        let config = runtime.block_on(loader.load());
-        Ok(CredentialSource::from_roles(Box::new(Chain { runtime, config })))
+        let (profile, region) = (profile.map(str::to_string), Region::new(region.to_string()));
+        let loader = move || {
+            let loader = aws_config::defaults(BehaviorVersion::latest())
+                .region(region.clone())
+                .http_client(http.clone());
+            match &profile {
+                Some(profile) => loader.profile_name(profile),
+                None => loader,
+            }
+        };
+        let config = runtime.block_on(loader().load());
+        Ok(CredentialSource::from_roles(Box::new(Chain {
+            runtime,
+            config,
+            loader: Box::new(loader),
+            reading: Mutex::new(()),
+        })))
     }
 
     /// Credentials from `roles` instead of the chain: for tests, which answer without AWS.
     pub fn from_roles(roles: Box<dyn Roles>) -> CredentialSource {
-        CredentialSource { roles }
+        CredentialSource { roles: roles.into() }
     }
 
     /// The chain's own credentials.
-    pub fn ambient(&self) -> Result<Credentials> {
-        self.roles.ambient()
+    pub fn ambient(&self) -> Result<Session> {
+        Session::own(self.roles.clone())
     }
 
     /// Credentials for `role_arn`, assumed with the chain's credentials. The session name shows in CloudTrail.
-    pub fn assume(&self, role_arn: &str, external_id: Option<&str>) -> Result<Credentials> {
-        self.roles.assume(None, role_arn, external_id)
+    pub fn assume(&self, role_arn: &str, external_id: Option<&str>) -> Result<Session> {
+        Session::role(self.roles.clone(), None, role_arn, external_id)
     }
 
     /// Credentials for `role_arn`, assumed with `from`: a member account's role, from the organization's hub role.
-    /// A chained session lasts at most an hour, which one cycle does not reach.
-    pub fn assume_from(&self, from: &Credentials, role_arn: &str) -> Result<Credentials> {
-        self.roles.assume(Some(from), role_arn, None)
+    /// AWS ends a chained session after an hour at most, whatever the role allows, and a daily cycle can take longer:
+    /// the [`Session`] assumes the role again in time, from the hub's session, which is renewed first when it has to be.
+    pub fn assume_from(&self, from: &Session, role_arn: &str) -> Result<Session> {
+        Session::role(self.roles.clone(), Some(from.clone()), role_arn, None)
     }
 }
 
 impl Roles for Chain {
     fn ambient(&self) -> Result<Credentials> {
+        let _reading = self.reading.lock().unwrap_or_else(|e| e.into_inner());
+        // A new chain each time: one that has been read from keeps what the AWS files held then, so a profile whose
+        // keys were replaced since would go on giving the old ones.
         let provider = self
-            .config
+            .runtime
+            .block_on((self.loader)().load())
             .credentials_provider()
             .context("no AWS credentials found in the standard chain")
             .context(OwnCredentials)?;
