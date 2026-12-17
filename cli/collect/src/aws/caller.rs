@@ -1,13 +1,13 @@
 //! Calls an operation through every page, records each page, and answers a repeated identical call from memory.
 
 use super::protocol::{self, WireRequest};
+use super::session::{RenewalFailed, Session};
 use super::sign::sign_request;
 use super::transport::{HttpRequest, HttpResponse, Transport};
 use crate::body::Body;
 use crate::callplan::CallPlan;
 use crate::record::{Record, RecordedResponse, kept_headers};
 use anyhow::{Result, bail};
-use aws_credential_types::Credentials;
 use serde_json::Value;
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -32,8 +32,12 @@ impl std::error::Error for AwsError {}
 #[derive(Clone)]
 pub struct Account {
     pub id: String,
-    pub credentials: Credentials,
+    /// Asked for the credentials each time a request is signed, so that a run longer than they last goes on.
+    pub credentials: Session,
 }
+
+/// What [`FailedCall::code`] says of a call there were no credentials for.
+pub const NOT_RENEWED: &str = "credentials not renewed";
 
 /// A call that failed, retries included.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -41,7 +45,7 @@ pub struct FailedCall {
     pub account: String,
     pub service: String,
     pub operation: String,
-    /// The AWS error code; `None` when AWS gave no answer, which leaves no record either.
+    /// The AWS error code, or [`NOT_RENEWED`]; `None` when AWS gave no answer. Those two leave no record either.
     pub code: Option<String>,
 }
 
@@ -185,7 +189,7 @@ impl<'a> Caller<'a> {
         let answer = loop {
             let response = self
                 .send(&request, svc.signing_name(), region, &account.credentials)
-                .inspect_err(|_| note_failed(None))?;
+                .inspect_err(|e| note_failed(e.is::<RenewalFailed>().then_some(NOT_RENEWED)))?;
             let body = Body::parse(&response.body);
             let error = error_of(&response, &body);
             let mut records = self.records.lock().expect("records");
@@ -234,13 +238,7 @@ impl<'a> Caller<'a> {
         answer.map_err(Into::into)
     }
 
-    fn send(
-        &self,
-        wire: &WireRequest,
-        signing_name: &str,
-        region: &str,
-        credentials: &Credentials,
-    ) -> Result<HttpResponse> {
+    fn send(&self, wire: &WireRequest, signing_name: &str, region: &str, session: &Session) -> Result<HttpResponse> {
         let mut attempt = 0;
         loop {
             attempt += 1;
@@ -264,8 +262,15 @@ impl<'a> Caller<'a> {
                 body: wire.body.clone().into_bytes(),
             };
             request.headers.push(("host".into(), host));
-            sign_request(&mut request, credentials, region, signing_name, (self.now)())?;
-            let outcome = self.transport.send(&request);
+            let outcome = match session.current(&self.now) {
+                Ok(credentials) => {
+                    sign_request(&mut request, &credentials, region, signing_name, (self.now)())?;
+                    self.transport.send(&request)
+                }
+                Err(e) if e.lasting() => return Err(e.into()),
+                // AWS did not answer the renewal, which is retried as a request it does not answer is.
+                Err(e) => Err(e.into()),
+            };
             let retry = match &outcome {
                 Err(_) => true,
                 Ok(r) => {
@@ -327,8 +332,10 @@ pub fn error_of(response: &HttpResponse, body: &Body) -> Option<AwsError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::aws::credentials::{CredentialSource, Roles};
+    use aws_credential_types::Credentials;
     use serde_json::json;
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
     /// Answers DescribeVolumes in two pages, throttling the first try.
     struct Pages {
@@ -362,7 +369,7 @@ mod tests {
     fn account() -> Account {
         Account {
             id: "111122223333".into(),
-            credentials: Credentials::new("AKID", "secret", None, None, "test"),
+            credentials: Credentials::new("AKID", "secret", None, None, "test").into(),
         }
     }
 
@@ -406,6 +413,86 @@ mod tests {
         assert_eq!(
             records[0].response.headers,
             vec![("content-type".to_string(), "text/xml".to_string())]
+        );
+    }
+
+    /// The seconds since [`LONG_AGO`] by [`slow`]: two each time it is read, and 70 minutes for an answer of [`Slow`].
+    static SECONDS: AtomicU64 = AtomicU64::new(0);
+    const LONG_AGO: Duration = Duration::from_secs(1_700_000_000);
+
+    fn slow() -> SystemTime {
+        SystemTime::UNIX_EPOCH + LONG_AGO + Duration::from_secs(SECONDS.fetch_add(2, Ordering::SeqCst))
+    }
+
+    /// DescribeVolumes in two pages, throttling the first try of each, 70 minutes an answer. Keeps who signed.
+    struct Slow(Mutex<Vec<String>>);
+
+    impl Transport for Slow {
+        fn send(&self, request: &HttpRequest) -> Result<HttpResponse> {
+            let (_, by) = request.headers.iter().find(|(k, _)| k == "authorization").unwrap();
+            let key = by
+                .split("Credential=")
+                .nth(1)
+                .and_then(|c| c.split('/').next())
+                .unwrap();
+            let mut seen = self.0.lock().unwrap();
+            seen.push(key.to_string());
+            SECONDS.fetch_add(70 * 60, Ordering::SeqCst);
+            let (status, body) = match seen.len() {
+                1 | 3 => (
+                    503,
+                    "<Response><Errors><Error><Code>RequestLimitExceeded</Code></Error></Errors></Response>",
+                ),
+                2 => (200, "<R><volumeSet/><nextToken>p2</nextToken></R>"),
+                _ => (200, "<R><volumeSet/></R>"),
+            };
+            Ok(HttpResponse {
+                status,
+                headers: vec![],
+                body: body.into(),
+            })
+        }
+    }
+
+    /// Hour-long sessions by [`slow`], `key1`, `key2` and on. The third is asked for while the network is down, once.
+    struct Hourly(AtomicUsize);
+
+    impl Roles for Hourly {
+        fn ambient(&self) -> Result<Credentials> {
+            bail!("not asked for")
+        }
+
+        fn assume(&self, _: Option<&Credentials>, _: &str, _: Option<&str>) -> Result<Credentials> {
+            let n = self.0.fetch_add(1, Ordering::SeqCst) + 1;
+            if n == 3 {
+                bail!("dispatch failure");
+            }
+            let end = slow() + Duration::from_secs(3600);
+            Ok(Credentials::new(format!("key{n}"), "s", None, Some(end), "fake"))
+        }
+    }
+
+    #[test]
+    fn every_page_and_retry_is_signed_with_the_credentials_of_its_moment() {
+        let transport = Slow(Mutex::new(vec![]));
+        let mut caller = Caller::new(CallPlan::embedded(), &transport, vec![]);
+        caller.backoff = Duration::ZERO;
+        caller.now = slow;
+        let source = CredentialSource::from_roles(Box::new(Hourly(AtomicUsize::new(0))));
+        let account = Account {
+            id: "111122223333".into(),
+            credentials: source
+                .assume("arn:aws:iam::111122223333:role/qloudpulse-collect", None)
+                .unwrap(),
+        };
+        let pages = caller
+            .call("x", &account, "eu-west-1", "ec2", "DescribeVolumes", json!({}))
+            .unwrap();
+        assert_eq!(pages.len(), 2);
+        assert_eq!(
+            *transport.0.lock().unwrap(),
+            ["key1", "key2", "key4", "key5"],
+            "70 minutes apart, so never twice the same; the renewal the network lost was tried again"
         );
     }
 

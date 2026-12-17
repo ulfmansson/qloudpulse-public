@@ -10,12 +10,12 @@
 use crate::access::{Access, Cause, Kind, Problem, Purpose, cause};
 use crate::aws::Caller;
 use crate::aws::caller::Account;
+use crate::aws::session::Session;
 use crate::callplan::CallPlan;
 use crate::collect;
 use crate::log;
 use crate::run::Client;
 use anyhow::Result;
-use aws_credential_types::Credentials;
 use jiff::Timestamp;
 use std::collections::BTreeMap;
 use std::time::Duration;
@@ -160,13 +160,7 @@ impl Check<'_> {
         }
     }
 
-    fn assumed(
-        &mut self,
-        purpose: Purpose,
-        role: &str,
-        credentials: Result<Credentials>,
-        own: bool,
-    ) -> Option<Credentials> {
+    fn assumed(&mut self, purpose: Purpose, role: &str, credentials: Result<Session>, own: bool) -> Option<Session> {
         match credentials {
             Ok(credentials) => Some(credentials),
             Err(e) => {
@@ -327,6 +321,7 @@ mod tests {
     use crate::aws::{HttpRequest, HttpResponse, Transport};
     use crate::run::{Bill, Turn};
     use anyhow::{anyhow, bail};
+    use aws_credential_types::Credentials;
     use std::sync::{Arc, Mutex};
 
     const MANAGEMENT: &str = "111122223333";

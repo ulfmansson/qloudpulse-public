@@ -10,6 +10,14 @@ whose section has no date, or while Unreleased still has lines.
 
 ## [Unreleased]
 
+- **A run longer than an hour no longer loses its access to AWS on the way.** Each role was assumed once, as the run
+  started, and AWS ends such a session after an hour. A daily run that took longer went on with credentials that had
+  ended: the inventory behind the bill and the carbon estimate were refused (`ExpiredToken`), and only carbon was
+  among the failures. Every role (`[[accounts]]`, the organization's hub and its members', `[cur]`) is now assumed
+  again five minutes before its session ends, with your credentials as they are then. A role that cannot be assumed
+  again is in the log, the manifest and the report of missing access, as one refused at the start is, and what was
+  read is kept. When it is the management account's, the run is marked `incomplete`. No new IAM action is needed.
+  [Longer than an hour](../../docs/collect.md#every-hour).
 - **The daily inventory behind the bill says what it could not read.** It went on past a call that failed and said
   nothing, so a run with hundreds of calls refused looked complete. The manifest's `failures`, the log and Run history
   now have one line for each account and error with how many calls it stopped, such as

@@ -12,6 +12,7 @@ pub mod infra;
 
 use crate::aws::Caller;
 use crate::aws::caller::{Account, AwsError};
+use crate::aws::session::Session;
 use crate::body::Body;
 use crate::log;
 use crate::run::Phase;
@@ -223,21 +224,12 @@ impl Run<'_> {
 }
 
 /// The client's own planning: the account its credentials belong to. Never replayed, so recorded as `client`.
-pub fn caller_account(
-    caller: &Caller,
-    credentials: &aws_credential_types::Credentials,
-    region: &str,
-) -> Result<String> {
+pub fn caller_account(caller: &Caller, credentials: &Session, region: &str) -> Result<String> {
     caller_identity(caller, credentials, region, "Account")
 }
 
 /// One field of `GetCallerIdentity`'s answer: `Account` or `Arn`.
-pub fn caller_identity(
-    caller: &Caller,
-    credentials: &aws_credential_types::Credentials,
-    region: &str,
-    field: &str,
-) -> Result<String> {
+pub fn caller_identity(caller: &Caller, credentials: &Session, region: &str, field: &str) -> Result<String> {
     let probe = Account {
         id: "self".into(),
         credentials: credentials.clone(),
@@ -348,7 +340,7 @@ mod tests {
         (0..n)
             .map(|i| Account {
                 id: format!("{i}"),
-                credentials: Credentials::new("A", "s", None, None, "t"),
+                credentials: Credentials::new("A", "s", None, None, "t").into(),
             })
             .collect()
     }

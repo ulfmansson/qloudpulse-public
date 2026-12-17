@@ -253,7 +253,8 @@ impl Deliverer<'_> {
                 let credentials = self
                     .credentials
                     .context("S3 delivery needs AWS credentials")?
-                    .ambient()?;
+                    .ambient()?
+                    .current(&std::time::SystemTime::now)?;
                 s3::put(self.transport, s3, &credentials, name, &bytes)
             }
             "qloudpulse" => {

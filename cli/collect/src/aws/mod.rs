@@ -4,6 +4,7 @@
 pub mod caller;
 pub mod credentials;
 pub mod protocol;
+pub mod session;
 pub mod sign;
 pub mod transport;
 
