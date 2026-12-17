@@ -17,6 +17,7 @@ pub mod check;
 pub mod collect;
 pub mod config;
 pub mod config_file;
+pub mod daily;
 pub mod deliver;
 pub mod derive;
 pub mod encrypt;

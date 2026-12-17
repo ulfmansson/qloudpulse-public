@@ -824,6 +824,24 @@ mod tests {
     }
 
     #[test]
+    fn the_checklist_says_from_when_the_bill_is_read() {
+        let (s, app) = under_run();
+        let config = format!(
+            "source_id = \"main\"\n[[accounts]]\nid = \"{A}\"\nrole_arn = \"arn:aws:iam::{A}:role/reader\"\n\
+             [cur]\naccount = \"{A}\"\n[run]\ndaily_hour = 20\n"
+        );
+        std::fs::write(&s.config_path, config).unwrap();
+        let says = |text: &str| {
+            let p = page(&s, &app, "/accounts/setup?step=6");
+            assert!(p.contains(text), "{p}");
+        };
+        says("Read by the first run from 20:00 UTC on.");
+        // `run --every 6h --ui`: none starts after 18:00.
+        super::super::state::lock(s.run.as_ref().unwrap()).every_hours = 6;
+        says("Read by the first run from 18:00 UTC on.");
+    }
+
+    #[test]
     fn the_status_strip_says_where_a_cycle_is_and_how_the_last_went() {
         use super::super::state::{Cycle, lock};
         use crate::run::Phase;

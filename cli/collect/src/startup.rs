@@ -734,7 +734,11 @@ mod tests {
             Turn::Packed(_)
         ));
         assert!(client.missing().lines().is_empty());
-        assert_eq!(client.missing().bill, Bill::NotDue);
+        assert_eq!(
+            client.missing().bill,
+            Bill::Read,
+            "the first start after the daily hour"
+        );
 
         // The management account's role is taken away: the member is still read and the bundle packed.
         world.set(|s| s.refused = vec![READER]);

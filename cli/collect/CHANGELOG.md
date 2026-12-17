@@ -10,6 +10,15 @@ whose section has no date, or while Unreleased still has lines.
 
 ## [Unreleased]
 
+- **`run` reads the bill once a day whenever the machine is awake**, with the inventory behind it, the forecast,
+  carbon and the spot price history. Only a cycle that started in the hour `[run] daily_hour` read them, so a laptop
+  asleep at that hour sent none that day, and `every_hours = 6` with `daily_hour = 7` never did. Now the first cycle at
+  or after `daily_hour` on a UTC day reads them, or the day's last cycle when `every_hours` starts none that late.
+  `output_dir/.last-daily` notes it. A bill that AWS refuses still waits for the next day, since each try may cost an
+  Athena query. The first start after `daily_hour` reads them at once. `run --once` does the same where it finds what
+  an earlier one left in `output_dir`; with nothing there, as in a CronJob without a volume, it reads them in
+  `daily_hour` alone, as before. [The daily part](../../docs/collect.md#the-daily-part).
+
 ## [0.3.0] - 2026-12-16
 
 - **The AWS setup is one, in the config and on the web, and is kept the same**: which accounts are read, through which

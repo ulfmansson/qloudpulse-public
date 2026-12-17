@@ -1219,12 +1219,20 @@ fn checklist(s: &Shared, config: &Config, company: &str, sends: bool) -> Vec<Lin
         });
     }
     out.push(match &config.cur {
-        Some(_) => line(
-            "Bill",
-            "",
-            "Once a day",
-            &format!("Read at {:02} UTC.", config.run.daily_hour),
-        ),
+        Some(_) => {
+            // `run --every` wins over the file.
+            let mut run = config.run.clone();
+            if let Some(r) = &s.run {
+                run.every_hours = lock(r).every_hours;
+            }
+            let from = run.daily_from();
+            line(
+                "Bill",
+                "",
+                "Once a day",
+                &format!("Read by the first run from {from:02}:00 UTC on."),
+            )
+        }
         None => line("Bill", "", "Not set up", "Costs are missing without it."),
     });
     out
