@@ -479,6 +479,12 @@ Use `run --once` for cron, a systemd timer or a Kubernetes CronJob.
   region are read at the same time, each one's collectors in qloudpulse's order, and ECS for every pair after all the
   inventory. The bundle is the same as a serial run's; `parallel = 1` reads them one by one. Raise it for an
   organization with many accounts; lower it when the log shows AWS throttling the calls, which are retried.
+- **A run may take longer than an hour**, as a daily one with a large bill can. AWS gives a role's session an hour, so
+  the client assumes each role again five minutes before its session ends, the hub before its members, and reads your
+  own credentials anew for it. The roles need no longer session. When one cannot be assumed again, such as after your
+  SSO sign-in ended, the log says `credentials not renewed` or that the sign-in has expired, the run keeps what it has
+  read, and [What to change in AWS](#what-to-change-in-aws) applies. Session keys you set in the environment cannot be
+  renewed: once they end, no role can be assumed again.
 - **It keeps its AWS setup the same as on the web**, before each cycle:
   [One AWS setup, here and on the web](#one-aws-setup-here-and-on-the-web).
 - **It checks `[[accounts]]` against a qloudpulse without that sync.** With `[deliver.qloudpulse]`, `run` then asks
@@ -587,7 +593,8 @@ What to change: https://app.qloudpulse.com/account/offline?company=acme&source=m
   that AWS refuses end it, such as the role of any other account, in `[[accounts]]` or the organization, the forecast, or a call in one service: a run warns, goes on, and [reports it](#what-to-change-in-aws).
 - **Once started it never ends for this.** When one of the same things fails in a later cycle, the client goes on
   with what it can still read, and the cycle is marked: `cycle incomplete` in the log, at level `error`, with what is
-  missing, or `cycle failed` when nothing could be read. In the UI it is red in the status strip and in Run history.
+  missing, or `cycle failed` when nothing could be read. A management account read only in part, since its role could
+  not be assumed again, counts as missing. In the UI it is red in the status strip and in Run history.
   The bill is tried once a day, so the strip keeps saying that it was not read until a daily run reads it.
 - **`run --once` is not checked first**: it is a cycle of its own each time, and should send what it can read. It ends
   with status 1 when the cycle failed, and also when the bundle was packed and delivered without the organization's

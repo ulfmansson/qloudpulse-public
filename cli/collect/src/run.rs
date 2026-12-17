@@ -535,6 +535,7 @@ impl Client {
             ],
         );
         let mut outcome = run.collect(&accounts, &regions);
+        let mut bill_payer = None;
         if daily && let Some(c) = &self.config.cur {
             match self.payer(c, &accounts, hub.as_ref()) {
                 Err(e) => {
@@ -549,6 +550,7 @@ impl Client {
                         None if !accounts.iter().any(|a| a.id == payer.id) => access.hub.clone(),
                         None => access.roles.get(&payer.id).cloned(),
                     };
+                    bill_payer = Some(payer.clone());
                     self.at(Phase::Reading("the bill"));
                     match self.read_bill(caller, c, &payer, now) {
                         Ok((cur, rows)) => {
@@ -589,6 +591,18 @@ impl Client {
                 }
             }
         }
+        let sessions = hub.iter().map(|a| (Purpose::Organization, a));
+        let sessions = sessions.chain(accounts.iter().map(|a| (Purpose::Account, a)));
+        let sessions = sessions.chain(bill_payer.iter().map(|a| (Purpose::Bill, a)));
+        failures.extend(self.not_renewed(sessions, access));
+        if let Some(org) = &self.config.organization
+            && let Some(account) = accounts.iter().find(|a| a.id == org.management_account())
+            && let Some(lost) = account.credentials.lost()
+        {
+            missing
+                .accounts
+                .push(format!("the management account {}, in part: {lost}", account.id));
+        }
         outcome.failures.splice(0..0, failures);
         outcome.organization = organization;
         self.set_missing(missing);
@@ -599,6 +613,62 @@ impl Client {
             collected_at: now,
             outcome,
         })
+    }
+
+    /// Notes each role among `sessions` that ended while the run went on and could not be assumed again, once, as
+    /// [`Client::reach`] notes one that could not be assumed at all. One line for each, for the manifest: the
+    /// collectors pass over the errors of many calls, so the calls that went without are not all in there.
+    fn not_renewed<'a>(
+        &self,
+        sessions: impl Iterator<Item = (Purpose, &'a Account)>,
+        access: &mut Access,
+    ) -> Vec<String> {
+        let profile = self.config.profile.as_deref();
+        let mut lines = Vec::new();
+        let mut told = std::collections::BTreeSet::new();
+        let mut no_credentials = false;
+        for (purpose, account) in sessions {
+            let Some(lost) = account.credentials.lost() else {
+                continue;
+            };
+            if !told.insert(lost.role.clone()) {
+                continue;
+            }
+            let (role, own) = (lost.role.clone(), lost.own);
+            let e = anyhow::Error::from(lost);
+            // A member waits for the hub, so the role may be in another account than the one read.
+            let id = role.as_deref().and_then(crate::access::role_account);
+            let id = id.unwrap_or_else(|| account.id.clone());
+            lines.push(format!("{id}: {e:#}"));
+            let words = match &role {
+                Some(role) => access.not_assumed(purpose, role, &e, own, profile),
+                None => access.own_failed(&e, profile),
+            };
+            if let Some(words) = words {
+                if !no_credentials {
+                    Self::no_credentials(access, &words, &e);
+                    no_credentials = true;
+                }
+                continue;
+            }
+            let what = match (&role, purpose) {
+                (None, _) => "the AWS credentials could not be read again",
+                (_, Purpose::Organization) => "the organization's hub role could not be assumed again",
+                (_, Purpose::Account) => "the account's role could not be assumed again",
+                (_, Purpose::Bill) => "the bill's role could not be assumed again",
+            };
+            let mut fields = vec![("account", id.clone())];
+            fields.extend(role.clone().map(|r| ("role", r)));
+            let failure = Failure {
+                what: what.into(),
+                account: Some(id),
+                error: format!("{e:#}"),
+                refused: role.is_some() && cause(&e, own, profile) == Cause::Refused,
+                role,
+            };
+            Self::failed(access, "credentials not renewed", &fields, failure);
+        }
+        lines
     }
 
     /// The payer account's credentials: the `[cur]` role when set, else the payer among the accounts read, else the

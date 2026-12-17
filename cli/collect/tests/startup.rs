@@ -7,7 +7,6 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
-#[cfg(feature = "upload")]
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -195,6 +194,60 @@ fn with_the_access_the_loop_starts() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().canonicalize().unwrap();
     starts(client(&root, &aws(false)).arg("run"));
+}
+
+/// A session that has ended by the time it is used is asked for again, with the keys the profile holds by then.
+#[test]
+fn a_role_is_assumed_again_with_the_credentials_of_that_moment() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let keys = root.join("credentials");
+    let write = move |key: &str| {
+        let text = format!("[default]\naws_access_key_id = {key}\naws_secret_access_key = s\n");
+        std::fs::write(&keys, text).unwrap();
+    };
+    write("first");
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = format!("http://{}", listener.local_addr().unwrap());
+    let signed = Arc::new(Mutex::new(vec![]));
+    let log = signed.clone();
+    std::thread::spawn(move || {
+        for stream in listener.incoming().map_while(Result::ok) {
+            let mut reader = BufReader::new(stream);
+            let Some((head, body)) = request(&mut reader) else {
+                continue;
+            };
+            let key = head.split("credential=").nth(1).and_then(|c| c.split('/').next());
+            let key = key.unwrap_or_default().to_string();
+            let answer = if body.contains("Action=AssumeRole") {
+                let (session, end) = match key.as_str() {
+                    "first" => ("ended", 2000),
+                    _ => ("lasting", 2099),
+                };
+                write("second");
+                format!(
+                    "<AssumeRoleResponse><AssumeRoleResult><Credentials><AccessKeyId>{session}</AccessKeyId>\
+                     <SecretAccessKey>s</SecretAccessKey><SessionToken>t</SessionToken>\
+                     <Expiration>{end}-01-01T00:00:00Z</Expiration></Credentials></AssumeRoleResult>\
+                     </AssumeRoleResponse>"
+                )
+            } else {
+                r#"{"Accounts":[{"Id":"111122223333","State":"ACTIVE"}]}"#.to_string()
+            };
+            log.lock().unwrap().push(key);
+            respond(&mut reader, 200, &answer);
+        }
+    });
+    let Output { status, stdout, stderr } = client(&root, &address)
+        .env_remove("AWS_ACCESS_KEY_ID")
+        .env_remove("AWS_SECRET_ACCESS_KEY")
+        .env("AWS_SHARED_CREDENTIALS_FILE", root.join("credentials"))
+        .arg("check")
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&stdout) + String::from_utf8_lossy(&stderr);
+    assert_eq!(status.code(), Some(0), "{said}");
+    assert_eq!(*signed.lock().unwrap(), ["first", "second", "lasting"], "{said}");
 }
 
 #[cfg(feature = "upload")]

@@ -148,7 +148,7 @@ mod tests {
         let caller = Caller::new(CallPlan::embedded(), &fake, vec!["forecast".into()]);
         let payer = Account {
             id: "111122223333".into(),
-            credentials: Credentials::new("A", "s", None, None, "t"),
+            credentials: Credentials::new("A", "s", None, None, "t").into(),
         };
         let out = collect(&caller, &payer, "2026-11-21T09:00:00Z".parse().unwrap(), 80).unwrap();
         assert_eq!(out.accounts, 2);
@@ -173,7 +173,7 @@ mod tests {
         let caller = Caller::new(CallPlan::embedded(), &fake, vec![]);
         let payer = Account {
             id: "111122223333".into(),
-            credentials: Credentials::new("A", "s", None, None, "t"),
+            credentials: Credentials::new("A", "s", None, None, "t").into(),
         };
         assert!(collect(&caller, &payer, "2026-11-21T09:00:00Z".parse().unwrap(), 80).is_err());
         assert!(
