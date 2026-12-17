@@ -344,7 +344,7 @@ A bundle is plain text, so `tar -xzf` and `jq` work on it:
 
 ## The bill
 
-With `[cur]` set, the run at `daily_hour` also reads the bill: the same Athena SQL qloudpulse runs, over your CUR 2.0
+With `[cur]` set, `run` also reads the bill [once a day](#the-daily-part): the same Athena SQL qloudpulse runs, over your CUR 2.0
 table in the payer account, for the previous and the current month (`periods_back`). Only the query results are
 recorded, never the CUR files: about one row per day, account, product, resource and usage type.
 
@@ -356,8 +356,8 @@ The role needs the following besides what `policy` prints. `run` checks all but 
 
 `scope_tag_keys` must be the scope tag keys you set in qloudpulse: they are columns in the query, and qloudpulse's
 replay matches the query text. The bill's tag columns (`Name`, the EKS cluster tags and your scope keys) follow your
-tag rules like tags anywhere else; a dropped value is left empty. Use `collect --daily` to read the bill outside the
-daily hour.
+tag rules like tags anywhere else; a dropped value is left empty. Use `collect --daily` to read the bill at any
+time, into a raw snapshot: `collect` alone reads it in the hour `daily_hour` only.
 
 ## Forecast and carbon
 
@@ -496,6 +496,8 @@ Use `run --once` for cron, a systemd timer or a Kubernetes CronJob.
   one off the 6-hour grid.
 - **On a laptop that sleeps**, a cycle that came due meanwhile starts within a minute after it wakes. It collects the
   last full hour before that; the hours slept through are not made up for.
+- **The bill and what goes with it are read once a day**, also when the machine slept at that hour: see
+  [The daily part](#the-daily-part).
 - **Accounts and regions are read side by side.** `[run] parallel` (default 8, at most 64) pairs of an account and a
   region are read at the same time, each one's collectors in qloudpulse's order, and ECS for every pair after all the
   inventory. The daily inventory of the resources on the bill reads that many accounts at the same time, each one's
@@ -525,6 +527,29 @@ Use `run --once` for cron, a systemd timer or a Kubernetes CronJob.
   added by bundle while every fed one is read, a source that feeds nothing yet, `[organization]`, a config that reads
   its credentials' own account, and a qloudpulse that does not answer (404 from one built before the check) are not
   asked about, and nothing here ever stops the run.
+
+### The daily part
+
+The bill, the inventory of the resources on it, the forecast, carbon and the 90-day spot price history are read once
+a UTC day, by the first cycle that starts at `[run] daily_hour` (UTC, default 0) or after it. A laptop that was asleep
+at that hour reads them in its first cycle after it wakes. When `every_hours` starts no cycle that late, the day's last
+one reads them: with `every_hours = 6` and `daily_hour = 20` that is the cycle at 18:05. `output_dir/.last-daily` holds
+the day and whether it is done.
+
+- **A day is done once a cycle has got through the daily part and kept what AWS answered, whatever AWS refused.** Each
+  try of the bill may cost an Athena query, so a bill that AWS refuses, or a connection that drops on the way, is tried
+  again the next day. The bill then covers the missed day too, as it always holds this month and the one before.
+- **It is not done when the cycle could read no account at all**, as without a network or with an expired sign-in. No
+  query was started, so the next cycle tries again.
+- **A client that is killed in the middle** tries again as it starts, at most three times a day. Then the log says
+  `daily part given up until tomorrow`.
+- **The first start** reads the daily part at once when `daily_hour` has passed, and waits for it when it has not. A day
+  that ended without a daily part is not made up for before the next `daily_hour`.
+- **To read it again the same day**, such as after you changed a role, delete `output_dir/.last-daily`: the next cycle
+  that collects reads it, at the price of the query.
+- **`run --once` needs `output_dir` to last** to know what the day has had. With nothing there from an earlier run, as in
+  a CronJob whose pod has no volume, it reads the daily part only in the hour `daily_hour`: it would pay for the bill
+  every hour otherwise. `run` in a pod without a volume reads it again each time the pod is replaced.
 
 ### One AWS setup, here and on the web
 
@@ -626,7 +651,7 @@ What to change: https://app.qloudpulse.com/account/offline?company=acme&source=m
 - **`run --once` is not checked first**: it is a cycle of its own each time, and should send what it can read. It ends
   with status 1 when the cycle failed, and also when the bundle was packed and delivered without the organization's
   listing, the management account or the bill, which it names. Keep a CronJob from running it again for that
-  (`backoffLimit: 0`): each try reads everything anew, the bill included.
+  (`backoffLimit: 0`): each try reads everything anew, and the bill too when the pod has no volume.
 
 ### What to change in AWS
 
