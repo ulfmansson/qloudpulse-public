@@ -475,6 +475,8 @@ Use `run --once` for cron, a systemd timer or a Kubernetes CronJob.
   and has been delivered and deleted since (`output_dir/.last-packed` names it), as after a restart within the hour,
   `run` collects nothing and only delivers what is still owed. With `--every 6h` the cycle at the start is the only
   one off the 6-hour grid.
+- **On a laptop that sleeps**, a cycle that came due meanwhile starts within a minute after it wakes. It collects the
+  last full hour before that; the hours slept through are not made up for.
 - **Accounts and regions are read side by side.** `[run] parallel` (default 8, at most 64) pairs of an account and a
   region are read at the same time, each one's collectors in qloudpulse's order, and ECS for every pair after all the
   inventory. The daily inventory of the resources on the bill reads that many accounts at the same time, each one's
