@@ -64,7 +64,7 @@ pub enum Cause {
 }
 
 /// The codes AWS refuses a call with for want of a permission.
-const REFUSED: &[&str] = &["AccessDenied", "AccessDeniedException", "UnauthorizedOperation"];
+pub(crate) const REFUSED: &[&str] = &["AccessDenied", "AccessDeniedException", "UnauthorizedOperation"];
 
 /// Whether `e` or one of its causes says any of `words`.
 fn says(e: &anyhow::Error, words: &[&str]) -> bool {

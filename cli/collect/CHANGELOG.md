@@ -18,6 +18,13 @@ whose section has no date, or while Unreleased still has lines.
   again is in the log, the manifest and the report of missing access, as one refused at the start is, and what was
   read is kept. When it is the management account's, the run is marked `incomplete`. No new IAM action is needed.
   [Longer than an hour](../../docs/collect.md#every-hour).
+- **The daily inventory behind the bill says what it could not read.** It went on past a call that failed and said
+  nothing, so a run with hundreds of calls refused looked complete. The manifest's `failures`, the log and Run history
+  now have one line for each account and error with how many calls it stopped, such as
+  `111122223333 infra: 220 calls failed: ExpiredToken`. Not listed: a resource that is gone, a setting that does not
+  exist, and access refused, which is in [What to change in AWS](../../docs/collect.md#what-to-change-in-aws).
+- **The daily inventory reads accounts side by side**, as many at a time as `[run] parallel` says, instead of one by
+  one. Each account's calls keep their order. [Every hour](../../docs/collect.md#every-hour).
 
 ## [0.3.0] - 2026-12-16
 
