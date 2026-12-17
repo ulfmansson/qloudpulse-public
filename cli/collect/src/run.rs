@@ -13,6 +13,7 @@ use crate::deliver::Deliverer;
 use crate::log;
 use crate::pseudonym::Pseudonymizer;
 use crate::snapshot::{Snapshot, SnapshotMeta};
+use crate::stop::Stop;
 use crate::window::Window;
 use crate::window::{HOUR, trunc_hour, utc_hour};
 use anyhow::{Context, Result};
@@ -937,13 +938,9 @@ impl Client {
         let stop = &crate::stop::STOP;
         let mut last = None;
         while stop.asked().is_none() {
-            let now = Timestamp::now();
-            let next = due(now, last, self.config.run.every_hours, self.config.run.minute);
-            if next > now {
-                log::info("waiting", &[("next", next.to_string())]);
-                if stop.sleep(std::time::Duration::try_from(next.duration_since(now)).unwrap_or_default()) {
-                    break;
-                }
+            let (every_hours, minute) = (self.config.run.every_hours, self.config.run.minute);
+            if wait_until_due(stop, last, every_hours, minute, |_| ()) {
+                break;
             }
             // The window is the last full hour before this moment, however long the sync takes.
             let started = Timestamp::now();
@@ -986,9 +983,172 @@ pub fn next_run(now: Timestamp, every_hours: u32, minute: u32) -> Timestamp {
     t
 }
 
+/// How long the `run` loop waits at most before it reads the clock again.
+const CLOCK_STEP: SignedDuration = SignedDuration::from_mins(1);
+
+/// Waits until the `run` loop's next cycle is [`due`], and logs and tells `waiting` when that is, unless it is now.
+/// True when a stop was asked meanwhile, which ends the wait at once.
+///
+/// The time is read from the system's clock at least every [`CLOCK_STEP`]: the clock a sleep is timed by stands still
+/// while a laptop sleeps (on macOS and Linux), so one long sleep would end as much too late as the laptop slept. A
+/// cycle that came due meanwhile starts within a minute after it wakes.
+pub(crate) fn wait_until_due(
+    stop: &Stop,
+    last: Option<Timestamp>,
+    every_hours: u32,
+    minute: u32,
+    mut waiting: impl FnMut(Timestamp),
+) -> bool {
+    wait_by(
+        Timestamp::now,
+        |step| stop.sleep(step),
+        |now| next_start(now, last, every_hours, minute),
+        |next| {
+            waiting(next);
+            log::info("waiting", &[("next", next.to_string())]);
+        },
+    )
+}
+
+/// [`wait_until_due`] by any clock: `sleep` is true when a stop was asked, and `next` is when the cycle starts, as
+/// seen from the time it is given.
+fn wait_by(
+    clock: impl Fn() -> Timestamp,
+    mut sleep: impl FnMut(std::time::Duration) -> bool,
+    next: impl Fn(Timestamp) -> Timestamp,
+    mut waiting: impl FnMut(Timestamp),
+) -> bool {
+    let mut told = None;
+    loop {
+        let now = clock();
+        let next = next(now);
+        if next <= now {
+            return false;
+        }
+        if told != Some(next) {
+            waiting(next);
+            told = Some(next);
+        }
+        let step = next.duration_since(now).min(CLOCK_STEP);
+        if sleep(std::time::Duration::try_from(step).unwrap_or_default()) {
+            return true;
+        }
+    }
+}
+
+/// [`due`], for a clock that may have been set since the last cycle.
+///
+/// - Set forward past the next cycle: it is due now.
+/// - Set back a little, as when the clock is synced: the next cycle stays where it was.
+/// - Set back so far that the last cycle started more than an hour from now: that start was read off a wrong clock,
+///   and the loop would wait until the right one gets there, be it a year. It goes on as if just started.
+fn next_start(now: Timestamp, last: Option<Timestamp>, every_hours: u32, minute: u32) -> Timestamp {
+    let last = last.filter(|started| started.duration_since(now) <= HOUR);
+    due(now, last, every_hours, minute)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::cell::{Cell, RefCell};
+    use std::time::Duration;
+
+    /// Waits for the cycle after the one at `last`, from `from` on, by a clock that a sleep moves on. At each time in
+    /// `jumps` the clock is moved by that many minutes beside it: forward as a laptop's sleep does, which no sleep's
+    /// duration counts, or as someone sets it. Returns when the wait ended and what it said it waits for.
+    fn wait(from: &str, last: Option<&str>, jumps: &[(&str, i64)]) -> (Timestamp, Vec<Timestamp>) {
+        let clock = Cell::new(at(from));
+        let jumps = RefCell::new(jumps.iter().map(|(t, m)| (at(t), *m)).collect::<Vec<_>>());
+        let mut said = Vec::new();
+        let stopped = wait_by(
+            || clock.get(),
+            |step| {
+                let mut left = SignedDuration::try_from(step).unwrap();
+                let mut jumps = jumps.borrow_mut();
+                while let Some((t, minutes)) = jumps.first().copied()
+                    && t <= clock.get() + left
+                {
+                    left -= t.duration_since(clock.get());
+                    clock.set(t + SignedDuration::from_mins(minutes));
+                    jumps.remove(0);
+                }
+                clock.set(clock.get() + left);
+                false
+            },
+            |now| next_start(now, last.map(at), 1, 5),
+            |next| said.push(next),
+        );
+        assert!(!stopped);
+        (clock.get(), said)
+    }
+
+    #[test]
+    fn a_cycle_that_came_due_while_the_machine_slept_starts_within_a_minute() {
+        // Asleep from 07:10 to 11:00, with a cycle due at 08:05.
+        let asleep = [("2026-11-26T07:10:20Z", 230)];
+        let (started, said) = wait("2026-11-26T07:06:00Z", Some("2026-11-26T07:05:00Z"), &asleep);
+        assert!(started >= at("2026-11-26T11:00:20Z"), "{started}");
+        assert!(started <= at("2026-11-26T11:01:20Z"), "{started}");
+        assert_eq!(said, [at("2026-11-26T08:05:00Z")], "said once, not every minute");
+    }
+
+    #[test]
+    fn a_sleep_that_ends_before_the_cycle_is_due_does_not_delay_it() {
+        let asleep = [("2026-11-26T07:10:20Z", 45)];
+        let (started, _) = wait("2026-11-26T07:06:00Z", Some("2026-11-26T07:05:00Z"), &asleep);
+        assert_eq!(started, at("2026-11-26T08:05:00Z"));
+    }
+
+    #[test]
+    fn without_a_sleep_the_cycle_starts_on_time() {
+        let (started, said) = wait("2026-11-26T07:06:30Z", Some("2026-11-26T07:05:00Z"), &[]);
+        assert_eq!(started, at("2026-11-26T08:05:00Z"));
+        assert_eq!(said, [started]);
+        // Just started, before `minute` past.
+        assert_eq!(wait("2026-11-26T07:02:30Z", None, &[]).0, at("2026-11-26T07:05:00Z"));
+        // Nothing to wait for: nothing said.
+        let now = at("2026-11-26T07:30:00Z");
+        assert_eq!(wait("2026-11-26T07:30:00Z", None, &[]), (now, vec![]));
+    }
+
+    #[test]
+    fn a_clock_set_back_during_the_wait_neither_repeats_an_hour_nor_hangs_the_loop() {
+        let last = Some("2026-11-26T07:05:00Z");
+        // By ten minutes, to before the last cycle: that cycle's hour is not started again.
+        let (started, said) = wait("2026-11-26T07:06:00Z", last, &[("2026-11-26T07:08:00Z", -10)]);
+        assert_eq!(started, at("2026-11-26T08:05:00Z"));
+        assert_eq!(said, [started]);
+        // By a year, when the clock was wrong: the next cycle starts within a minute, not in a year.
+        let year = -365 * 24 * 60;
+        let (started, _) = wait("2026-11-26T07:06:00Z", last, &[("2026-11-26T07:20:30Z", year)]);
+        assert!(started >= at("2025-11-26T07:20:30Z"), "{started}");
+        assert!(started <= at("2025-11-26T07:21:30Z"), "{started}");
+    }
+
+    #[test]
+    fn a_clock_set_forward_during_the_wait_starts_the_cycle_that_is_due_by_it() {
+        let forward = [("2026-11-26T07:20:30Z", 24 * 60)];
+        let (started, _) = wait("2026-11-26T07:06:00Z", Some("2026-11-26T07:05:00Z"), &forward);
+        assert!(started <= at("2026-11-27T07:21:30Z"), "{started}");
+    }
+
+    #[test]
+    fn a_stop_ends_the_wait_at_once() {
+        // The next cycle is after the last one, so at least half an hour away.
+        let last = Timestamp::now() + SignedDuration::from_mins(30);
+        let stop = Stop::new();
+        let begun = std::time::Instant::now();
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                std::thread::sleep(Duration::from_millis(20));
+                stop.ask("SIGTERM");
+            });
+            let mut waits = 0;
+            assert!(wait_until_due(&stop, Some(last), 1, 5, |_| waits += 1));
+            assert_eq!(waits, 1);
+        });
+        assert!(begun.elapsed() < Duration::from_secs(30));
+    }
 
     fn at(s: &str) -> Timestamp {
         s.parse().unwrap()

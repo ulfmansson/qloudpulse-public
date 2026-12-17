@@ -17,6 +17,9 @@ whose section has no date, or while Unreleased still has lines.
   exist, and access refused, which is in [What to change in AWS](../../docs/collect.md#what-to-change-in-aws).
 - **The daily inventory reads accounts side by side**, as many at a time as `[run] parallel` says, instead of one by
   one. Each account's calls keep their order. [Every hour](../../docs/collect.md#every-hour).
+- **After the machine wakes from sleep, `run` starts a cycle that came due meanwhile within a minute.** It started as
+  much too late as the machine had slept: a laptop asleep from 07:10 to 11:00 ran its 08:05 cycle around 11:55. A
+  system clock that is set while `run` waits is followed too. [Every hour](../../docs/collect.md#every-hour).
 
 ## [0.3.0] - 2026-12-16
 
