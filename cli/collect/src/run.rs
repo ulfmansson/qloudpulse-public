@@ -616,8 +616,8 @@ impl Client {
     }
 
     /// Notes each role among `sessions` that ended while the run went on and could not be assumed again, once, as
-    /// [`Client::reach`] notes one that could not be assumed at all. One line for each, for the manifest: the
-    /// collectors pass over the errors of many calls, so the calls that went without are not all in there.
+    /// [`Client::reach`] notes one that could not be assumed at all. One line for each, for the manifest,
+    /// which says why the calls that went without failed.
     fn not_renewed<'a>(
         &self,
         sessions: impl Iterator<Item = (Purpose, &'a Account)>,

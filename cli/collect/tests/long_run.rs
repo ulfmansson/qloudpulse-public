@@ -1,6 +1,6 @@
 //! A daily run that outlasts its roles' sessions, against a fake AWS and fake STS. A role's first session has ended
 //! by the time it signs a request, as one does an hour into a run; the sessions after it last. Everything must be read
-//! all the same, the inventory and carbon included, whose calls' errors no collector passes on. And where a role can
+//! all the same, the inventory behind the bill and carbon included. And where a role can
 //! not be assumed again, the run keeps what it read and says so. No network.
 
 use anyhow::{Result, anyhow, bail};
@@ -210,6 +210,10 @@ fn a_role_refused_the_second_time_is_told_and_the_rest_is_kept() {
     let line = format!("{MANAGEMENT}: {READER} could not be assumed again: assuming {READER}: AccessDenied");
     let failures = &snapshot.meta.outcome.failures;
     assert_eq!(failures.iter().filter(|f| **f == line).count(), 1, "{failures:#?}");
+    let lost =
+        |f: &&String| f.starts_with(&format!("{MANAGEMENT} infra: ")) && f.ends_with(": credentials not renewed");
+    assert_eq!(failures.iter().filter(lost).count(), 1, "{failures:#?}");
+    assert!(!failures.iter().any(|f| f.contains("no answer")), "{failures:#?}");
     assert_eq!(
         client.missing().lines(),
         [format!(

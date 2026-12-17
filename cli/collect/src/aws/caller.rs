@@ -1,7 +1,7 @@
 //! Calls an operation through every page, records each page, and answers a repeated identical call from memory.
 
 use super::protocol::{self, WireRequest};
-use super::session::Session;
+use super::session::{RenewalFailed, Session};
 use super::sign::sign_request;
 use super::transport::{HttpRequest, HttpResponse, Transport};
 use crate::body::Body;
@@ -36,13 +36,16 @@ pub struct Account {
     pub credentials: Session,
 }
 
+/// What [`FailedCall::code`] says of a call there were no credentials for.
+pub const NOT_RENEWED: &str = "credentials not renewed";
+
 /// A call that failed, retries included.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FailedCall {
     pub account: String,
     pub service: String,
     pub operation: String,
-    /// The AWS error code; `None` when AWS gave no answer, which leaves no record either.
+    /// The AWS error code, or [`NOT_RENEWED`]; `None` when AWS gave no answer. Those two leave no record either.
     pub code: Option<String>,
 }
 
@@ -186,7 +189,7 @@ impl<'a> Caller<'a> {
         let answer = loop {
             let response = self
                 .send(&request, svc.signing_name(), region, &account.credentials)
-                .inspect_err(|_| note_failed(None))?;
+                .inspect_err(|e| note_failed(e.is::<RenewalFailed>().then_some(NOT_RENEWED)))?;
             let body = Body::parse(&response.body);
             let error = error_of(&response, &body);
             let mut records = self.records.lock().expect("records");
