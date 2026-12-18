@@ -79,6 +79,10 @@ resources:
     memory: 512Mi
 goMemLimit: 400MiB
 
+# Which nodes the pod may run on. The chart always puts kubernetes.io/os: linux in the pod's node selector, because the
+# image is a Linux image: on a cluster that also has Windows nodes, the pod then never lands on one. What you give
+# here is added beside it, so --set nodeSelector.disktype=ssd selects Linux nodes with that label. Name
+# kubernetes.io/os here only if the pod has to go to another operating system's nodes; it then replaces linux.
 nodeSelector: {}
 tolerations: []
 affinity: {}
@@ -140,9 +144,9 @@ profiles:
     limits:
       memory: 1Gi
   goMemLimit: 800MiB
-  # Linux nodes only: eBPF profiling is Linux's.
-  nodeSelector:
-    kubernetes.io/os: linux
+  # Linux nodes only, since eBPF profiling is Linux's: the chart puts kubernetes.io/os: linux in these pods' node
+  # selector as it does for the agent's pod (see nodeSelector above), and what you give here is added beside it.
+  nodeSelector: {}
   # Every node, tainted or not, so that every pod's code is priced. Narrow this to keep the profiler off some nodes.
   tolerations:
     - operator: Exists

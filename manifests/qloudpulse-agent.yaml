@@ -370,3 +370,5 @@ spec:
         - name: config
           configMap:
             name: qloudpulse-agent-config
+      nodeSelector:
+        kubernetes.io/os: linux

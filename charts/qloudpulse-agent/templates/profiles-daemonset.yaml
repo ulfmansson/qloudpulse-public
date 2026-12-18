@@ -107,10 +107,8 @@ spec:
           hostPath:
             path: /sys/kernel/tracing
             type: Directory
-      {{- with $p.nodeSelector }}
       nodeSelector:
-        {{- toYaml . | nindent 8 }}
-      {{- end }}
+        {{- include "qloudpulse-agent.nodeSelector" $p.nodeSelector | nindent 8 }}
       {{- with $p.tolerations }}
       tolerations:
         {{- toYaml . | nindent 8 }}

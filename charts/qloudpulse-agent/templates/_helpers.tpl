@@ -36,6 +36,16 @@ list the same ten, and change with this list.
 {{- end }}
 
 {{/*
+A pod's node selector, as YAML: the one given, with kubernetes.io/os: linux beside it unless it names an operating
+system itself. Both images are Linux images, so a pod put on a Windows node would never start. It is added here and
+is not a default in values.yaml, so that it holds however the values arrive: a selector of your own cannot replace it,
+and an upgrade with --reuse-values, which keeps the older chart's defaults, gets it too.
+*/}}
+{{- define "qloudpulse-agent.nodeSelector" -}}
+{{- toYaml (merge (dict) (default (dict) .) (dict "kubernetes.io/os" "linux")) -}}
+{{- end }}
+
+{{/*
 The image: repository:tag@digest. With no tag set, the chart's appVersion and its digest from Chart.yaml. A tag you
 set never gets that digest, since it is another image's: it gets image.digest if you gave one, and none otherwise.
 */}}

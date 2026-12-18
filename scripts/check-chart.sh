@@ -51,7 +51,7 @@ render defaults "$@" --set token=check
 render existing-secret "$@" --set existingSecret=my-secret
 render labels "$@" --set token=check --set 'labels.pod={app.kubernetes.io/name,team}' --set 'labels.namespace={team}' \
   --set environmentNamespaceLabel=environment --set environment=production
-render pod-settings "$@" --set token=check --set 'nodeSelector.kubernetes\.io/os=linux' \
+render pod-settings "$@" --set token=check --set nodeSelector.disktype=ssd \
   --set 'tolerations[0].operator=Exists' --set priorityClassName=system-cluster-critical \
   --set 'imagePullSecrets[0].name=pull' --set 'podAnnotations.example\.com/a=b'
 render own-tag "$@" --set token=check --set image.tag=0.1.0
@@ -155,6 +155,32 @@ render profiles-network-policy "$@" --set token=check --set profiles.enabled=tru
 refuse "a profiles digest that is not one" "$@" --set token=check --set profiles.enabled=true \
   --set profiles.image.digest=sha256:abc
 refuse "a profiles value the chart does not know" "$@" --set token=check --set profiles.privileged=true
+
+# The pods go to Linux nodes without being told to: both images are Linux images, and a cluster may have Windows
+# nodes that nothing keeps a pod off. A selector of your own is added beside kubernetes.io/os: linux and does not
+# replace it, and taking that key out of the values does not take it out of the pod.
+selector() { # file, kind: that workload's node selector, each line followed by ";"
+  awk -v kind="$2" '
+    /^kind: / { in_kind = ($2 == kind) }
+    in_kind && /^      nodeSelector:$/ { on = 1; next }
+    on && /^        [^ ]/ { sub(/^ */, ""); printf "%s;", $0; next }
+    { on = 0 }' "$1"
+}
+selects() { # file, kind, the selector it has to have
+  [ "$(selector "$1" "$2")" = "$3" ] ||
+    fail "$(basename "$1" .yaml): the $2's node selector is \"$(selector "$1" "$2")\", and has to be \"$3\""
+}
+selects "$TMP/defaults.yaml" Deployment "kubernetes.io/os: linux;"
+selects "$TMP/pod-settings.yaml" Deployment "disktype: ssd;kubernetes.io/os: linux;"
+selects "$TMP/profiles.yaml" Deployment "kubernetes.io/os: linux;"
+selects "$TMP/profiles.yaml" DaemonSet "kubernetes.io/os: linux;"
+selects "$TMP/profiles-pod-settings.yaml" DaemonSet "kubernetes.io/arch: arm64;kubernetes.io/os: linux;"
+render no-os-in-values "$@" --set token=check --set profiles.enabled=true \
+  --set 'nodeSelector.kubernetes\.io/os=null' --set profiles.nodeSelector=null
+selects "$TMP/no-os-in-values.yaml" Deployment "kubernetes.io/os: linux;"
+selects "$TMP/no-os-in-values.yaml" DaemonSet "kubernetes.io/os: linux;"
+selects "$manifest" Deployment "kubernetes.io/os: linux;"
+refuse "a nodeSelector that is not a map" "$@" --set token=check --set nodeSelector=linux
 
 step "the plain YAML is the chart"
 sh "$root/scripts/render-manifest.sh" --check

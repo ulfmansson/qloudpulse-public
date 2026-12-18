@@ -93,10 +93,8 @@ spec:
         - name: config
           configMap:
             name: {{ .Release.Name }}-config
-      {{- with .Values.nodeSelector }}
       nodeSelector:
-        {{- toYaml . | nindent 8 }}
-      {{- end }}
+        {{- include "qloudpulse-agent.nodeSelector" .Values.nodeSelector | nindent 8 }}
       {{- with .Values.tolerations }}
       tolerations:
         {{- toYaml . | nindent 8 }}
