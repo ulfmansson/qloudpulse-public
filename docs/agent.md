@@ -430,6 +430,29 @@ version may lay the same objects out differently.
 The Agent checks ask the registry on every pull request and once a week whether the tag still has the pinned digest:
 `scripts/image-digest.sh --check`.
 
+**The Collector reads the config before a cluster does.** `scripts/check-chart.sh` ends by handing the config of
+everything it rendered to the Collector that `Chart.yaml` pins, by tag and digest, with the Collector's own `validate`
+command: [`scripts/check-agent-config.sh`](../scripts/check-agent-config.sh). An option a component does not know, or
+an OTTL statement that does not parse, fails there and not as a pod that does not start. It needs Docker running.
+Without it `check-chart.sh` says that it skipped the step, and the Agent checks, which cannot skip it, are the first
+to read the config. To read the plain YAML's config, or that of one set of values:
+
+```bash
+scripts/check-agent-config.sh
+```
+
+```bash
+helm template qloudpulse-agent charts/qloudpulse-agent --set clusterName=check \
+  --set endpoint=https://qloudpulse.invalid/api/v1/write --set token=check --set images=true \
+  | scripts/check-agent-config.sh -
+```
+
+`validate` loads the config into every component and builds the pipeline, and starts nothing. So it does not say that
+the config works in a cluster, and it does not read the `kubeletstats` settings under `receiver_creator`, which the
+Collector looks at only once it has found a node: a mistake there still shows only in a cluster. A new Collector
+version is read the same way. Once `Chart.yaml` names it, the checks load the config into the new image, so an option
+that version dropped or renamed fails the pull request that makes the change.
+
 **A new Alloy version**, for the profiles DaemonSet, changes `qloudpulse.com/alloy-version` and
 `qloudpulse.com/alloy-image-digest` in `Chart.yaml` together, in one commit:
 

@@ -10,7 +10,8 @@
 # To release: set `version` in charts/qloudpulse-agent/Chart.yaml, merge, and push the tag qloudpulse-agent-<version>
 # from the commit that is origin/main. The same package is made on a pull request that changes the agent, so a
 # release never finds it broken; nothing is attested or published then. Every action is pinned by commit; Helm and
-# kubeconform by version and SHA-256 (scripts/ci-tools.sh).
+# kubeconform by version and SHA-256 (scripts/ci-tools.sh); the Collector the chart's checks load the config into, by
+# the digest Chart.yaml pins.
 name: Agent release
 
 on:
@@ -59,9 +60,11 @@ jobs:
           fi
       - name: Install Helm and kubeconform
         run: sh scripts/ci-tools.sh
+      # All of them, with none skipped: the objects through kubeconform, and the config through the pinned Collector.
       - name: The chart's checks
         env:
           KUBECONFORM: required
+          DOCKER: required
         run: sh scripts/check-chart.sh
       # A release pins the image the registry gives today, not one whose tag has moved since.
       - name: The registry's digest is the one Chart.yaml pins
