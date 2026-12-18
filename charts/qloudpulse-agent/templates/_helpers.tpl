@@ -17,6 +17,25 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- end }}
 
 {{/*
+The node labels the agent sends, as a YAML list: what a node is, so that qloudpulse can price it. Kubernetes or the
+cloud sets them and they describe the machine, so they are sent without being listed in the values. A node sends only
+the ones it carries. qloudpulse reads them by name: docs/agent.md, "What each node is", and scripts/check-chart.sh
+list the same ten, and change with this list.
+*/}}
+{{- define "qloudpulse-agent.nodeLabels" -}}
+- node.kubernetes.io/instance-type
+- topology.kubernetes.io/region
+- topology.kubernetes.io/zone
+- kubernetes.io/os
+- kubernetes.azure.com/priority
+- kubernetes.azure.com/scalesetpriority
+- kubernetes.azure.com/agentpool
+- node-role.kubernetes.io/master
+- node-role.kubernetes.io/infra
+- node-role.kubernetes.io/worker
+{{- end }}
+
+{{/*
 The image: repository:tag@digest. With no tag set, the chart's appVersion and its digest from Chart.yaml. A tag you
 set never gets that digest, since it is another image's: it gets image.digest if you gave one, and none otherwise.
 */}}

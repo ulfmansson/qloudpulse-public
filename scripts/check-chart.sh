@@ -61,6 +61,36 @@ grep -qF 'container\\.ready|' "$TMP/images.yaml" || fail "images=true does not l
 [ "$(grep -c 'container_image_.*where metric.name == "k8s.container.ready"' "$TMP/images.yaml")" = 2 ] ||
   fail "images=true does not set the image's name and tag on k8s.container.ready alone"
 if grep -qF -e 'container\\.ready' -e 'container_image' "$TMP/defaults.yaml"; then fail "the image is sent without images=true"; fi
+# What each node is: ten node labels, sent without being asked for, under the names qloudpulse reads them by. They are
+# read from the node, and set in one statement group that only the two node allocatable metrics get into, so no pod
+# series carries them. docs/agent.md, "What each node is", lists the same ten.
+node_labels="k8s_node_label_kubernetes_azure_com_agentpool
+k8s_node_label_kubernetes_azure_com_priority
+k8s_node_label_kubernetes_azure_com_scalesetpriority
+k8s_node_label_kubernetes_io_os
+k8s_node_label_node_kubernetes_io_instance_type
+k8s_node_label_node_role_kubernetes_io_infra
+k8s_node_label_node_role_kubernetes_io_master
+k8s_node_label_node_role_kubernetes_io_worker
+k8s_node_label_topology_kubernetes_io_region
+k8s_node_label_topology_kubernetes_io_zone"
+for rendered in defaults labels images; do
+  sent=$(sed -n 's/^ *- set(attributes\["\(k8s_node_label_[^"]*\)"\], .*/\1/p' "$TMP/$rendered.yaml" | sort -u)
+  [ "$sent" = "$node_labels" ] || fail "$rendered: the node labels sent are not the ten of docs/agent.md: $sent"
+  [ "$(grep -c '^ *from: node$' "$TMP/$rendered.yaml")" = 10 ] || fail "$rendered: the config does not read ten labels from the node"
+  # The conditions of every statement group that names a node label: one group, and the two metrics.
+  let_in=$(awk '
+    /^ *- context: / { group++; part = "" }
+    /^ *conditions:$/ { part = "conditions"; next }
+    /^ *statements:$/ { part = "statements"; next }
+    part == "conditions" { sub(/^ *- /, ""); conditions[group] = conditions[group] $0 ";" }
+    /k8s_node_label_/ { names[group] = 1 }
+    END { for (g in names) printf "%s|", conditions[g] }' "$TMP/$rendered.yaml")
+  [ "$let_in" = 'metric.name == "k8s.node.allocatable_cpu";metric.name == "k8s.node.allocatable_memory";|' ] ||
+    fail "$rendered: the node labels are not set on the two node allocatable metrics alone: $let_in"
+done
+[ "$(grep -c '"true") where attributes\["k8s_node_label_' "$TMP/defaults.yaml")" = 10 ] ||
+  fail "a node label with an empty value is not sent as true"
 refuse "images that is not true or false" "$@" --set token=check --set-string images=yes
 refuse "no clusterName" --set endpoint=https://qloudpulse.invalid/api/v1/write --set token=check
 refuse "no endpoint" --set clusterName=check --set token=check

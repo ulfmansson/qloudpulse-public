@@ -24,8 +24,13 @@ environment: default
 # `environment` for its pods.
 environmentNamespaceLabel: ""
 
-# The labels to send, for grouping costs. None are sent unless you list them, because a label can hold something you
-# may not want to share. They are sent on one series per pod, so they do not multiply the others.
+# The pod and namespace labels to send, for grouping costs. None are sent unless you list them, because a label can
+# hold something you may not want to share. They are sent on one series per pod, so they do not multiply the others.
+#
+# Node labels are not listed here. The agent sends a fixed ten of them where a node has them, on the two node series
+# alone: the node's VM size, region, zone and operating system, on AKS whether it is spot and its node pool's name,
+# and its role. Kubernetes or the cloud sets them, and qloudpulse prices a node from them. docs/agent.md, "What each
+# node is", names each one.
 labels:
   pod: []
   # - app.kubernetes.io/name

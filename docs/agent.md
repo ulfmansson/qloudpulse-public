@@ -203,7 +203,7 @@ that names a kubelet is [the kubelet's certificate](#the-kubelets-certificate).
 | `existingSecret` | none | A Secret you manage, with the token under the key `token`. The plain YAML uses one named `qloudpulse-agent` |
 | `environment` | `default` | What reports call this cluster's environment |
 | `environmentNamespaceLabel` | none | A namespace label that holds the environment, for clusters that share several |
-| `labels.pod`, `labels.namespace` | none | The labels to send, for grouping costs |
+| `labels.pod`, `labels.namespace` | none | The pod and namespace labels to send, for grouping costs. Node labels are not a setting: [What each node is](#what-each-node-is) lists the ten that are sent |
 | `images` | `false` | Whether to send which image each container runs |
 | `collectionInterval` | `30s` | How often to read the cluster |
 | `kubelet.insecureSkipVerify` | `false` | Do not check the kubelet's certificate before sending it the service account token. See [The kubelet's certificate](#the-kubelets-certificate) |
@@ -231,7 +231,46 @@ cluster, because a filter in the config drops everything else.
 
 Each carries the names of its cluster, namespace, pod, container, node and owning workload. Pod and namespace labels are
 sent only if you list them, on `k8s_pod_phase` alone. Image names and tags are sent only if `images` is on, on
-`k8s_container_ready` alone. No logs, traces, environment variables or Secrets are sent.
+`k8s_container_ready` alone. The two node metrics also say [what each node is](#what-each-node-is). No logs, traces,
+environment variables or Secrets are sent.
+
+### What each node is
+
+From chart 0.4.0 on, `k8s_node_allocatable_cpu` and `k8s_node_allocatable_memory_bytes` carry ten of the node's own
+labels, where the node has them. They say what the machine is, so that qloudpulse can price a node of a managed
+cluster, such as AKS, from its VM size.
+
+| Node label | Sent as | Says |
+|---|---|---|
+| `node.kubernetes.io/instance-type` | `k8s_node_label_node_kubernetes_io_instance_type` | The VM size, such as `Standard_D4s_v5` |
+| `topology.kubernetes.io/region` | `k8s_node_label_topology_kubernetes_io_region` | The cloud's region |
+| `topology.kubernetes.io/zone` | `k8s_node_label_topology_kubernetes_io_zone` | The zone |
+| `kubernetes.io/os` | `k8s_node_label_kubernetes_io_os` | `linux` or `windows` |
+| `kubernetes.azure.com/priority` | `k8s_node_label_kubernetes_azure_com_priority` | On AKS, `spot` or `regular` |
+| `kubernetes.azure.com/scalesetpriority` | `k8s_node_label_kubernetes_azure_com_scalesetpriority` | On AKS, `spot` on a spot node |
+| `kubernetes.azure.com/agentpool` | `k8s_node_label_kubernetes_azure_com_agentpool` | On AKS, the name of the node's pool |
+| `node-role.kubernetes.io/master` | `k8s_node_label_node_role_kubernetes_io_master` | The node is a control plane node |
+| `node-role.kubernetes.io/infra` | `k8s_node_label_node_role_kubernetes_io_infra` | The node is an infrastructure node, as on OpenShift |
+| `node-role.kubernetes.io/worker` | `k8s_node_label_node_role_kubernetes_io_worker` | The node is a worker |
+
+The name it is sent as is `k8s_node_label_` and the label's key, with every character other than a letter, a digit or
+`_` written as `_`.
+
+- **There is nothing to list, and no setting.** Kubernetes or the cloud sets these labels, and they describe the
+  machine, not what runs on it. The one name among them that someone at your company chose is an AKS node pool's. Pod
+  and namespace labels hold what you wrote, which is why those stay yours to list.
+- **A node sends only the labels it has.** Every node has `kubernetes.io/os`, and a cloud's nodes have the instance
+  type, the region and the zone, so those arrive from any cluster. The `kubernetes.azure.com` ones arrive from AKS
+  alone. Both priority labels are in the list because AKS's own pages differ on which of them a spot node has.
+- **A label with no value is sent as `true`.** The role labels usually have none: `node-role.kubernetes.io/worker=`.
+  An empty label value does not reach qloudpulse, so the agent sends `true` in its place.
+- **They are on the two node metrics only**, never on a pod's or a container's, so they do not multiply the other
+  series. No other node label is sent, and no node annotation.
+- **They need no new permission.** The agent reads them from the nodes it already lists; the
+  [ClusterRole](#what-it-may-read) is what it was before.
+
+The label names are from Kubernetes' and AKS's documentation. We have not yet read them from a node of every platform,
+so tell us if a node's VM size or a spot node's mark does not arrive.
 
 ## What it may read
 
@@ -253,7 +292,9 @@ workloads it lists.
 
 So what the agent's service account can read is wider than what the agent sends. From a pod, the config puts these on
 a metric and nothing else: the names of its namespace, node, containers and owning workload, its own name, its phase,
-each container's CPU and memory request, the labels you listed, and each container's image if `images` is on.
+each container's CPU and memory request, the labels you listed, and each container's image if `images` is on. From a
+node it puts on a metric its name, the CPU and memory it has to give, and the ten labels under
+[What each node is](#what-each-node-is); its other labels and its annotations stay in the cluster too.
 Environment values, command lines, annotations, and images unless `images` is on, stay in the agent's memory and
 never leave the cluster: no receiver or processor in the config copies them onto a metric, the filter drops every
 metric but the ones above, and the exporter sends data points, not the
@@ -409,6 +450,11 @@ kubectl delete -f qloudpulse-agent.yaml
 After a change to the chart, run `scripts/render-manifest.sh` and commit both. `scripts/check-chart.sh` runs every
 check the workflow runs. Render with the Helm version [`scripts/ci-tools.sh`](../scripts/ci-tools.sh) pins, since another
 version may lay the same objects out differently.
+
+**The node labels** the agent sends are one list, `qloudpulse-agent.nodeLabels` in
+[`_helpers.tpl`](../charts/qloudpulse-agent/templates/_helpers.tpl). The table under
+[What each node is](#what-each-node-is) and the names `scripts/check-chart.sh` expects change with it, in the same
+commit, since qloudpulse reads the labels by those names.
 
 **A new Collector version** changes two lines of [`Chart.yaml`](../charts/qloudpulse-agent/Chart.yaml) in one commit,
 `appVersion` and the digest under `annotations`, with the manifest rendered again:
