@@ -81,6 +81,7 @@
       }
     },
     "goMemLimit": { "type": "string" },
+    "nodeSelector": { "type": "object", "additionalProperties": { "type": "string" } },
     "profiles": {
       "type": "object",
       "additionalProperties": false,
