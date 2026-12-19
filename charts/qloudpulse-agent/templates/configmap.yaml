@@ -69,8 +69,14 @@ data:
             - k8s.daemonset.name
             - k8s.job.name
             - k8s.cronjob.name
-          {{- if or .Values.labels.pod .Values.labels.namespace .Values.environmentNamespaceLabel }}
           labels:
+            # What each node is, from the nodes the agent already lists. The processor puts a node's labels on every
+            # resource that names the node; transform/labels below sends them on the two node series alone.
+            {{- range (include "qloudpulse-agent.nodeLabels" . | fromYamlArray) }}
+            - tag_name: qloudpulse.node.label.{{ include "qloudpulse-agent.labelName" . }}
+              key: {{ . | quote }}
+              from: node
+            {{- end }}
             {{- range .Values.labels.pod }}
             - tag_name: qloudpulse.pod.label.{{ include "qloudpulse-agent.labelName" . }}
               key: {{ . | quote }}
@@ -86,7 +92,6 @@ data:
               key: {{ . | quote }}
               from: namespace
             {{- end }}
-          {{- end }}
       # The exporter drops resource attributes, so what the series need goes onto the data points.
       transform/labels:
         metric_statements:
@@ -123,6 +128,19 @@ data:
               {{- range .Values.labels.namespace }}
               {{- $name := include "qloudpulse-agent.labelName" . }}
               - set(attributes["k8s_namespace_label_{{ $name }}"], resource.attributes["qloudpulse.namespace.label.{{ $name }}"]) where metric.name == "k8s.pod.phase" and resource.attributes["qloudpulse.namespace.label.{{ $name }}"] != nil
+              {{- end }}
+          # What each node is, on the two node series alone, so that it does not multiply the others. A label the node
+          # does not carry sets nothing. One it carries with an empty value, as the role labels are, is sent as "true":
+          # an empty label value does not reach qloudpulse.
+          - context: datapoint
+            conditions:
+              - metric.name == "k8s.node.allocatable_cpu"
+              - metric.name == "k8s.node.allocatable_memory"
+            statements:
+              {{- range (include "qloudpulse-agent.nodeLabels" . | fromYamlArray) }}
+              {{- $name := include "qloudpulse-agent.labelName" . }}
+              - set(attributes["k8s_node_label_{{ $name }}"], resource.attributes["qloudpulse.node.label.{{ $name }}"]) where resource.attributes["qloudpulse.node.label.{{ $name }}"] != nil
+              - set(attributes["k8s_node_label_{{ $name }}"], "true") where attributes["k8s_node_label_{{ $name }}"] == ""
               {{- end }}
       batch:
         timeout: 10s

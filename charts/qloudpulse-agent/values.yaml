@@ -24,8 +24,13 @@ environment: default
 # `environment` for its pods.
 environmentNamespaceLabel: ""
 
-# The labels to send, for grouping costs. None are sent unless you list them, because a label can hold something you
-# may not want to share. They are sent on one series per pod, so they do not multiply the others.
+# The pod and namespace labels to send, for grouping costs. None are sent unless you list them, because a label can
+# hold something you may not want to share. They are sent on one series per pod, so they do not multiply the others.
+#
+# Node labels are not listed here. The agent sends a fixed ten of them where a node has them, on the two node series
+# alone: the node's VM size, region, zone and operating system, on AKS whether it is spot and its node pool's name,
+# and its role. Kubernetes or the cloud sets them, and qloudpulse prices a node from them. docs/agent.md, "What each
+# node is", names each one.
 labels:
   pod: []
   # - app.kubernetes.io/name
@@ -74,6 +79,10 @@ resources:
     memory: 512Mi
 goMemLimit: 400MiB
 
+# Which nodes the pod may run on. The chart always puts kubernetes.io/os: linux in the pod's node selector, because the
+# image is a Linux image: on a cluster that also has Windows nodes, the pod then never lands on one. What you give
+# here is added beside it, so --set nodeSelector.disktype=ssd selects Linux nodes with that label. Name
+# kubernetes.io/os here only if the pod has to go to another operating system's nodes; it then replaces linux.
 nodeSelector: {}
 tolerations: []
 affinity: {}
@@ -135,9 +144,9 @@ profiles:
     limits:
       memory: 1Gi
   goMemLimit: 800MiB
-  # Linux nodes only: eBPF profiling is Linux's.
-  nodeSelector:
-    kubernetes.io/os: linux
+  # Linux nodes only, since eBPF profiling is Linux's: the chart puts kubernetes.io/os: linux in these pods' node
+  # selector as it does for the agent's pod (see nodeSelector above), and what you give here is added beside it.
+  nodeSelector: {}
   # Every node, tainted or not, so that every pod's code is priced. Narrow this to keep the profiler off some nodes.
   tolerations:
     - operator: Exists

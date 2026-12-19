@@ -54,7 +54,7 @@ render defaults "$@" --set token=check
 render existing-secret "$@" --set existingSecret=my-secret
 render labels "$@" --set token=check --set 'labels.pod={app.kubernetes.io/name,team}' --set 'labels.namespace={team}' \
   --set environmentNamespaceLabel=environment --set environment=production
-render pod-settings "$@" --set token=check --set 'nodeSelector.kubernetes\.io/os=linux' \
+render pod-settings "$@" --set token=check --set nodeSelector.disktype=ssd \
   --set 'tolerations[0].operator=Exists' --set priorityClassName=system-cluster-critical \
   --set 'imagePullSecrets[0].name=pull' --set 'podAnnotations.example\.com/a=b'
 render own-tag "$@" --set token=check --set image.tag=0.1.0
@@ -64,6 +64,36 @@ grep -qF 'container\\.ready|' "$TMP/images.yaml" || fail "images=true does not l
 [ "$(grep -c 'container_image_.*where metric.name == "k8s.container.ready"' "$TMP/images.yaml")" = 2 ] ||
   fail "images=true does not set the image's name and tag on k8s.container.ready alone"
 if grep -qF -e 'container\\.ready' -e 'container_image' "$TMP/defaults.yaml"; then fail "the image is sent without images=true"; fi
+# What each node is: ten node labels, sent without being asked for, under the names qloudpulse reads them by. They are
+# read from the node, and set in one statement group that only the two node allocatable metrics get into, so no pod
+# series carries them. docs/agent.md, "What each node is", lists the same ten.
+node_labels="k8s_node_label_kubernetes_azure_com_agentpool
+k8s_node_label_kubernetes_azure_com_priority
+k8s_node_label_kubernetes_azure_com_scalesetpriority
+k8s_node_label_kubernetes_io_os
+k8s_node_label_node_kubernetes_io_instance_type
+k8s_node_label_node_role_kubernetes_io_infra
+k8s_node_label_node_role_kubernetes_io_master
+k8s_node_label_node_role_kubernetes_io_worker
+k8s_node_label_topology_kubernetes_io_region
+k8s_node_label_topology_kubernetes_io_zone"
+for rendered in defaults labels images; do
+  sent=$(sed -n 's/^ *- set(attributes\["\(k8s_node_label_[^"]*\)"\], .*/\1/p' "$TMP/$rendered.yaml" | sort -u)
+  [ "$sent" = "$node_labels" ] || fail "$rendered: the node labels sent are not the ten of docs/agent.md: $sent"
+  [ "$(grep -c '^ *from: node$' "$TMP/$rendered.yaml")" = 10 ] || fail "$rendered: the config does not read ten labels from the node"
+  # The conditions of every statement group that names a node label: one group, and the two metrics.
+  let_in=$(awk '
+    /^ *- context: / { group++; part = "" }
+    /^ *conditions:$/ { part = "conditions"; next }
+    /^ *statements:$/ { part = "statements"; next }
+    part == "conditions" { sub(/^ *- /, ""); conditions[group] = conditions[group] $0 ";" }
+    /k8s_node_label_/ { names[group] = 1 }
+    END { for (g in names) printf "%s|", conditions[g] }' "$TMP/$rendered.yaml")
+  [ "$let_in" = 'metric.name == "k8s.node.allocatable_cpu";metric.name == "k8s.node.allocatable_memory";|' ] ||
+    fail "$rendered: the node labels are not set on the two node allocatable metrics alone: $let_in"
+done
+[ "$(grep -c '"true") where attributes\["k8s_node_label_' "$TMP/defaults.yaml")" = 10 ] ||
+  fail "a node label with an empty value is not sent as true"
 refuse "images that is not true or false" "$@" --set token=check --set-string images=yes
 refuse "no clusterName" --set endpoint=https://qloudpulse.invalid/api/v1/write --set token=check
 refuse "no endpoint" --set clusterName=check --set token=check
@@ -133,6 +163,32 @@ render profiles-network-policy "$@" --set token=check --set profiles.enabled=tru
 refuse "a profiles digest that is not one" "$@" --set token=check --set profiles.enabled=true \
   --set profiles.image.digest=sha256:abc
 refuse "a profiles value the chart does not know" "$@" --set token=check --set profiles.privileged=true
+
+# The pods go to Linux nodes without being told to: both images are Linux images, and a cluster may have Windows
+# nodes that nothing keeps a pod off. A selector of your own is added beside kubernetes.io/os: linux and does not
+# replace it, and taking that key out of the values does not take it out of the pod.
+selector() { # file, kind: that workload's node selector, each line followed by ";"
+  awk -v kind="$2" '
+    /^kind: / { in_kind = ($2 == kind) }
+    in_kind && /^      nodeSelector:$/ { on = 1; next }
+    on && /^        [^ ]/ { sub(/^ */, ""); printf "%s;", $0; next }
+    { on = 0 }' "$1"
+}
+selects() { # file, kind, the selector it has to have
+  [ "$(selector "$1" "$2")" = "$3" ] ||
+    fail "$(basename "$1" .yaml): the $2's node selector is \"$(selector "$1" "$2")\", and has to be \"$3\""
+}
+selects "$TMP/defaults.yaml" Deployment "kubernetes.io/os: linux;"
+selects "$TMP/pod-settings.yaml" Deployment "disktype: ssd;kubernetes.io/os: linux;"
+selects "$TMP/profiles.yaml" Deployment "kubernetes.io/os: linux;"
+selects "$TMP/profiles.yaml" DaemonSet "kubernetes.io/os: linux;"
+selects "$TMP/profiles-pod-settings.yaml" DaemonSet "kubernetes.io/arch: arm64;kubernetes.io/os: linux;"
+render no-os-in-values "$@" --set token=check --set profiles.enabled=true \
+  --set 'nodeSelector.kubernetes\.io/os=null' --set profiles.nodeSelector=null
+selects "$TMP/no-os-in-values.yaml" Deployment "kubernetes.io/os: linux;"
+selects "$TMP/no-os-in-values.yaml" DaemonSet "kubernetes.io/os: linux;"
+selects "$manifest" Deployment "kubernetes.io/os: linux;"
+refuse "a nodeSelector that is not a map" "$@" --set token=check --set nodeSelector=linux
 
 step "the plain YAML is the chart"
 sh "$root/scripts/render-manifest.sh" --check

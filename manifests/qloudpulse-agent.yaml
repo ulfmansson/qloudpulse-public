@@ -103,6 +103,39 @@ data:
             - k8s.daemonset.name
             - k8s.job.name
             - k8s.cronjob.name
+          labels:
+            # What each node is, from the nodes the agent already lists. The processor puts a node's labels on every
+            # resource that names the node; transform/labels below sends them on the two node series alone.
+            - tag_name: qloudpulse.node.label.node_kubernetes_io_instance_type
+              key: "node.kubernetes.io/instance-type"
+              from: node
+            - tag_name: qloudpulse.node.label.topology_kubernetes_io_region
+              key: "topology.kubernetes.io/region"
+              from: node
+            - tag_name: qloudpulse.node.label.topology_kubernetes_io_zone
+              key: "topology.kubernetes.io/zone"
+              from: node
+            - tag_name: qloudpulse.node.label.kubernetes_io_os
+              key: "kubernetes.io/os"
+              from: node
+            - tag_name: qloudpulse.node.label.kubernetes_azure_com_priority
+              key: "kubernetes.azure.com/priority"
+              from: node
+            - tag_name: qloudpulse.node.label.kubernetes_azure_com_scalesetpriority
+              key: "kubernetes.azure.com/scalesetpriority"
+              from: node
+            - tag_name: qloudpulse.node.label.kubernetes_azure_com_agentpool
+              key: "kubernetes.azure.com/agentpool"
+              from: node
+            - tag_name: qloudpulse.node.label.node_role_kubernetes_io_master
+              key: "node-role.kubernetes.io/master"
+              from: node
+            - tag_name: qloudpulse.node.label.node_role_kubernetes_io_infra
+              key: "node-role.kubernetes.io/infra"
+              from: node
+            - tag_name: qloudpulse.node.label.node_role_kubernetes_io_worker
+              key: "node-role.kubernetes.io/worker"
+              from: node
       # The exporter drops resource attributes, so what the series need goes onto the data points.
       transform/labels:
         metric_statements:
@@ -124,6 +157,34 @@ data:
               - set(attributes["k8s_workload_name"], resource.attributes["k8s.cronjob.name"]) where resource.attributes["k8s.cronjob.name"] != nil
               - set(attributes["k8s_workload_kind"], "CronJob") where resource.attributes["k8s.cronjob.name"] != nil
               # Labels on one series per pod, so that they do not multiply the others.
+          # What each node is, on the two node series alone, so that it does not multiply the others. A label the node
+          # does not carry sets nothing. One it carries with an empty value, as the role labels are, is sent as "true":
+          # an empty label value does not reach qloudpulse.
+          - context: datapoint
+            conditions:
+              - metric.name == "k8s.node.allocatable_cpu"
+              - metric.name == "k8s.node.allocatable_memory"
+            statements:
+              - set(attributes["k8s_node_label_node_kubernetes_io_instance_type"], resource.attributes["qloudpulse.node.label.node_kubernetes_io_instance_type"]) where resource.attributes["qloudpulse.node.label.node_kubernetes_io_instance_type"] != nil
+              - set(attributes["k8s_node_label_node_kubernetes_io_instance_type"], "true") where attributes["k8s_node_label_node_kubernetes_io_instance_type"] == ""
+              - set(attributes["k8s_node_label_topology_kubernetes_io_region"], resource.attributes["qloudpulse.node.label.topology_kubernetes_io_region"]) where resource.attributes["qloudpulse.node.label.topology_kubernetes_io_region"] != nil
+              - set(attributes["k8s_node_label_topology_kubernetes_io_region"], "true") where attributes["k8s_node_label_topology_kubernetes_io_region"] == ""
+              - set(attributes["k8s_node_label_topology_kubernetes_io_zone"], resource.attributes["qloudpulse.node.label.topology_kubernetes_io_zone"]) where resource.attributes["qloudpulse.node.label.topology_kubernetes_io_zone"] != nil
+              - set(attributes["k8s_node_label_topology_kubernetes_io_zone"], "true") where attributes["k8s_node_label_topology_kubernetes_io_zone"] == ""
+              - set(attributes["k8s_node_label_kubernetes_io_os"], resource.attributes["qloudpulse.node.label.kubernetes_io_os"]) where resource.attributes["qloudpulse.node.label.kubernetes_io_os"] != nil
+              - set(attributes["k8s_node_label_kubernetes_io_os"], "true") where attributes["k8s_node_label_kubernetes_io_os"] == ""
+              - set(attributes["k8s_node_label_kubernetes_azure_com_priority"], resource.attributes["qloudpulse.node.label.kubernetes_azure_com_priority"]) where resource.attributes["qloudpulse.node.label.kubernetes_azure_com_priority"] != nil
+              - set(attributes["k8s_node_label_kubernetes_azure_com_priority"], "true") where attributes["k8s_node_label_kubernetes_azure_com_priority"] == ""
+              - set(attributes["k8s_node_label_kubernetes_azure_com_scalesetpriority"], resource.attributes["qloudpulse.node.label.kubernetes_azure_com_scalesetpriority"]) where resource.attributes["qloudpulse.node.label.kubernetes_azure_com_scalesetpriority"] != nil
+              - set(attributes["k8s_node_label_kubernetes_azure_com_scalesetpriority"], "true") where attributes["k8s_node_label_kubernetes_azure_com_scalesetpriority"] == ""
+              - set(attributes["k8s_node_label_kubernetes_azure_com_agentpool"], resource.attributes["qloudpulse.node.label.kubernetes_azure_com_agentpool"]) where resource.attributes["qloudpulse.node.label.kubernetes_azure_com_agentpool"] != nil
+              - set(attributes["k8s_node_label_kubernetes_azure_com_agentpool"], "true") where attributes["k8s_node_label_kubernetes_azure_com_agentpool"] == ""
+              - set(attributes["k8s_node_label_node_role_kubernetes_io_master"], resource.attributes["qloudpulse.node.label.node_role_kubernetes_io_master"]) where resource.attributes["qloudpulse.node.label.node_role_kubernetes_io_master"] != nil
+              - set(attributes["k8s_node_label_node_role_kubernetes_io_master"], "true") where attributes["k8s_node_label_node_role_kubernetes_io_master"] == ""
+              - set(attributes["k8s_node_label_node_role_kubernetes_io_infra"], resource.attributes["qloudpulse.node.label.node_role_kubernetes_io_infra"]) where resource.attributes["qloudpulse.node.label.node_role_kubernetes_io_infra"] != nil
+              - set(attributes["k8s_node_label_node_role_kubernetes_io_infra"], "true") where attributes["k8s_node_label_node_role_kubernetes_io_infra"] == ""
+              - set(attributes["k8s_node_label_node_role_kubernetes_io_worker"], resource.attributes["qloudpulse.node.label.node_role_kubernetes_io_worker"]) where resource.attributes["qloudpulse.node.label.node_role_kubernetes_io_worker"] != nil
+              - set(attributes["k8s_node_label_node_role_kubernetes_io_worker"], "true") where attributes["k8s_node_label_node_role_kubernetes_io_worker"] == ""
       batch:
         timeout: 10s
 
@@ -309,3 +370,5 @@ spec:
         - name: config
           configMap:
             name: qloudpulse-agent-config
+      nodeSelector:
+        kubernetes.io/os: linux
