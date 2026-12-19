@@ -1,21 +1,76 @@
-//! What each screen shows, as qloudpulse answers it. Field names are camelCase on the wire; times are RFC 3339 in UTC
-//! and days are `YYYY-MM-DD`. Each screen is one answer, so `--json` can print it as it came.
+//! What each screen shows, as qloudpulse's `/v1` answers it. Field names are camelCase on the wire; times are RFC 3339
+//! in UTC and days are `YYYY-MM-DD`. Amounts are decimal strings, never rounded, in the answer's `currency`; a number
+//! is read too. Each screen is one answer, so `--json` can print it as it came.
 
 use jiff::Timestamp;
 use jiff::civil::Date;
 use serde::{Deserialize, Serialize};
 
+fn usd() -> String {
+    "USD".into()
+}
+
+/// Amounts as decimal strings (`"22419.70"`), as `/v1` writes them; a JSON number is read too.
+pub mod decimal {
+    use serde::{Deserialize, Deserializer, Serializer, de};
+
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Either {
+        S(String),
+        N(f64),
+    }
+
+    fn parse<E: de::Error>(e: Either) -> Result<f64, E> {
+        match e {
+            Either::N(n) => Ok(n),
+            Either::S(s) => s
+                .trim()
+                .parse()
+                .map_err(|_| E::custom(format!("not a decimal amount: {s:?}"))),
+        }
+    }
+
+    pub fn serialize<S: Serializer>(v: &f64, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(&format!("{v:.2}"))
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<f64, D::Error> {
+        parse(Either::deserialize(d)?)
+    }
+
+    pub mod opt {
+        use super::*;
+
+        pub fn serialize<S: Serializer>(v: &Option<f64>, s: S) -> Result<S::Ok, S::Error> {
+            match v {
+                Some(v) => super::serialize(v, s),
+                None => s.serialize_none(),
+            }
+        }
+
+        pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Option<f64>, D::Error> {
+            Option::<Either>::deserialize(d)?.map(parse).transpose()
+        }
+    }
+}
+
 /// Cost now: the figure first, against last week, each provider and the services that cost most.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CostNow {
+    /// ISO 4217, such as `USD`.
+    #[serde(default = "usd")]
+    pub currency: String,
     pub company: String,
     /// The period of `monthToDate`: the first of the month to today.
     pub from: Date,
     pub to: Date,
     pub updated_at: Timestamp,
+    #[serde(with = "decimal")]
     pub month_to_date: f64,
     /// For the whole month of `to`.
+    #[serde(with = "decimal")]
     pub forecast: f64,
     pub today: Today,
     #[serde(default)]
@@ -32,6 +87,7 @@ pub struct CostNow {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Today {
+    #[serde(with = "decimal")]
     pub amount: f64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub change_pct: Option<f64>,
@@ -44,6 +100,7 @@ pub struct Today {
 #[serde(rename_all = "camelCase")]
 pub struct DayCost {
     pub date: Date,
+    #[serde(with = "decimal")]
     pub amount: f64,
 }
 
@@ -52,6 +109,7 @@ pub struct DayCost {
 pub struct ProviderCost {
     /// `aws`, `azure`, `google`, `kubernetes`, `datadog`, `digitalocean`, `vsphere`, or another name.
     pub provider: String,
+    #[serde(with = "decimal")]
     pub this_month: f64,
     /// Against the same days of last month.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -75,6 +133,7 @@ pub struct ServiceCost {
     pub service: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub region: Option<String>,
+    #[serde(with = "decimal")]
     pub amount: f64,
 }
 
@@ -92,11 +151,16 @@ pub struct WeekChange {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Changes {
+    /// ISO 4217, such as `USD`.
+    #[serde(default = "usd")]
+    pub currency: String,
     pub from: Date,
     pub to: Date,
     pub baseline_from: Date,
     pub baseline_to: Date,
+    #[serde(with = "decimal")]
     pub before: f64,
+    #[serde(with = "decimal")]
     pub after: f64,
     /// Ranked, the largest first. The screen shows three and sums the rest, unless `--all`.
     #[serde(default)]
@@ -107,6 +171,7 @@ pub struct Changes {
 #[serde(rename_all = "camelCase")]
 pub struct Cause {
     /// The change over the period, in USD.
+    #[serde(with = "decimal")]
     pub amount: f64,
     pub what: String,
     /// The cause in a few words, for the sentence: `6 more EC2 nodes`.
@@ -137,7 +202,7 @@ pub enum Trend {
 #[serde(rename_all = "camelCase")]
 pub struct Action {
     pub text: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, with = "decimal::opt", skip_serializing_if = "Option::is_none")]
     pub saves_per_month: Option<f64>,
 }
 
@@ -184,19 +249,31 @@ pub struct Fix {
     pub command: Option<String>,
 }
 
-/// The glossary's states, and no other.
+/// A connection's health, in the backend's own words (`ConnectionHealth`). Receiving and checked show as Connected,
+/// failing as Failed, waiting as Waiting for first data: the glossary's words.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Status {
-    Connected,
-    Failed,
+    Receiving,
+    Checked,
     Waiting,
+    Failing,
+    Unknown,
+}
+
+impl Status {
+    pub fn is_connected(self) -> bool {
+        matches!(self, Status::Receiving | Status::Checked)
+    }
 }
 
 /// A new connection followed until its first figure. Watch mode only adds lines.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Watch {
+    /// ISO 4217, such as `USD`.
+    #[serde(default = "usd")]
+    pub currency: String,
     pub provider: String,
     pub account: String,
     #[serde(default)]
@@ -228,6 +305,7 @@ pub enum StepState {
 #[serde(rename_all = "camelCase")]
 pub struct FirstFigure {
     pub at: Timestamp,
+    #[serde(with = "decimal")]
     pub per_hour: f64,
     /// `estimated from list prices`, or `from the bill`.
     #[serde(default)]
@@ -238,12 +316,17 @@ pub struct FirstFigure {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Diff {
+    /// ISO 4217, such as `USD`.
+    #[serde(default = "usd")]
+    pub currency: String,
     pub file: String,
     /// `estimated from list prices`.
     #[serde(default)]
     pub basis: String,
     /// The monthly cost of what the change touches, before and after.
+    #[serde(with = "decimal")]
     pub before: f64,
+    #[serde(with = "decimal")]
     pub after: f64,
     #[serde(default)]
     pub items: Vec<DiffItem>,
@@ -259,7 +342,7 @@ pub struct DiffItem {
     pub address: String,
     pub what: String,
     /// USD a month; none when it depends on use.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, with = "decimal::opt", skip_serializing_if = "Option::is_none")]
     pub monthly: Option<f64>,
 }
 
@@ -277,12 +360,12 @@ impl CostNow {
     pub fn has_failed_source(&self) -> bool {
         self.providers
             .iter()
-            .any(|p| p.problem.as_ref().is_some_and(|x| x.status == Status::Failed))
+            .any(|p| p.problem.as_ref().is_some_and(|x| x.status == Status::Failing))
     }
 }
 
 impl Connections {
     pub fn has_failed(&self) -> bool {
-        self.connections.iter().any(|c| c.status == Status::Failed)
+        self.connections.iter().any(|c| c.status == Status::Failing)
     }
 }

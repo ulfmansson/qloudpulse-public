@@ -1,16 +1,33 @@
 # qloudpulse-term
 
-> Status: an experiment from D-94 ("qloudpulse in a terminal"). The screens and their data model are settled here;
-> qloudpulse's API does not answer them yet, so a run against it says so (404). `--demo` and `--from` work today.
+> Status: an experiment from D-94 ("qloudpulse in a terminal"). The screens read qloudpulse's public `/v1` API; while
+> a qloudpulse does not answer them yet, a run says so (404). `--demo` and `--from` work today.
+
+## Install
+
+Each release has a static binary for Linux (x86_64 and arm64), binaries for macOS and for Windows (x86_64 and arm64),
+their SHA-256 sums, signed build provenance, and an install script that picks the one for your machine:
+
+```bash
+curl -fsSL https://github.com/ulfmansson/qloudpulse-public/releases/download/qloudpulse-term-<version>/install.sh | sh
+```
+
+```powershell
+irm https://github.com/ulfmansson/qloudpulse-public/releases/download/qloudpulse-term-<version>/install.ps1 | iex
+```
+
+The scripts work as `qloudpulse-stack`'s do ([docs/stack.md](stack.md#install) has every option): they install
+nothing unless [`gh`](https://cli.github.com), signed in, confirms the archive's signed build provenance, and
+`--no-attest` (`$env:QLOUDPULSE_ATTEST = '0'` on Windows) installs on the checksum alone and says so. The binary goes in
+`~/.local/bin`, or on Windows in `%LOCALAPPDATA%\Programs\qloudpulse`.
+
+Or build it from `cli/term` with Rust 1.88 or later: `cargo build --release --locked`. The binary is
+`target/release/qloudpulse-term`.
 
 ## Run it
 
 ```bash
-cd cli/term && cargo build --release
-```
-
-```bash
-cli/term/target/release/qloudpulse-term --demo
+qloudpulse-term --demo
 ```
 
 With no command at a terminal it opens the full-screen view. Keys: `1` `2` `3` or `←` `→` for the screens, `↑` `↓`
@@ -37,12 +54,22 @@ qloudpulse-term diff plan.json --format markdown | gh pr comment --body-file -
 
 | Flag | Source |
 |---|---|
-| (none) | qloudpulse's API at `--endpoint` (default `https://api.qloudpulse.com`), with `QLOUDPULSE_TOKEN` or the token `qloudpulse-stack login` kept |
+| (none) | qloudpulse's API at `--endpoint` (default `https://api.qloudpulse.com`), with the API key in `QLOUDPULSE_API_KEY` |
 | `--from FILE` | A saved answer as JSON (`-` for stdin), or a directory with `cost.json`, `changes.json`, `connections.json` |
 | `--demo` | The mock-ups' made-up data (Fjord Freight), no token, no network |
 
-The API paths are this client's proposal, in `cli/term/src/source.rs`: `GET /v1/terminal/cost`,
-`/v1/terminal/changes?since=7d`, `/v1/terminal/connections` and `/v1/terminal/connections/{provider}/watch?account=`.
+The screens are reads of the public API, named after what they return: `GET /v1/cost`,
+`/v1/cost/changes?since=7d`, `/v1/connections` and `/v1/connections/{provider}/watch?account=`.
+
+- **Key.** A qloudpulse API key (`qpk_...`) in `QLOUDPULSE_API_KEY`, whose data scope says what it may read, as for
+  the other `/v1` reads. A `qpev_` token (an event source's, or the one `qloudpulse-stack login` keeps) prices changes
+  but does not read cost, and is refused with that said.
+- **Amounts** are decimal strings, never rounded, with the answer's `currency`; the screens show USD as `$`, EUR as
+  `€`, GBP as `£` and any other currency by its code.
+- **Connection health** uses the backend's words: `receiving` and `checked` show as Connected, `failing` as Failed,
+  `waiting` as Waiting for first data, `unknown` as Not checked yet.
+- **Errors** are RFC 7807 problems: the client shows their `title`, `detail` and `type`.
+
 The answers' shape is `cli/term/src/model.rs`; `qloudpulse-term --demo <command> --json` prints an example of each.
 `diff` never sends a Terraform plan to the API: a plan holds names, config and sometimes secrets. It reads a priced
 diff from `--from` until qloudpulse prices a plan from its price attributes alone.
@@ -65,3 +92,49 @@ symbol and a word beside it (✓ Connected, ✗ Failed, … Waiting for first da
 output Nord only sets the foreground, so it is made for a dark terminal; on a light one use `--theme auto`. Nord's red
 and purple sit under 4.5 to 1 on its own background, as D-94's check found; the symbol and the word carry those
 meanings.
+
+## Verify what you run
+
+The client holds an API key that reads your cost, so check what you run. Every archive, and the binary in it, has
+signed [SLSA build provenance](https://slsa.dev/spec/v1.0/provenance) made by
+[`.github/workflows/cli-term-release.yml`](../.github/workflows/cli-term-release.yml) on GitHub's runners and recorded in
+Sigstore's public log. Nothing built on a laptop can carry it:
+
+```bash
+VERSION=0.1.0
+TARGET=x86_64-unknown-linux-musl
+gh attestation verify "qloudpulse-term-$VERSION-$TARGET.tar.gz" --repo ulfmansson/qloudpulse-public \
+  --signer-workflow ulfmansson/qloudpulse-public/.github/workflows/cli-term-release.yml \
+  --source-ref "refs/tags/qloudpulse-term-$VERSION"
+```
+
+An installed client is checked the same way:
+
+```bash
+gh attestation verify "$(command -v qloudpulse-term)" --repo ulfmansson/qloudpulse-public \
+  --signer-workflow ulfmansson/qloudpulse-public/.github/workflows/cli-term-release.yml
+```
+
+`qloudpulse-term --version` names the commit it was built from and its date, such as `0.1.0 (1ab39062b 2026-12-19)`.
+The release workflow builds every target twice, on two runners, and checks that the binaries are the same;
+`cli/term/release.sh --reproduce`, run on the release's tag, builds it again on your machine and compares the sums.
+[docs/stack.md](stack.md#verify-what-you-run) describes each check at length; they are the same for this client.
+
+## Releasing
+
+Releases are built on GitHub's runners by [`.github/workflows/cli-term-release.yml`](../.github/workflows/cli-term-release.yml),
+never on a laptop. From an up-to-date `main`:
+
+```bash
+cli/term/release.sh --publish
+```
+
+It works as `qloudpulse-stack`'s does ([docs/stack.md](stack.md#releasing)): it raises the version when needed (asking
+Claude Code whether the change is breaking, a feature or a fix, or `--bump-as`), dates the changelog section, commits
+`cli/term: release <version>` to `main`, and pushes it with the tag `qloudpulse-term-<version>`, which starts the
+workflow. The workflow tests, builds every target twice and compares them, writes the SBOM and `SHA256SUMS`, signs
+provenance, and publishes the release.
+
+Before qloudpulse serves the screens, `--publish` and the workflow say that `https://api.qloudpulse.com/v1/cost` does
+not answer yet and go on: such a release works with `--demo` and `--from`. `cli/term/release.sh` without `--publish`
+builds every target locally for a try (Docker for Linux and Windows, rustup for macOS) and releases nothing.

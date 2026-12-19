@@ -13,4 +13,9 @@ and versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   characters, and the exit code is 2 when a connection has failed.
 - Themes: Nord by default, painted to the edge in the full-screen view; `auto`, `qloudpulse-light`,
   `qloudpulse-dark`, `ansi16` and `none`. `NO_COLOR` and `--no-color` turn colour off.
+- Released like `qloudpulse-stack`: binaries for Linux, macOS and Windows with SHA-256 sums, signed build provenance,
+  an SBOM, and `install.sh` / `install.ps1`. `--version` names the commit it was built from.
 - `--demo` shows the mock-ups' made-up data; `--from FILE` (or a directory of answers) shows a saved answer.
+- Reads qloudpulse's public API with an API key (`qpk_...`) in `QLOUDPULSE_API_KEY`: `/v1/cost`, `/v1/cost/changes`,
+  `/v1/connections` and `/v1/connections/{provider}/watch`, with decimal-string amounts in the answer's currency,
+  the backend's connection-health words, and RFC 7807 problems for errors.

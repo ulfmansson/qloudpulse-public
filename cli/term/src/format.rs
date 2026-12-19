@@ -5,6 +5,52 @@ use jiff::Timestamp;
 use jiff::civil::Date;
 use jiff::tz::TimeZone;
 
+/// Amounts in one currency: `$` for USD, `€` for EUR, `£` for GBP, else the code after the figure (`1,204.00 SEK`).
+#[derive(Debug, Clone, Copy)]
+pub struct Money<'a>(pub &'a str);
+
+impl Money<'_> {
+    fn wrap(&self, sign: &str, digits: String) -> String {
+        match self.0.to_ascii_uppercase().as_str() {
+            "USD" | "" => format!("{sign}${digits}"),
+            "EUR" => format!("{sign}€{digits}"),
+            "GBP" => format!("{sign}£{digits}"),
+            code => format!("{sign}{digits} {code}"),
+        }
+    }
+
+    /// `$22,419.70`; `-$47.00`.
+    pub fn amount(&self, v: f64) -> String {
+        let sign = if v < 0.0 { "-" } else { "" };
+        let cents = (v.abs() * 100.0).round() as u64;
+        self.wrap(sign, format!("{}.{:02}", group(cents / 100), cents % 100))
+    }
+
+    /// `$42,400`: whole units, for forecasts and savings.
+    pub fn whole(&self, v: f64) -> String {
+        let sign = if v < 0.0 { "-" } else { "" };
+        self.wrap(sign, group(v.abs().round() as u64))
+    }
+
+    /// `+$1,412.80`, `-$47.00`.
+    pub fn signed(&self, v: f64) -> String {
+        if v < 0.0 {
+            self.amount(v)
+        } else {
+            format!("+{}", self.amount(v))
+        }
+    }
+
+    /// What the amounts are in, for a title: `USD`.
+    pub fn code(&self) -> String {
+        if self.0.is_empty() {
+            "USD".into()
+        } else {
+            self.0.to_ascii_uppercase()
+        }
+    }
+}
+
 /// `$22,419.70`; `-$47.00`.
 pub fn money(usd: f64) -> String {
     let sign = if usd < 0.0 { "-" } else { "" };
@@ -255,6 +301,9 @@ mod tests {
         assert_eq!(money_whole(42_400.0), "$42,400");
         assert_eq!(money_signed(1_412.8), "+$1,412.80");
         assert_eq!(money(1_000_000.0), "$1,000,000.00");
+        assert_eq!(Money("EUR").amount(-3.5), "-€3.50");
+        assert_eq!(Money("SEK").whole(1204.0), "1,204 SEK");
+        assert_eq!(Money("usd").signed(1.0), "+$1.00");
     }
 
     #[test]

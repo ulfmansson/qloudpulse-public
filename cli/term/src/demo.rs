@@ -19,6 +19,7 @@ pub fn cost() -> CostNow {
         1102.0, 1110.4, 1108.9, 1115.2, 1120.7, 1131.3, 1140.8, 1180.5, 1195.1, 1210.6, 1230.2, 1380.9, 1520.3, 1612.0,
     ];
     CostNow {
+        currency: "USD".into(),
         company: "Fjord Freight".into(),
         from: dec(1),
         to: dec(19),
@@ -60,7 +61,7 @@ pub fn cost() -> CostNow {
                 share_pct: 9.0,
                 problem: Some(SourceProblem {
                     last_read: at("2026-12-19T11:00:00Z"),
-                    status: Status::Failed,
+                    status: Status::Failing,
                 }),
             },
         ],
@@ -99,6 +100,7 @@ pub fn changes() -> Changes {
         action: None,
     };
     Changes {
+        currency: "USD".into(),
         from: dec(12),
         to: dec(18),
         baseline_from: dec(5),
@@ -173,7 +175,7 @@ pub fn connections() -> Connections {
             Connection {
                 provider: "datadog".into(),
                 scope: "datadoghq.eu".into(),
-                status: Status::Failed,
+                status: Status::Failing,
                 since: Some(at("2026-12-19T11:40:00Z")),
                 last_read: Some(at("2026-12-19T11:00:00Z")),
                 due: None,
@@ -186,7 +188,7 @@ pub fn connections() -> Connections {
             Connection {
                 provider: "aws".into(),
                 scope: "4 accounts, 17 regions".into(),
-                status: Status::Connected,
+                status: Status::Receiving,
                 since: None,
                 last_read: Some(at("2026-12-19T14:00:00Z")),
                 due: None,
@@ -199,7 +201,7 @@ pub fn connections() -> Connections {
             Connection {
                 provider: "azure".into(),
                 scope: "2 subscriptions".into(),
-                status: Status::Connected,
+                status: Status::Checked,
                 since: None,
                 last_read: Some(at("2026-12-19T06:00:00Z")),
                 due: None,
@@ -278,6 +280,7 @@ pub fn watch(account: &str, steps: usize) -> Watch {
     ];
     let done = steps > all.len();
     Watch {
+        currency: "USD".into(),
         provider: "aws".into(),
         account: account.into(),
         steps: all.into_iter().take(steps).collect(),
@@ -291,6 +294,7 @@ pub fn watch(account: &str, steps: usize) -> Watch {
 
 pub fn diff(file: &str) -> Diff {
     Diff {
+        currency: "USD".into(),
         file: file.into(),
         basis: "estimated from list prices".into(),
         before: 14_292.00,

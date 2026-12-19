@@ -7,10 +7,9 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
-use anyhow::{Context as _, Result, bail};
+use anyhow::{Result, bail};
 use clap::{Parser, Subcommand, ValueEnum};
 
-use qloudpulse_stack::{credentials, login};
 use qloudpulse_term::format::Clock;
 use qloudpulse_term::screens::{self, Opts};
 use qloudpulse_term::source::{self, Source};
@@ -23,7 +22,7 @@ const BIN: &str = "qloudpulse-term";
 #[derive(Parser, Debug)]
 #[command(
     name = BIN,
-    version,
+    version = env!("QLOUDPULSE_LONG_VERSION"),
     about = "qloudpulse in a terminal: cost now, what changed and why, connections, and a change's cost diff",
     long_about = "qloudpulse in a terminal. With no command at a terminal it opens the full-screen view; each command \
                   prints its answer and ends.\n\nExit codes: 0 when all is well, 1 for an error, 2 when a connection \
@@ -138,22 +137,6 @@ fn main() -> ExitCode {
     }
 }
 
-/// The token for the API: QLOUDPULSE_TOKEN, else the one `qloudpulse-stack login` kept.
-fn token(endpoint: &str) -> Result<String> {
-    if let Some(t) = std::env::var("QLOUDPULSE_TOKEN")
-        .ok()
-        .map(|t| t.trim().to_string())
-        .filter(|t| !t.is_empty())
-    {
-        return Ok(t);
-    }
-    let origin = login::origin(endpoint)?;
-    credentials::system().load(&origin, credentials::now()).map(|s| s.token).context(
-        "no token: set QLOUDPULSE_TOKEN, or sign in with `qloudpulse-stack login`. To try the screens without one, add \
-         --demo",
-    )
-}
-
 fn source(cli: &Cli) -> Result<Source> {
     if cli.demo {
         return Ok(Source::Demo);
@@ -161,10 +144,11 @@ fn source(cli: &Cli) -> Result<Source> {
     if let Some(f) = &cli.from {
         return Ok(Source::File(f.clone()));
     }
-    qloudpulse_stack::send::check_endpoint(&cli.endpoint)?;
+    source::check_endpoint(&cli.endpoint)?;
+    let key = source::api_key(std::env::var(source::KEY_VARIABLE).ok())?;
     Ok(Source::Api {
         endpoint: cli.endpoint.clone(),
-        token: token(&cli.endpoint)?,
+        token: key,
     })
 }
 

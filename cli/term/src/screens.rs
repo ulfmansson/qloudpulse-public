@@ -2,7 +2,7 @@
 //! With `plain` (piped, `--plain`, or for a screen reader) there are no box or block characters, and every chart's
 //! sentence takes the chart's place.
 
-use crate::format::{self, Clock, money, money_signed, money_whole, pct};
+use crate::format::{self, Clock, Money, pct};
 use crate::model::*;
 use crate::text::{Line, pad, right};
 use crate::theme::{Provider, Role};
@@ -71,6 +71,7 @@ fn change_role(change: f64) -> Role {
 
 /// Cost now: is this a real spike?
 pub fn cost(c: &CostNow, o: &Opts) -> Vec<Line> {
+    let m = Money(&c.currency);
     let tz = o.clock.zone_name();
     let mut out = vec![
         title(
@@ -82,9 +83,9 @@ pub fn cost(c: &CostNow, o: &Opts) -> Vec<Line> {
             ],
         ),
         Line::blank(),
-        figure(money(c.month_to_date), Line::new().ink2("this month so far")),
+        figure(m.amount(c.month_to_date), Line::new().ink2("this month so far")),
         figure(
-            money_whole(c.forecast),
+            m.whole(c.forecast),
             Line::new().ink2(format!("forecast for {}", format::month_long(c.to))),
         ),
     ];
@@ -95,16 +96,16 @@ pub fn cost(c: &CostNow, o: &Opts) -> Vec<Line> {
             .role(change_role(ch), pct(ch))
             .ink2(format!(" on {}", c.today.compared_with));
     }
-    out.push(figure(money(c.today.amount), today));
+    out.push(figure(m.amount(c.today.amount), today));
 
     if let (Some(first), Some(last)) = (c.per_day.first(), c.per_day.last()) {
         let low = c.per_day.iter().min_by(|a, b| a.amount.total_cmp(&b.amount)).unwrap();
         let high = c.per_day.iter().max_by(|a, b| a.amount.total_cmp(&b.amount)).unwrap();
         let sentence = format!(
             "low {} on {} · high {} on {}",
-            money_whole(low.amount),
+            m.whole(low.amount),
             format::day(low.date),
-            money_whole(high.amount),
+            m.whole(high.amount),
             format::day(high.date)
         );
         out.push(Line::blank());
@@ -143,7 +144,7 @@ pub fn cost(c: &CostNow, o: &Opts) -> Vec<Line> {
         for (i, p) in c.providers.iter().enumerate() {
             let mut l = o
                 .provider(Line::new(), &p.provider, 14)
-                .ink(right(&money(p.this_month), 12))
+                .ink(right(&m.amount(p.this_month), 12))
                 .ink("   ");
             l = match p.vs_last_month_pct {
                 Some(ch) => l.role(change_role(ch), pad(&pct(ch), 10)),
@@ -158,9 +159,9 @@ pub fn cost(c: &CostNow, o: &Opts) -> Vec<Line> {
             out.push(l.head(i));
             if let Some(problem) = &p.problem {
                 let what = match problem.status {
-                    Status::Failed => format!("connection failed: {} connections", o.bin),
+                    Status::Failing => format!("connection failed: {} connections", o.bin),
                     Status::Waiting => "Waiting for first data".to_string(),
-                    Status::Connected => "late".to_string(),
+                    Status::Receiving | Status::Checked | Status::Unknown => "late".to_string(),
                 };
                 out.push(
                     Line::new()
@@ -182,7 +183,11 @@ pub fn cost(c: &CostNow, o: &Opts) -> Vec<Line> {
                 Some(r) => format!("{}, {r}", s.service),
                 None => s.service.clone(),
             };
-            out.push(Line::new().ink(pad(&name, name_width)).ink(right(&money(s.amount), 12)));
+            out.push(
+                Line::new()
+                    .ink(pad(&name, name_width))
+                    .ink(right(&m.amount(s.amount), 12)),
+            );
         }
     }
 
@@ -201,7 +206,7 @@ pub fn cost(c: &CostNow, o: &Opts) -> Vec<Line> {
     if let Some(failed) = c
         .providers
         .iter()
-        .find(|p| p.problem.as_ref().is_some_and(|x| x.status == Status::Failed))
+        .find(|p| p.problem.as_ref().is_some_and(|x| x.status == Status::Failing))
     {
         let last = failed.problem.as_ref().unwrap().last_read;
         out.push(Line::text(format!(
@@ -216,6 +221,7 @@ pub fn cost(c: &CostNow, o: &Opts) -> Vec<Line> {
 
 /// What changed and why: causes ranked, three unless `all`.
 pub fn changes(c: &Changes, o: &Opts, all: bool) -> Vec<Line> {
+    let m = Money(&c.currency);
     let tz = o.clock.zone_name();
     let total = c.after - c.before;
     let days = (c.to - c.from).get_days() + 1;
@@ -238,10 +244,10 @@ pub fn changes(c: &Changes, o: &Opts, all: bool) -> Vec<Line> {
     let change_pct = if c.before > 0.0 { total / c.before * 100.0 } else { 0.0 };
     out.push(
         Line::new()
-            .bold(money_signed(total))
+            .bold(m.signed(total))
             .ink2(format!(" {per}, "))
             .role(change_role(total), pct(change_pct))
-            .ink(format!("   {} → {}", money(c.before), money(c.after))),
+            .ink(format!("   {} → {}", m.amount(c.before), m.amount(c.after))),
     );
 
     let shown = if all { c.causes.len() } else { c.causes.len().min(3) };
@@ -250,7 +256,7 @@ pub fn changes(c: &Changes, o: &Opts, all: bool) -> Vec<Line> {
         out.push(
             Line::new()
                 .key(&(i + 1).to_string(), 4, Role::Ink)
-                .bold(right(&money_signed(cause.amount), 10))
+                .bold(right(&m.signed(cause.amount), 10))
                 .ink(format!("   {}", cause.what))
                 .head(i),
         );
@@ -265,7 +271,7 @@ pub fn changes(c: &Changes, o: &Opts, all: bool) -> Vec<Line> {
         if let Some(a) = &cause.action {
             let mut l = Line::new().ink(" ".repeat(17)).role(Role::Accent, "→ ").ink(&a.text);
             if let Some(s) = a.saves_per_month {
-                l = l.ink(": ").bold(format!("saves {} a month", money_whole(s)));
+                l = l.ink(": ").bold(format!("saves {} a month", m.whole(s)));
             }
             out.push(l.detail(i));
         }
@@ -277,7 +283,7 @@ pub fn changes(c: &Changes, o: &Opts, all: bool) -> Vec<Line> {
         out.push(
             Line::new()
                 .ink(" ".repeat(4))
-                .bold(right(&money_signed(sum), 10))
+                .bold(right(&m.signed(sum), 10))
                 .ink(format!("   {} smaller changes: ", rest.len()))
                 .ink(format!("{} why --all", o.bin)),
         );
@@ -290,9 +296,9 @@ pub fn changes(c: &Changes, o: &Opts, all: bool) -> Vec<Line> {
         format!("in these {days} days")
     };
     let mut sentence = if total >= 0.0 {
-        format!("Cost rose {} {period}.", money(total))
+        format!("Cost rose {} {period}.", m.amount(total))
     } else {
-        format!("Cost fell {} {period}.", money(-total))
+        format!("Cost fell {} {period}.", m.amount(-total))
     };
     if total > 0.0
         && let Some(top) = c.causes.first()
@@ -320,9 +326,10 @@ pub fn changes(c: &Changes, o: &Opts, all: bool) -> Vec<Line> {
 
 fn status_word(s: Status) -> (&'static str, &'static str, Role) {
     match s {
-        Status::Connected => ("✓", "Connected", Role::Good),
-        Status::Failed => ("✗", "Failed", Role::Bad),
+        Status::Receiving | Status::Checked => ("✓", "Connected", Role::Good),
+        Status::Failing => ("✗", "Failed", Role::Bad),
         Status::Waiting => ("…", "Waiting for first data", Role::Caution),
+        Status::Unknown => ("?", "Not checked yet", Role::Ink2),
     }
 }
 
@@ -336,7 +343,7 @@ fn names(list: &[String]) -> String {
 
 /// Every connection's health, the failed ones first with their fix.
 pub fn connections(c: &Connections, o: &Opts) -> Vec<Line> {
-    let count = |s| c.connections.iter().filter(|x| x.status == s).count();
+    let count = |f: fn(Status) -> bool| c.connections.iter().filter(|x| f(x.status)).count();
     let mut out = vec![
         title(
             "Connections",
@@ -346,9 +353,10 @@ pub fn connections(c: &Connections, o: &Opts) -> Vec<Line> {
     ];
     let mut counts = Line::new();
     for (i, (n, word)) in [
-        (count(Status::Connected), "connected"),
-        (count(Status::Failed), "failed"),
-        (count(Status::Waiting), "waiting for first data"),
+        (count(Status::is_connected), "connected"),
+        (count(|s| s == Status::Failing), "failed"),
+        (count(|s| s == Status::Waiting), "waiting for first data"),
+        (count(|s| s == Status::Unknown), "not checked yet"),
     ]
     .into_iter()
     .filter(|(n, _)| *n > 0)
@@ -363,9 +371,10 @@ pub fn connections(c: &Connections, o: &Opts) -> Vec<Line> {
 
     let mut sorted: Vec<&Connection> = c.connections.iter().collect();
     sorted.sort_by_key(|x| match x.status {
-        Status::Failed => 0,
-        Status::Connected => 1,
+        Status::Failing => 0,
+        Status::Receiving | Status::Checked => 1,
         Status::Waiting => 2,
+        Status::Unknown => 3,
     });
     let status_col = if o.wide { 52 } else { 40 };
     for (i, conn) in sorted.iter().enumerate() {
@@ -376,9 +385,10 @@ pub fn connections(c: &Connections, o: &Opts) -> Vec<Line> {
         let used = 2 + 14;
         out.push(l.ink(pad(&conn.scope, status_col - used)).role(role, word).head(i));
         let when = match conn.status {
-            Status::Failed => conn.since.map(|t| format!("since {}", o.clock.time(t))),
-            Status::Connected => conn.last_read.map(|t| format!("last read {}", o.clock.time(t))),
+            Status::Failing => conn.since.map(|t| format!("since {}", o.clock.time(t))),
+            Status::Receiving | Status::Checked => conn.last_read.map(|t| format!("last read {}", o.clock.time(t))),
             Status::Waiting => conn.due.map(|t| format!("due about {}", o.clock.time(t))),
+            Status::Unknown => None,
         };
         if let Some(w) = when {
             out.push(Line::new().ink(" ".repeat(status_col)).ink2(w).detail(i));
@@ -407,7 +417,7 @@ pub fn connections(c: &Connections, o: &Opts) -> Vec<Line> {
                 ),
             }
         }
-        if conn.status == Status::Failed
+        if conn.status == Status::Failing
             && let Some(last) = conn.last_read
         {
             out.push(
@@ -423,14 +433,14 @@ pub fn connections(c: &Connections, o: &Opts) -> Vec<Line> {
     }
 
     out.push(Line::blank());
-    let of = |s: Status| -> Vec<String> {
+    let of = |f: fn(Status) -> bool| -> Vec<String> {
         sorted
             .iter()
-            .filter(|x| x.status == s)
+            .filter(|x| f(x.status))
             .map(|x| Provider::name(&x.provider))
             .collect()
     };
-    for conn in sorted.iter().filter(|x| x.status == Status::Failed) {
+    for conn in sorted.iter().filter(|x| x.status == Status::Failing) {
         let since = conn
             .since
             .map(|t| format!(" since {}", o.clock.time(t)))
@@ -441,7 +451,7 @@ pub fn connections(c: &Connections, o: &Opts) -> Vec<Line> {
         )));
     }
     let mut tail = Vec::new();
-    let ok = of(Status::Connected);
+    let ok = of(Status::is_connected);
     if !ok.is_empty() {
         tail.push(format!(
             "{} {} connected.",
@@ -449,7 +459,7 @@ pub fn connections(c: &Connections, o: &Opts) -> Vec<Line> {
             if ok.len() == 1 { "is" } else { "are" }
         ));
     }
-    let waiting = of(Status::Waiting);
+    let waiting = of(|s| s == Status::Waiting);
     if !waiting.is_empty() {
         tail.push(format!(
             "{} {} for {} first data.",
@@ -510,12 +520,13 @@ pub fn watch_step(s: &WatchStep, o: &Opts) -> Vec<Line> {
 
 /// The end of a watch: the first figure.
 pub fn watch_end(w: &Watch, f: &FirstFigure, o: &Opts) -> Vec<Line> {
+    let m = Money(&w.currency);
     vec![
         Line::new()
             .role(Role::Good, "✓ ")
             .ink2(format!("{}  ", o.clock.seconds(f.at)))
             .ink("First figure: ")
-            .bold(format!("{} an hour", money(f.per_hour)))
+            .bold(format!("{} an hour", m.amount(f.per_hour)))
             .ink(if f.basis.is_empty() {
                 String::new()
             } else {
@@ -541,9 +552,10 @@ fn diff_symbol(a: DiffAction) -> (&'static str, Role) {
 }
 
 fn diff_sentence(d: &Diff) -> String {
+    let m = Money(&d.currency);
     let total = d.after - d.before;
     let verb = if total >= 0.0 { "adds" } else { "saves" };
-    let mut s = format!("This change {verb} about {} a month", money_whole(total.abs()));
+    let mut s = format!("This change {verb} about {} a month", m.whole(total.abs()));
     if let Some(driver) = &d.driver {
         s.push_str(&format!(", mostly from {driver}"));
     }
@@ -553,24 +565,25 @@ fn diff_sentence(d: &Diff) -> String {
 
 /// A change's cost diff: what a plan adds to the monthly cost.
 pub fn diff(d: &Diff, o: &Opts) -> Vec<Line> {
+    let m = Money(&d.currency);
     let total = d.after - d.before;
     let change_pct = if d.before > 0.0 { total / d.before * 100.0 } else { 0.0 };
     let basis = if d.basis.is_empty() {
-        "USD a month".to_string()
+        format!("{} a month", m.code())
     } else {
-        format!("{}, USD a month", d.basis)
+        format!("{}, {} a month", d.basis, m.code())
     };
     let mut out = vec![
         title("Cost of this change", &[d.file.clone(), basis]),
         Line::blank(),
         Line::new()
-            .bold(format!("{} a month", money_signed(total)))
+            .bold(format!("{} a month", m.signed(total)))
             .ink(", ")
             .role(change_role(total), pct(change_pct))
             .ink(format!(
                 "   {} → {} for what it touches",
-                money(d.before),
-                money(d.after)
+                m.amount(d.before),
+                m.amount(d.after)
             )),
         Line::blank(),
     ];
@@ -578,7 +591,7 @@ pub fn diff(d: &Diff, o: &Opts) -> Vec<Line> {
     for (i, item) in d.items.iter().enumerate() {
         let (sym, role) = diff_symbol(item.action);
         let amount = match item.monthly {
-            Some(m) => Line::new().role(change_role(m), right(&money_signed(m), 12)),
+            Some(v) => Line::new().role(change_role(v), right(&m.signed(v), 12)),
             None => Line::new().ink2(right("not counted", 12)),
         };
         let mut l = Line::new()
@@ -595,11 +608,12 @@ pub fn diff(d: &Diff, o: &Opts) -> Vec<Line> {
 
 /// The diff as Markdown, for a pull request comment: no colour.
 pub fn diff_markdown(d: &Diff) -> String {
+    let m = Money(&d.currency);
     let total = d.after - d.before;
     let change_pct = if d.before > 0.0 { total / d.before * 100.0 } else { 0.0 };
     let mut s = format!(
         "**Cost of this change: {} a month ({})**",
-        money_signed(total),
+        m.signed(total),
         format::pct_words(change_pct)
     );
     if !d.basis.is_empty() {
@@ -614,7 +628,7 @@ pub fn diff_markdown(d: &Diff) -> String {
             DiffAction::NotCounted => "Not counted",
         };
         let what = item.what.replace(" → ", " to ").replace('|', "\\|");
-        let amount = item.monthly.map(money_signed).unwrap_or_default();
+        let amount = item.monthly.map(|v| m.signed(v)).unwrap_or_default();
         let what = if item.action == DiffAction::NotCounted {
             what
         } else {
@@ -703,6 +717,22 @@ mod tests {
         assert!(t.contains("      qloudpulse-term connections check datadog"));
         assert!(t.contains("Datadog's cost stops at 11:00 UTC, the last read that worked."));
         assert!(t.contains("Datadog has failed since 11:40 UTC, so its cost stops at the last read.\nAWS and Azure are connected. Kubernetes waits for its first data."));
+    }
+
+    #[test]
+    fn the_backends_five_words_read_as_the_glossarys() {
+        let mut c = demo::connections();
+        c.connections[3].status = Status::Unknown;
+        let t = text(&connections(&c, &Opts::default()));
+        assert!(t.contains("2 connected · 1 failed · 1 not checked yet"), "{t}");
+        assert!(t.contains("? ■ Kubernetes"));
+        assert!(
+            t.lines()
+                .any(|l| l.starts_with("✓ ■ Azure") && l.trim_end().ends_with("Connected")),
+            "checked is connected"
+        );
+        let raw = serde_json::to_string(&demo::connections()).unwrap();
+        assert!(raw.contains("\"status\":\"failing\"") && raw.contains("\"status\":\"checked\""));
     }
 
     #[test]

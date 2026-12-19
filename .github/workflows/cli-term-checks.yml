@@ -47,6 +47,18 @@ jobs:
       - run: cargo test --locked
 
 
+  # install.sh's provenance check in every mode, with a stand-in for gh: required by default (and with --attest), so
+  # that nothing is installed without it; never run with --no-attest. Offline, under the runner's sh (dash).
+  installer:
+    name: install.sh provenance modes
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: sh ../tests/install-attest.sh term
+
   clippy:
     name: cargo clippy
     runs-on: ubuntu-24.04
