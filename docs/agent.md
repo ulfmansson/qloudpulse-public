@@ -22,14 +22,14 @@ in [Profiles for Cost by code](#profiles-for-cost-by-code).
 ## Install with Helm
 
 Download the chart of a release, [check it](#verify-what-you-install), and install it from the file. These commands
-are for release 0.3.0. Releases from 0.2.0 on can be checked.
+are for release 0.4.0. Releases from 0.2.0 on can be checked.
 
 ```bash
-curl -fsSLO https://github.com/ulfmansson/qloudpulse-public/releases/download/qloudpulse-agent-0.3.0/qloudpulse-agent-0.3.0.tgz
+curl -fsSLO https://github.com/ulfmansson/qloudpulse-public/releases/download/qloudpulse-agent-0.4.0/qloudpulse-agent-0.4.0.tgz
 ```
 
 ```bash
-helm upgrade --install qloudpulse-agent qloudpulse-agent-0.3.0.tgz \
+helm upgrade --install qloudpulse-agent qloudpulse-agent-0.4.0.tgz \
   --namespace qloudpulse --create-namespace \
   --set clusterName=<eks-cluster-name> \
   --set endpoint=<address-from-qloudpulse> \
@@ -46,7 +46,7 @@ committed sooner or later. To keep it out of all three, create the Secret yourse
 Download the YAML of a release and [check it](#verify-what-you-install).
 
 ```bash
-curl -fsSLO https://github.com/ulfmansson/qloudpulse-public/releases/download/qloudpulse-agent-0.3.0/qloudpulse-agent.yaml
+curl -fsSLO https://github.com/ulfmansson/qloudpulse-public/releases/download/qloudpulse-agent-0.4.0/qloudpulse-agent.yaml
 ```
 
 Replace the two `REPLACE-WITH` values the top of the file names, the cluster's name and the address, then:
@@ -102,7 +102,7 @@ way, by tag and digest: both are beside the Collector's in `Chart.yaml`, as `qlo
 **The download is whole.** A release's `SHA256SUMS` has the SHA-256 of the chart and of the YAML:
 
 ```bash
-curl -fsSLO https://github.com/ulfmansson/qloudpulse-public/releases/download/qloudpulse-agent-0.3.0/SHA256SUMS
+curl -fsSLO https://github.com/ulfmansson/qloudpulse-public/releases/download/qloudpulse-agent-0.4.0/SHA256SUMS
 ```
 
 ```bash
@@ -119,9 +119,9 @@ Sigstore's public transparency log. Nothing packaged on a laptop can carry it. W
 [GitHub CLI](https://cli.github.com), signed in to any GitHub account:
 
 ```bash
-gh attestation verify qloudpulse-agent-0.3.0.tgz --repo ulfmansson/qloudpulse-public \
+gh attestation verify qloudpulse-agent-0.4.0.tgz --repo ulfmansson/qloudpulse-public \
   --signer-workflow ulfmansson/qloudpulse-public/.github/workflows/agent-release.yml \
-  --source-ref refs/tags/qloudpulse-agent-0.3.0
+  --source-ref refs/tags/qloudpulse-agent-0.4.0
 ```
 
 The same command checks `qloudpulse-agent.yaml`. Without the GitHub CLI, or offline, use Sigstore's own
@@ -129,11 +129,11 @@ The same command checks `qloudpulse-agent.yaml`. Without the GitHub CLI, or offl
 
 ```bash
 cosign verify-blob-attestation \
-  --bundle qloudpulse-agent-0.3.0.provenance.sigstore.json \
+  --bundle qloudpulse-agent-0.4.0.provenance.sigstore.json \
   --type slsaprovenance1 \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com \
-  --certificate-identity "https://github.com/ulfmansson/qloudpulse-public/.github/workflows/agent-release.yml@refs/tags/qloudpulse-agent-0.3.0" \
-  qloudpulse-agent-0.3.0.tgz
+  --certificate-identity "https://github.com/ulfmansson/qloudpulse-public/.github/workflows/agent-release.yml@refs/tags/qloudpulse-agent-0.4.0" \
+  qloudpulse-agent-0.4.0.tgz
 ```
 
 Then read what you are about to apply. The YAML is about three hundred lines, and
