@@ -1,9 +1,12 @@
 # The cluster agent's checks, on every pull request and on main: the chart lints and renders, every rendered object
-# is a valid Kubernetes object, manifests/qloudpulse-agent.yaml is exactly what the chart renders, and the image is
-# pinned by the digest the registry still gives its tag. Weekly too, since a tag can be moved after it was pinned.
+# is a valid Kubernetes object, manifests/qloudpulse-agent.yaml is exactly what the chart renders, the Collector the
+# chart pins accepts the config of every render, and the image is pinned by the digest the registry still gives its
+# tag. Weekly too, since a tag can be moved after it was pinned.
 #
 # scripts/check-chart.sh is the whole of the first job, so it runs the same on a laptop. Every action is pinned by
-# commit; Helm and kubeconform are pinned by version and SHA-256 (scripts/ci-tools.sh).
+# commit; Helm and kubeconform are pinned by version and SHA-256 (scripts/ci-tools.sh), and the Collector that reads
+# the config (scripts/check-agent-config.sh) is the image Chart.yaml pins, pulled by its digest with the runner's
+# Docker.
 name: Agent checks
 
 on:
@@ -36,9 +39,10 @@ jobs:
           persist-credentials: false
       - name: Install Helm and kubeconform
         run: sh scripts/ci-tools.sh
-      - name: Lint, render, compare with the manifest, validate
+      - name: Lint, render, compare with the manifest, validate, load the config into the Collector
         env:
           KUBECONFORM: required
+          DOCKER: required
         run: sh scripts/check-chart.sh
 
   image:

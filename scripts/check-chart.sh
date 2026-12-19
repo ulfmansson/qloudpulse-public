@@ -9,6 +9,9 @@
 #   5. Every rendered object is a valid Kubernetes object (kubeconform), when kubeconform is installed. CI sets
 #      KUBECONFORM=required, so it cannot be skipped there. kubeconform reads the schemas of KUBERNETES_VERSION from
 #      github.com/yannh/kubernetes-json-schema as it runs.
+#   6. The Collector the chart pins accepts the config of every render (scripts/check-agent-config.sh, which says
+#      what that covers), when Docker is running. CI sets DOCKER=required, so it cannot be skipped there. It comes
+#      last: it pulls the image, and a registry that cannot be reached then hides nothing the steps before it found.
 #
 # Needs helm; the workflow pins the version (scripts/ci-tools.sh).
 set -eu
@@ -114,6 +117,11 @@ render network-policy "$@" --set token=check --set networkPolicy.enabled=true \
 grep -q '^kind: NetworkPolicy$' "$TMP/network-policy.yaml" || fail "networkPolicy.enabled rendered no NetworkPolicy"
 if grep -q '^kind: NetworkPolicy$' "$TMP/defaults.yaml"; then fail "a NetworkPolicy was rendered without networkPolicy.enabled"; fi
 refuse "a NetworkPolicy with no addresses" "$@" --set token=check --set networkPolicy.enabled=true
+# The kubelet's certificate is checked before the token is sent, unless that is turned off by name.
+render kubelet-skip-verify "$@" --set token=check --set kubelet.insecureSkipVerify=true
+grep -q '^ *insecure_skip_verify: true$' "$TMP/kubelet-skip-verify.yaml" ||
+  fail "kubelet.insecureSkipVerify does not turn the check of the kubelet's certificate off"
+if grep -q '^ *insecure_skip_verify:' "$TMP/defaults.yaml"; then fail "the kubelet's certificate is not checked without kubelet.insecureSkipVerify"; fi
 
 # Profiles for Cost by code: nothing of them renders unless profiles.enabled is true. On, a DaemonSet of Alloy, root
 # in the host's PID namespace but not privileged, with exactly the capabilities pyroscope.ebpf's reference lists.
@@ -210,6 +218,15 @@ elif [ "${KUBECONFORM:-}" = required ]; then
   fail "kubeconform is not installed"
 else
   echo "skipped: kubeconform is not installed (the Agent checks workflow runs it)"
+fi
+
+step "the Collector accepts the config"
+if docker info >/dev/null 2>&1; then
+  sh "$root/scripts/check-agent-config.sh" "$TMP"/*.yaml "$manifest"
+elif [ "${DOCKER:-}" = required ]; then
+  fail "Docker is not running"
+else
+  echo "skipped: Docker is not running (the Agent checks workflow runs it)"
 fi
 
 printf '\ncheck-chart: all passed\n'
