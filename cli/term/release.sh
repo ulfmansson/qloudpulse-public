@@ -616,14 +616,14 @@ if [ $PUBLISH -eq 1 ]; then
   # the tagged commit and attests what it built. A binary from this machine could not be told from one built anywhere
   # else, so none is uploaded from it.
   command -v gh >/dev/null || fail "--publish needs gh"
-  # Whether the default address answers the screens yet: /v1/cost without a key is 401 once it is live. Before
+  # Whether the default address answers the screens yet: /v1/costs without a key is 401 once it is live. Before
   # that a release works with --demo and --from only; that is said here, and the release goes on if asked to.
   DEFAULT=$(sed -n 's/^pub const DEFAULT_ENDPOINT: &str = "\(.*\)";$/\1/p' "$CLI/src/source.rs")
   [ -n "$DEFAULT" ] || fail "no DEFAULT_ENDPOINT in cli/term/src/source.rs"
-  STATUS=$(curl -s -o /dev/null -w '%{http_code}' "$DEFAULT/v1/cost" || true)
+  STATUS=$(curl -s -o /dev/null -w '%{http_code}' "$DEFAULT/v1/costs" || true)
   case "$STATUS" in
     200|401) ;;
-    *) printf 'Note: %s/v1/cost answers %s, so this release works with --demo and --from only, until qloudpulse serves the screens.\n' "$DEFAULT" "$STATUS" ;;
+    *) printf 'Note: %s/v1/costs answers %s, so this release works with --demo and --from only, until qloudpulse serves the screens.\n' "$DEFAULT" "$STATUS" ;;
   esac
   git -C "$ROOT" fetch -q --tags origin main
   [ "$COMMIT" = "$(git -C "$ROOT" rev-parse origin/main)" ] \

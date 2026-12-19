@@ -20,17 +20,19 @@ pub fn cost() -> CostNow {
     ];
     CostNow {
         currency: "USD".into(),
-        company: "Fjord Freight".into(),
+        company: Some("Fjord Freight".into()),
         from: dec(1),
         to: dec(19),
-        updated_at: at("2026-12-19T14:00:00Z"),
+        updated_at: Some(at("2026-12-19T14:00:00Z")),
+        through: None,
         month_to_date: 22_419.70,
-        forecast: 42_400.0,
-        today: Today {
+        forecast: Some(42_400.0),
+        today: Some(Today {
+            label: "today so far".into(),
             amount: 931.90,
             change_pct: Some(40.0),
             compared_with: "the same hours last Saturday".into(),
-        },
+        }),
         per_day: per_day
             .iter()
             .enumerate()
@@ -60,7 +62,7 @@ pub fn cost() -> CostNow {
                 vs_last_month_pct: Some(2.0),
                 share_pct: 9.0,
                 problem: Some(SourceProblem {
-                    last_read: at("2026-12-19T11:00:00Z"),
+                    last_read: Some(at("2026-12-19T11:00:00Z")),
                     status: Status::Failing,
                 }),
             },
@@ -77,6 +79,7 @@ pub fn cost() -> CostNow {
             service: "Amazon EC2".into(),
             region: Some("eu-north-1".into()),
         }),
+        other_currencies: Vec::new(),
     }
 }
 
@@ -168,127 +171,98 @@ pub fn changes() -> Changes {
 }
 
 pub fn connections() -> Connections {
+    let conn = |provider: &str, reference: &str, name: &str, status| Connection {
+        provider: provider.into(),
+        reference: reference.into(),
+        name: name.into(),
+        status,
+        latest: None,
+        since: None,
+        checked_at: None,
+        problem: None,
+        details: Vec::new(),
+        fix: None,
+    };
     Connections {
-        company: "Fjord Freight".into(),
-        checked_at: at("2026-12-19T14:02:00Z"),
+        at: at("2026-12-19T14:02:00Z"),
         connections: vec![
             Connection {
-                provider: "datadog".into(),
-                scope: "datadoghq.eu".into(),
-                status: Status::Failing,
-                since: Some(at("2026-12-19T11:40:00Z")),
-                last_read: Some(at("2026-12-19T11:00:00Z")),
-                due: None,
+                latest: Some(at("2026-12-19T11:00:00Z")),
+                since: Some(at("2026-11-03T10:00:00Z")),
+                problem: Some("refused".into()),
                 details: vec!["The API key was revoked or deleted. Datadog answers 403 Forbidden.".into()],
                 fix: Some(Fix {
                     text: "make an API key in Organization settings › API keys".into(),
                     command: Some("{bin} connections check datadog".into()),
                 }),
+                ..conn(
+                    "datadog",
+                    "6f1c1a52-0b4e-4d8e-9a7e-2f1d3c4b5a69",
+                    "datadoghq.eu",
+                    Status::Failing,
+                )
             },
             Connection {
-                provider: "aws".into(),
-                scope: "4 accounts, 17 regions".into(),
-                status: Status::Receiving,
-                since: None,
-                last_read: Some(at("2026-12-19T14:00:00Z")),
-                due: None,
+                latest: Some(at("2026-12-19T14:00:00Z")),
+                since: Some(at("2026-10-14T09:00:00Z")),
+                checked_at: Some(at("2026-12-19T06:00:00Z")),
                 details: vec![
                     "AWS Organizations, 4 accounts. 6 regions have resources, 11 are empty.".into(),
                     "Bill export found in the payer account, last file 06:10 UTC.".into(),
                 ],
-                fix: None,
+                ..conn("aws", "111122223333", "4 accounts, 17 regions", Status::Receiving)
             },
             Connection {
-                provider: "azure".into(),
-                scope: "2 subscriptions".into(),
-                status: Status::Checked,
-                since: None,
-                last_read: Some(at("2026-12-19T06:00:00Z")),
-                due: None,
+                since: Some(at("2026-11-20T12:00:00Z")),
+                checked_at: Some(at("2026-12-19T06:00:00Z")),
                 details: vec!["From the daily export: today's cost comes at 06:00 UTC tomorrow.".into()],
-                fix: None,
+                ..conn(
+                    "azure",
+                    "0b6e2f4a-azure-subscriptions",
+                    "2 subscriptions",
+                    Status::Checked,
+                )
             },
             Connection {
-                provider: "kubernetes".into(),
-                scope: "eks-prod-eu, eks-prod-us".into(),
-                status: Status::Waiting,
-                since: None,
-                last_read: None,
-                due: Some(at("2026-12-19T15:00:00Z")),
+                since: Some(at("2026-12-19T13:51:00Z")),
                 details: vec![
                     "Kubernetes agent installed 13:51 UTC. 1 of 2 clusters reporting.".into(),
                     "eks-prod-us has not reported: check the agent pod in qloudpulse-agent.".into(),
                 ],
-                fix: None,
+                ..conn("kubernetes", "eks-prod-eu", "eks-prod-eu, eks-prod-us", Status::Waiting)
             },
         ],
     }
 }
 
-/// The watch after a new AWS account is connected, as far as it has got after `steps` of its steps; the whole watch
-/// with its first figure once `steps` passes the last.
-pub fn watch(account: &str, steps: usize) -> Watch {
-    let step = |t: &str, state, text: &str, more: &[&str]| WatchStep {
-        at: at(t),
-        state,
-        text: text.into(),
-        more: more.iter().map(|s| s.to_string()).collect(),
+/// A new AWS account followed to its first figure, as `/v1/connections/aws/{ref}` answers it on the `tick`th read:
+/// connected first, its role checked next, the first figure from the fourth read on.
+pub fn watch(account: &str, tick: usize) -> Watch {
+    let step = |name: &str, t: &str, done: bool| Step {
+        name: name.into(),
+        at: done.then(|| at(t)),
+        done,
     };
-    let all = vec![
-        step(
-            "2026-12-19T14:05:02Z",
-            StepState::Done,
-            "Role qloudpulse-read found and can be assumed",
-            &[],
-        ),
-        step(
-            "2026-12-19T14:05:04Z",
-            StepState::Done,
-            "The role is read-only: no write permission found",
-            &[],
-        ),
-        step(
-            "2026-12-19T14:05:09Z",
-            StepState::Done,
-            "17 enabled regions found. Reading each one.",
-            &[],
-        ),
-        step(
-            "2026-12-19T14:05:31Z",
-            StepState::Working,
-            "Reading resources: 9 of 17 regions",
-            &[],
-        ),
-        step(
-            "2026-12-19T14:06:12Z",
-            StepState::Done,
-            "Resources read: 412 found in 6 regions, 11 regions empty",
-            &[],
-        ),
-        step(
-            "2026-12-19T14:06:13Z",
-            StepState::Warning,
-            "Bill export not found. Cost uses list prices until it is set up.",
-            &["Set it up: {bin} connect aws --bill-export"],
-        ),
-        step(
-            "2026-12-19T14:06:13Z",
-            StepState::Working,
-            "Waiting for first hourly costs, usually within the hour.",
-            &["You can close this. We email you when the first figure is in."],
-        ),
-    ];
-    let done = steps > all.len();
+    let done = tick >= 4;
     Watch {
-        currency: "USD".into(),
-        provider: "aws".into(),
-        account: account.into(),
-        steps: all.into_iter().take(steps).collect(),
-        first_figure: done.then(|| FirstFigure {
-            at: at("2026-12-19T14:48:40Z"),
-            per_hour: 41.20,
-            basis: "estimated from list prices".into(),
+        at: at(if done {
+            "2026-12-19T14:48:40Z"
+        } else {
+            "2026-12-19T14:05:10Z"
         }),
+        provider: "aws".into(),
+        reference: account.into(),
+        name: "staging".into(),
+        status: if done { Status::Receiving } else { Status::Waiting },
+        problem: None,
+        latest: done.then(|| at("2026-12-19T14:00:00Z")),
+        done,
+        steps: vec![
+            step("connected", "2026-12-19T14:05:02Z", tick >= 1),
+            step("credential_checked", "2026-12-19T14:05:04Z", tick >= 2),
+            step("first_figure", "2026-12-19T14:48:40Z", done),
+        ],
+        collect: None,
     }
 }
 

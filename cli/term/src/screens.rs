@@ -73,30 +73,34 @@ fn change_role(change: f64) -> Role {
 pub fn cost(c: &CostNow, o: &Opts) -> Vec<Line> {
     let m = Money(&c.currency);
     let tz = o.clock.zone_name();
+    let mut head: Vec<String> = c.company.iter().cloned().collect();
+    head.push(format!("{}, {tz}", format::period(c.from, c.to, true)));
+    if let Some(t) = c.updated_at {
+        head.push(format!("updated {}", o.clock.time(t)));
+    } else if let Some(d) = c.through {
+        head.push(format!("bill in to {}", format::day(d)));
+    }
     let mut out = vec![
-        title(
-            "Cost",
-            &[
-                c.company.clone(),
-                format!("{}, {tz}", format::period(c.from, c.to, true)),
-                format!("updated {}", o.clock.time(c.updated_at)),
-            ],
-        ),
+        title("Cost", &head),
         Line::blank(),
         figure(m.amount(c.month_to_date), Line::new().ink2("this month so far")),
-        figure(
-            m.whole(c.forecast),
-            Line::new().ink2(format!("forecast for {}", format::month_long(c.to))),
-        ),
     ];
-    let mut today = Line::new().ink2("today so far");
-    if let Some(ch) = c.today.change_pct {
-        today = today
-            .ink2(", ")
-            .role(change_role(ch), pct(ch))
-            .ink2(format!(" on {}", c.today.compared_with));
+    if let Some(f) = c.forecast {
+        out.push(figure(
+            m.whole(f),
+            Line::new().ink2(format!("forecast for {}", format::month_long(c.to))),
+        ));
     }
-    out.push(figure(m.amount(c.today.amount), today));
+    if let Some(t) = &c.today {
+        let mut today = Line::new().ink2(&t.label);
+        if let Some(ch) = t.change_pct {
+            today = today
+                .ink2(", ")
+                .role(change_role(ch), pct(ch))
+                .ink2(format!(" on {}", t.compared_with));
+        }
+        out.push(figure(m.amount(t.amount), today));
+    }
 
     if let (Some(first), Some(last)) = (c.per_day.first(), c.per_day.last()) {
         let low = c.per_day.iter().min_by(|a, b| a.amount.total_cmp(&b.amount)).unwrap();
@@ -163,13 +167,11 @@ pub fn cost(c: &CostNow, o: &Opts) -> Vec<Line> {
                     Status::Waiting => "Waiting for first data".to_string(),
                     Status::Receiving | Status::Checked | Status::Unknown => "late".to_string(),
                 };
-                out.push(
-                    Line::new()
-                        .ink("  ")
-                        .role(Role::Caution, "! ")
-                        .ink2(format!("Last read {}, {what}", o.clock.time(problem.last_read)))
-                        .detail(i),
-                );
+                let text = match problem.last_read {
+                    Some(t) => format!("Last read {}, {what}", o.clock.time(t)),
+                    None => what[..1].to_uppercase() + &what[1..],
+                };
+                out.push(Line::new().ink("  ").role(Role::Caution, "! ").ink2(text).detail(i));
             }
         }
     }
@@ -208,14 +210,32 @@ pub fn cost(c: &CostNow, o: &Opts) -> Vec<Line> {
         .iter()
         .find(|p| p.problem.as_ref().is_some_and(|x| x.status == Status::Failing))
     {
-        let last = failed.problem.as_ref().unwrap().last_read;
+        out.push(Line::text(match failed.problem.as_ref().unwrap().last_read {
+            Some(last) => format!(
+                "{}'s figure stops at {}, the last read that worked.",
+                Provider::name(&failed.provider),
+                o.clock.time(last)
+            ),
+            None => format!(
+                "{}'s connection has failed, so its figure stops at its last read.",
+                Provider::name(&failed.provider)
+            ),
+        }));
+    }
+    if !c.other_currencies.is_empty() {
         out.push(Line::text(format!(
-            "{}'s figure stops at {}, the last read that worked.",
-            Provider::name(&failed.provider),
-            o.clock.time(last)
+            "The bill also has amounts in {}, left out here: qloudpulse never converts currencies.",
+            names(&c.other_currencies)
         )));
     }
-    out.push(Line::new().ink2("See why: ").ink(format!("{} why", o.bin)));
+    if c.forecast.is_none() {
+        out.push(Line::text(format!(
+            "qloudpulse's API has no forecast and no causes of a change yet: {} --demo shows them.",
+            o.bin
+        )));
+    } else {
+        out.push(Line::new().ink2("See why: ").ink(format!("{} why", o.bin)));
+    }
     out
 }
 
@@ -345,10 +365,7 @@ fn names(list: &[String]) -> String {
 pub fn connections(c: &Connections, o: &Opts) -> Vec<Line> {
     let count = |f: fn(Status) -> bool| c.connections.iter().filter(|x| f(x.status)).count();
     let mut out = vec![
-        title(
-            "Connections",
-            &[c.company.clone(), format!("checked {}", o.clock.time(c.checked_at))],
-        ),
+        title("Connections", &[format!("checked {}", o.clock.time(c.at))]),
         Line::blank(),
     ];
     let mut counts = Line::new();
@@ -383,18 +400,45 @@ pub fn connections(c: &Connections, o: &Opts) -> Vec<Line> {
         let l = Line::new().role(role, format!("{sym} "));
         let l = o.provider(l, &conn.provider, 12);
         let used = 2 + 14;
-        out.push(l.ink(pad(&conn.scope, status_col - used)).role(role, word).head(i));
+        let name = if conn.name.is_empty() {
+            &conn.reference
+        } else {
+            &conn.name
+        };
+        out.push(l.ink(pad(name, status_col - used)).role(role, word).head(i));
         let when = match conn.status {
-            Status::Failing => conn.since.map(|t| format!("since {}", o.clock.time(t))),
-            Status::Receiving | Status::Checked => conn.last_read.map(|t| format!("last read {}", o.clock.time(t))),
-            Status::Waiting => conn.due.map(|t| format!("due about {}", o.clock.time(t))),
+            Status::Receiving | Status::Failing => conn.latest.map(|t| format!("last data {}", o.clock.time(t))),
+            Status::Checked => conn.checked_at.map(|t| format!("key checked {}", o.clock.time(t))),
+            Status::Waiting => conn.since.map(|t| format!("connected {}", o.clock.time(t))),
             Status::Unknown => None,
         };
         if let Some(w) = when {
             out.push(Line::new().ink(" ".repeat(status_col)).ink2(w).detail(i));
         }
+        if conn.details.is_empty()
+            && let Some(p) = &conn.problem
+        {
+            out.push(Line::new().ink(format!("    {}", problem_words(p))).detail(i));
+        }
         for d in &conn.details {
             out.push(Line::new().ink(format!("    {}", o.cmd(d))).detail(i));
+        }
+        if conn.fix.is_none() && conn.status == Status::Failing {
+            out.push(
+                Line::new()
+                    .ink("    ")
+                    .role(Role::Accent, "Fix: ")
+                    .ink("set it up again in qloudpulse, then follow it with")
+                    .detail(i),
+            );
+            out.push(
+                Line::new()
+                    .ink(format!(
+                        "      {} connections watch {} --account {}",
+                        o.bin, conn.provider, conn.reference
+                    ))
+                    .detail(i),
+            );
         }
         if let Some(fix) = &conn.fix {
             match &fix.command {
@@ -418,7 +462,7 @@ pub fn connections(c: &Connections, o: &Opts) -> Vec<Line> {
             }
         }
         if conn.status == Status::Failing
-            && let Some(last) = conn.last_read
+            && let Some(last) = conn.latest
         {
             out.push(
                 Line::new()
@@ -433,21 +477,20 @@ pub fn connections(c: &Connections, o: &Opts) -> Vec<Line> {
     }
 
     out.push(Line::blank());
+    // Each provider once, though it may have several accounts or clusters.
     let of = |f: fn(Status) -> bool| -> Vec<String> {
-        sorted
-            .iter()
-            .filter(|x| f(x.status))
-            .map(|x| Provider::name(&x.provider))
-            .collect()
+        let mut list: Vec<String> = Vec::new();
+        for x in sorted.iter().filter(|x| f(x.status)) {
+            let n = Provider::name(&x.provider);
+            if !list.contains(&n) {
+                list.push(n);
+            }
+        }
+        list
     };
-    for conn in sorted.iter().filter(|x| x.status == Status::Failing) {
-        let since = conn
-            .since
-            .map(|t| format!(" since {}", o.clock.time(t)))
-            .unwrap_or_default();
+    for name in of(|s| s == Status::Failing) {
         out.push(Line::text(format!(
-            "{} has failed{since}, so its cost stops at the last read.",
-            Provider::name(&conn.provider)
+            "{name} has failed, so its cost stops at the last read."
         )));
     }
     let mut tail = Vec::new();
@@ -480,6 +523,30 @@ pub fn connections(c: &Connections, o: &Opts) -> Vec<Line> {
     out
 }
 
+/// What a connection's `problem` word means, for people.
+pub fn problem_words(p: &str) -> String {
+    match p {
+        "refused" => "The provider refuses qloudpulse's access: the key or role was removed or changed.".into(),
+        "paused" => "The connection is paused in qloudpulse.".into(),
+        "stopped" => "It has stopped sending data.".into(),
+        "silent" => "Nothing has arrived from it lately.".into(),
+        other => format!("The connection check says: {other}."),
+    }
+}
+
+fn what_is(w: &Watch) -> String {
+    let kind = match w.provider.as_str() {
+        "aws" => "account",
+        "kubernetes" => "cluster",
+        _ => "connection",
+    };
+    if w.name.is_empty() || w.name == w.reference {
+        format!("{} {kind} {}", Provider::name(&w.provider), w.reference)
+    } else {
+        format!("{} {kind} {} ({})", Provider::name(&w.provider), w.name, w.reference)
+    }
+}
+
 /// The line a watch starts with.
 pub fn watch_header(w: &Watch, interactive: bool) -> Vec<Line> {
     let stop = if interactive {
@@ -489,56 +556,111 @@ pub fn watch_header(w: &Watch, interactive: bool) -> Vec<Line> {
     };
     vec![
         Line::new()
-            .bold(format!(
-                "Watching {} account {}",
-                Provider::name(&w.provider),
-                w.account
-            ))
+            .bold(format!("Watching {}", what_is(w)))
             .ink2(format!(" · {stop}")),
         Line::blank(),
     ]
 }
 
-/// One step of a watch, and the lines under it.
-pub fn watch_step(s: &WatchStep, o: &Opts) -> Vec<Line> {
-    let (sym, role) = match s.state {
-        StepState::Done => ("✓", Role::Good),
-        StepState::Warning => ("!", Role::Caution),
-        StepState::Working => ("…", Role::Caution),
+/// A step's words once done, and while it is being waited for.
+fn step_words(collect: Option<&str>, name: &str) -> (String, String) {
+    let (done, waiting) = match (collect, name) {
+        (None, "connected") => ("Connected", "Connecting"),
+        (None, "credential_checked") => ("Access checked: it can be read", "Checking access"),
+        (None, "first_figure") => (
+            "First figure in",
+            "Waiting for the first figure, usually within the hour",
+        ),
+        (Some(_), "connected") => ("Collect source connected", "Waiting for the collect source to connect"),
+        (Some(_), "role_works") => ("The collect source's role works", "Checking the collect source's role"),
+        (Some(_), "bundle_sent") => (
+            "Bill bundle sent",
+            "Waiting for the collect source to send a bill bundle",
+        ),
+        (Some(_), "bundle_received") => ("Bill bundle received", "Waiting for the bill bundle"),
+        (Some(_), "bundle_read") => ("Bill bundle read", "Reading the bill bundle"),
+        (Some(_), "figures_ready") => ("Figures ready", "Working out the figures"),
+        (_, other) => {
+            let words = other.replace('_', " ");
+            return (format!("{words}: done"), format!("Waiting: {words}"));
+        }
     };
-    let mut out = vec![
-        Line::new()
-            .role(role, format!("{sym} "))
-            .ink2(format!("{}  ", o.clock.seconds(s.at)))
-            .ink(&s.text),
-    ];
-    for m in &s.more {
-        out.push(Line::new().ink(format!("{}{}", " ".repeat(12), o.cmd(m))));
+    match collect {
+        Some(id) if name == "connected" => (format!("{done}: {id}"), format!("{waiting}: {id}")),
+        _ => (done.to_string(), waiting.to_string()),
     }
-    out
 }
 
-/// The end of a watch: the first figure.
-pub fn watch_end(w: &Watch, f: &FirstFigure, o: &Opts) -> Vec<Line> {
-    let m = Money(&w.currency);
+/// What a watch has printed so far, so each read only adds the lines that are new.
+#[derive(Debug, Default)]
+pub struct WatchLog {
+    done: Vec<String>,
+    waiting: Option<String>,
+    failed: bool,
+}
+
+impl WatchLog {
+    /// The lines this read adds: steps done since the last, what it now waits for, and a failure once.
+    pub fn next(&mut self, w: &Watch, o: &Opts) -> Vec<Line> {
+        let mut out = Vec::new();
+        let steps = w.steps.iter().map(|s| (None, s)).chain(
+            w.collect
+                .iter()
+                .flat_map(|c| c.steps.iter().map(move |s| (Some(c.source_id.as_str()), s))),
+        );
+        let mut pending = None;
+        for (collect, s) in steps {
+            let key = format!("{}/{}", collect.unwrap_or(""), s.name);
+            let (done, waiting) = step_words(collect, &s.name);
+            if s.done {
+                if !self.done.contains(&key) {
+                    self.done.push(key);
+                    out.push(
+                        Line::new()
+                            .role(Role::Good, "✓ ")
+                            .ink2(format!("{}  ", o.clock.seconds(s.at.unwrap_or(w.at))))
+                            .ink(done),
+                    );
+                }
+            } else if pending.is_none() {
+                pending = Some(waiting);
+            }
+        }
+        if w.status == Status::Failing && !self.failed {
+            self.failed = true;
+            let why = w.problem.as_deref().map(problem_words).unwrap_or_default();
+            out.push(
+                Line::new()
+                    .role(Role::Bad, "✗ ")
+                    .ink2(format!("{}  ", o.clock.seconds(w.at)))
+                    .ink(format!("Failed. {why}").trim_end().to_string()),
+            );
+        } else if !w.done
+            && let Some(p) = pending
+            && self.waiting.as_ref() != Some(&p)
+        {
+            out.push(
+                Line::new()
+                    .role(Role::Caution, "… ")
+                    .ink2(format!("{}  ", o.clock.seconds(w.at)))
+                    .ink(&p),
+            );
+            self.waiting = Some(p);
+        }
+        out
+    }
+}
+
+/// The end of a watch: it is receiving, or checked.
+pub fn watch_end(w: &Watch, o: &Opts) -> Vec<Line> {
+    let mut first = format!("{} is connected.", what_is(w));
+    if let Some(t) = w.latest {
+        first.push_str(&format!(" Its newest data is from {}.", o.clock.time(t)));
+    }
     vec![
-        Line::new()
-            .role(Role::Good, "✓ ")
-            .ink2(format!("{}  ", o.clock.seconds(f.at)))
-            .ink("First figure: ")
-            .bold(format!("{} an hour", m.amount(f.per_hour)))
-            .ink(if f.basis.is_empty() {
-                String::new()
-            } else {
-                format!(", {}", f.basis)
-            }),
         Line::blank(),
-        Line::text(format!(
-            "{}{} account {} is connected. Its cost is on the Overview.",
-            " ".repeat(12),
-            Provider::name(&w.provider),
-            w.account
-        )),
+        Line::text(first),
+        Line::text("Its cost is on the Overview, and in Cost now once the bill has the day."),
     ]
 }
 
@@ -715,8 +837,10 @@ mod tests {
         let failed = t.find("✗ ■ Datadog     datadoghq.eu            Failed").expect(&t);
         assert!(failed < t.find("✓ ■ AWS").unwrap());
         assert!(t.contains("      qloudpulse-term connections check datadog"));
+        assert!(t.contains("last data 11:00 UTC"));
+        assert!(t.contains("key checked 06:00 UTC"));
         assert!(t.contains("Datadog's cost stops at 11:00 UTC, the last read that worked."));
-        assert!(t.contains("Datadog has failed since 11:40 UTC, so its cost stops at the last read.\nAWS and Azure are connected. Kubernetes waits for its first data."));
+        assert!(t.contains("Datadog has failed, so its cost stops at the last read.\nAWS and Azure are connected. Kubernetes waits for its first data."), "{t}");
     }
 
     #[test]
@@ -756,19 +880,57 @@ mod tests {
     }
 
     #[test]
-    fn watch_ends_at_the_first_figure() {
-        let w = demo::watch("111122223333", 99);
+    fn watch_only_adds_lines() {
         let o = Opts::default();
-        let mut lines = watch_header(&w, true);
-        for s in &w.steps {
-            lines.extend(watch_step(s, &o));
+        let mut log = WatchLog::default();
+        let mut lines = watch_header(&demo::watch("444455556666", 1), true);
+        for tick in 1..=4 {
+            lines.extend(log.next(&demo::watch("444455556666", tick), &o));
         }
-        lines.extend(watch_end(&w, w.first_figure.as_ref().unwrap(), &o));
+        lines.extend(watch_end(&demo::watch("444455556666", 4), &o));
         let t = text(&lines);
-        assert!(t.starts_with("Watching AWS account 111122223333 · q stops watching, not the connection"));
-        assert!(t.contains("✓ 14:05:02  Role qloudpulse-read found and can be assumed"));
-        assert!(t.contains("            Set it up: qloudpulse-term connect aws --bill-export"));
-        assert!(t.contains("✓ 14:48:40  First figure: $41.20 an hour, estimated from list prices"));
+        assert!(
+            t.starts_with("Watching AWS account staging (444455556666) · q stops watching, not the connection"),
+            "{t}"
+        );
+        assert!(t.contains("✓ 14:05:02  Connected\n… 14:05:10  Checking access\n✓ 14:05:04  Access checked: it can be read\n… 14:05:10  Waiting for the first figure"), "{t}");
+        assert_eq!(
+            t.matches("Waiting for the first figure").count(),
+            1,
+            "a wait is said once"
+        );
+        assert!(t.contains("✓ 14:48:40  First figure in"));
+        assert!(t.contains("AWS account staging (444455556666) is connected. Its newest data is from 14:00 UTC."));
+    }
+
+    #[test]
+    fn a_failed_connection_is_said_once_with_its_problem() {
+        let mut w = demo::watch("1", 2);
+        w.status = Status::Failing;
+        w.problem = Some("refused".into());
+        let mut log = WatchLog::default();
+        let o = Opts::default();
+        let t = text(&log.next(&w, &o)) + &text(&log.next(&w, &o));
+        assert_eq!(t.matches("✗").count(), 1, "{t}");
+        assert!(t.contains("Failed. The provider refuses qloudpulse's access"));
+    }
+
+    #[test]
+    fn cost_from_the_api_says_what_it_lacks() {
+        let mut c = demo::cost();
+        c.company = None;
+        c.updated_at = None;
+        c.through = Some(jiff::civil::date(2026, 12, 18));
+        c.forecast = None;
+        c.other_currencies = vec!["EUR".into(), "SEK".into()];
+        c.providers[2].problem.as_mut().unwrap().last_read = None;
+        let t = text(&cost(&c, &Opts::default()));
+        assert!(t.starts_with("Cost · 1-19 Dec 2026, UTC · bill in to 18 Dec\n"), "{t}");
+        assert!(!t.contains("forecast for"));
+        assert!(t.contains("! Connection failed: qloudpulse-term connections"));
+        assert!(t.contains("amounts in EUR and SEK, left out here"));
+        assert!(t.contains("no forecast and no causes of a change yet: qloudpulse-term --demo shows them."));
+        assert!(!t.contains("See why"));
     }
 
     #[test]

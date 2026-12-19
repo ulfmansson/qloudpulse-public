@@ -1,6 +1,7 @@
-//! What each screen shows, as qloudpulse's `/v1` answers it. Field names are camelCase on the wire; times are RFC 3339
-//! in UTC and days are `YYYY-MM-DD`. Amounts are decimal strings, never rounded, in the answer's `currency`; a number
-//! is read too. Each screen is one answer, so `--json` can print it as it came.
+//! What each screen shows. Connections and one connection are `/v1/connections` and `/v1/connections/{provider}/{ref}`
+//! as they come; Cost now is worked out from `/v1/costs` (see [`crate::costs`]). Field names are camelCase on the wire;
+//! times are RFC 3339 in UTC and days are `YYYY-MM-DD`. Amounts are decimal strings, never rounded, in the answer's
+//! `currency`; a number is read too.
 
 use jiff::Timestamp;
 use jiff::civil::Date;
@@ -62,17 +63,23 @@ pub struct CostNow {
     /// ISO 4217, such as `USD`.
     #[serde(default = "usd")]
     pub currency: String,
-    pub company: String,
-    /// The period of `monthToDate`: the first of the month to today.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub company: Option<String>,
+    /// The period of `monthToDate`: the first of the month to the last day in.
     pub from: Date,
     pub to: Date,
-    pub updated_at: Timestamp,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updated_at: Option<Timestamp>,
+    /// The last day every provider's bill holds: days after it are not in yet, not zero.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub through: Option<Date>,
     #[serde(with = "decimal")]
     pub month_to_date: f64,
-    /// For the whole month of `to`.
-    #[serde(with = "decimal")]
-    pub forecast: f64,
-    pub today: Today,
+    /// For the whole month of `to`. Not in qloudpulse's `/v1` yet.
+    #[serde(default, with = "decimal::opt", skip_serializing_if = "Option::is_none")]
+    pub forecast: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub today: Option<Today>,
     #[serde(default)]
     pub per_day: Vec<DayCost>,
     #[serde(default)]
@@ -82,16 +89,26 @@ pub struct CostNow {
     /// The change on the week before, and what drove most of it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub week: Option<WeekChange>,
+    /// Currencies the bill also has, left out of these figures: qloudpulse never converts.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub other_currencies: Vec<String>,
+}
+
+fn today_label() -> String {
+    "today so far".into()
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Today {
+    /// What the figure is: `today so far`, or `on 18 Dec, the last full day`.
+    #[serde(default = "today_label")]
+    pub label: String,
     #[serde(with = "decimal")]
     pub amount: f64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub change_pct: Option<f64>,
-    /// What today is compared with, such as `the same hours last Saturday`.
+    /// What it is compared with, such as `the same hours last Saturday`.
     #[serde(default)]
     pub compared_with: String,
 }
@@ -107,7 +124,7 @@ pub struct DayCost {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProviderCost {
-    /// `aws`, `azure`, `google`, `kubernetes`, `datadog`, `digitalocean`, `vsphere`, or another name.
+    /// The catalogue key (`aws`, `azure`, `google`, `datadog`, ...), or the bill's own name for a cloud without one.
     pub provider: String,
     #[serde(with = "decimal")]
     pub this_month: f64,
@@ -115,7 +132,7 @@ pub struct ProviderCost {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub vs_last_month_pct: Option<f64>,
     pub share_pct: f64,
-    /// A late or failed source: its figure is the last good value, read at `lastRead`.
+    /// A failed connection: its figure stops at `lastRead`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub problem: Option<SourceProblem>,
 }
@@ -123,7 +140,8 @@ pub struct ProviderCost {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SourceProblem {
-    pub last_read: Timestamp,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_read: Option<Timestamp>,
     pub status: Status,
 }
 
@@ -206,12 +224,12 @@ pub struct Action {
     pub saves_per_month: Option<f64>,
 }
 
-/// Every connection's health.
+/// Every connection's health: `GET /v1/connections`, as it comes.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Connections {
-    pub company: String,
-    pub checked_at: Timestamp,
+    /// When this was worked out.
+    pub at: Timestamp,
     #[serde(default)]
     pub connections: Vec<Connection>,
 }
@@ -219,22 +237,29 @@ pub struct Connections {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Connection {
+    /// The catalogue key: `aws`, `kubernetes`, `azure`, `datadog`, ...
     pub provider: String,
-    /// What it reads: `4 accounts, 17 regions`, `datadoghq.eu`.
+    /// An AWS account id, a cluster's name, a connection's id: its address is `/v1/connections/{provider}/{ref}`.
+    #[serde(rename = "ref")]
+    pub reference: String,
+    /// The name the company gave it.
     #[serde(default)]
-    pub scope: String,
+    pub name: String,
     pub status: Status,
-    /// When it failed.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub since: Option<Timestamp>,
-    /// The last read that worked.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub last_read: Option<Timestamp>,
-    /// When the first data, or the next, is due.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub due: Option<Timestamp>,
-    /// Sentences for people, each on its own line.
+    /// The newest hour of its data (AWS), or when its agent last sent (a cluster).
     #[serde(default)]
+    pub latest: Option<Timestamp>,
+    /// When it was connected.
+    #[serde(default)]
+    pub since: Option<Timestamp>,
+    /// When its credential last passed a check.
+    #[serde(default)]
+    pub checked_at: Option<Timestamp>,
+    /// Why it is failing: `refused`, `paused`, `stopped`, `silent`, or the check's own word.
+    #[serde(default)]
+    pub problem: Option<String>,
+    /// Sentences for people, each on its own line. Not in `/v1`: the demo and saved files only.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub details: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fix: Option<Fix>,
@@ -249,8 +274,8 @@ pub struct Fix {
     pub command: Option<String>,
 }
 
-/// A connection's health, in the backend's own words (`ConnectionHealth`). Receiving and checked show as Connected,
-/// failing as Failed, waiting as Waiting for first data: the glossary's words.
+/// A connection's health, in the backend's own words. Receiving and checked show as Connected, failing as Failed,
+/// waiting as Waiting for first data: the glossary's words. A word a later version adds reads as unknown.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Status {
@@ -258,6 +283,7 @@ pub enum Status {
     Checked,
     Waiting,
     Failing,
+    #[serde(other)]
     Unknown,
 }
 
@@ -267,49 +293,56 @@ impl Status {
     }
 }
 
-/// A new connection followed until its first figure. Watch mode only adds lines.
+/// One connection, followed until it is done: `GET /v1/connections/{provider}/{ref}`, as it comes. Watch mode reads it
+/// again and only adds lines.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Watch {
-    /// ISO 4217, such as `USD`.
-    #[serde(default = "usd")]
-    pub currency: String,
+    pub at: Timestamp,
     pub provider: String,
-    pub account: String,
+    #[serde(rename = "ref")]
+    pub reference: String,
     #[serde(default)]
-    pub steps: Vec<WatchStep>,
-    /// The first figure, an hour, once it is in: the watch ends there.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub first_figure: Option<FirstFigure>,
+    pub name: String,
+    pub status: Status,
+    #[serde(default)]
+    pub problem: Option<String>,
+    /// Null before its first figure.
+    #[serde(default, alias = "firstFigureAt")]
+    pub latest: Option<Timestamp>,
+    /// Stop reading: it is receiving, checked, or its collect source's figures are ready.
+    #[serde(default)]
+    pub done: bool,
+    /// The connection's own steps, in order.
+    #[serde(default)]
+    pub steps: Vec<Step>,
+    /// The `qloudpulse-collect` source that feeds the account, where one does.
+    #[serde(default)]
+    pub collect: Option<Collect>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct WatchStep {
-    pub at: Timestamp,
-    pub state: StepState,
-    pub text: String,
+pub struct Step {
+    /// `connected`, `credential_checked`, `first_figure`; for a collect source `connected`, `role_works`,
+    /// `bundle_sent`, `bundle_received`, `bundle_read`, `figures_ready`.
+    pub name: String,
+    /// Null while it has not happened, or where nothing records when.
     #[serde(default)]
-    pub more: Vec<String>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum StepState {
-    Done,
-    Warning,
-    Working,
+    pub at: Option<Timestamp>,
+    pub done: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct FirstFigure {
-    pub at: Timestamp,
-    #[serde(with = "decimal")]
-    pub per_hour: f64,
-    /// `estimated from list prices`, or `from the bill`.
+pub struct Collect {
+    pub source_id: String,
     #[serde(default)]
-    pub basis: String,
+    pub reported: bool,
+    #[serde(default)]
+    pub done: bool,
+    #[serde(default)]
+    pub steps: Vec<Step>,
 }
 
 /// A change's cost diff: what a plan adds to the monthly cost.

@@ -1,8 +1,9 @@
 //! Where a screen's answer comes from: qloudpulse's API, a file saved from it, or the made-up demo data.
 //!
-//! The screens are reads of qloudpulse's public `/v1` API on `api.qloudpulse.com`, named after what they return, with
-//! an API key (`qpk_...`) whose data scope says what it may read. A qloudpulse that does not answer them yet says so
-//! (404); `--from FILE` shows an answer saved as JSON, and `--demo` the mock-ups' own data.
+//! The screens read qloudpulse's generic public `/v1` API on `api.qloudpulse.com` with an API key (`qpk_...`): Cost
+//! now is worked out from `/v1/costs` (see [`crate::costs`]), Connections is `/v1/connections`, and watch mode reads
+//! `/v1/connections/{provider}/{ref}`. `/v1` has no forecast and no ranked causes yet, so What changed comes only from
+//! `--from FILE` (an answer saved as JSON) or `--demo` (the mock-ups' own data).
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -11,17 +12,26 @@ use anyhow::{Context as _, Result, bail};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
-use crate::demo;
 use crate::model::*;
+use crate::{costs, demo};
 
 /// Where the API is, without a path.
 pub const DEFAULT_ENDPOINT: &str = "https://api.qloudpulse.com";
 
 /// Where each screen is asked for, under the endpoint.
 pub mod paths {
-    pub const COST: &str = "/v1/cost";
-    pub const CHANGES: &str = "/v1/cost/changes";
+    pub const COSTS: &str = "/v1/costs";
     pub const CONNECTIONS: &str = "/v1/connections";
+}
+
+/// A path segment, percent-encoded: a connection's `ref` can hold any character but `/`.
+pub fn segment(s: &str) -> String {
+    s.bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => (b as char).to_string(),
+            _ => format!("%{b:02X}"),
+        })
+        .collect()
 }
 
 /// The variable that holds the API key.
@@ -147,15 +157,21 @@ impl Source {
             .with_context(|| format!("could not reach qloudpulse for {what} ({url})"))?;
         let status = answer.status().as_u16();
         let body = answer.body_mut().read_to_string().unwrap_or_default();
+        if status == 200 {
+            return Ok(body);
+        }
+        let said = problem(&body);
+        let why = said.as_ref().map(|p| format!(": {p}")).unwrap_or_default();
         match status {
-            200 => Ok(body),
             401 => bail!(
-                "qloudpulse refused the token (401): it is wrong, expired, rotated or removed. Run `qloudpulse-stack login` again, or set QLOUDPULSE_TOKEN"
+                "qloudpulse refused the API key (401){why}. Check {KEY_VARIABLE}: the key may be wrong, rotated or removed"
             ),
-            403 => bail!("the token may not read {what} (403)"),
-            404 => bail!(
-                "qloudpulse has no {what} at {url} (404): this qloudpulse does not answer the terminal screens yet. Try --demo, or --from FILE"
+            403 => bail!("the API key may not read {what} (403){why}"),
+            404 if said.is_none() => bail!(
+                "qloudpulse has no {what} at {url} (404): an older qloudpulse may not answer it yet. Try --demo, or --from FILE"
             ),
+            429 => bail!("qloudpulse asks to slow down (429){why}"),
+            s if said.is_some() => bail!("qloudpulse answered {s} for {what}{why}"),
             s => bail!(
                 "qloudpulse answered {s} for {what}: {}",
                 body.chars().take(500).collect::<String>()
@@ -167,7 +183,31 @@ impl Source {
         match self {
             Source::Demo => Ok(from_value(demo::cost())),
             Source::File(p) => parse(Self::file(p, "cost", "cost")?, "cost"),
-            Source::Api { .. } => parse(self.get(paths::COST, &[], "cost")?, "cost"),
+            Source::Api { .. } => {
+                let today = jiff::Timestamp::now().to_zoned_datetime(jiff::tz::TimeZone::UTC).date();
+                let read = |from: jiff::civil::Date, group: &str| -> Result<costs::Costs> {
+                    let to = today.tomorrow().unwrap_or(today);
+                    let q = [
+                        ("from", from.to_string()),
+                        ("to", to.to_string()),
+                        ("grain", "day".to_string()),
+                        ("groupBy", group.to_string()),
+                        ("limit", "10000".to_string()),
+                    ];
+                    Ok(parse(self.get(paths::COSTS, &q, "cost")?, "cost")?.value)
+                };
+                let by_provider = read(costs::last_month(today), "ProviderName")?;
+                let through = costs::through(&by_provider, today);
+                let by_service = read(costs::services_from(today, through), "ServiceName,RegionId")?;
+                // Connections only mark a failed provider: a qloudpulse that keeps none still shows its cost.
+                let conns = self.connections().ok().map(|a| a.value);
+                Ok(from_value(costs::cost_now(
+                    &by_provider,
+                    &by_service,
+                    conns.as_ref(),
+                    today,
+                )))
+            }
         }
     }
 
@@ -176,9 +216,9 @@ impl Source {
         match self {
             Source::Demo => Ok(from_value(demo::changes())),
             Source::File(p) => parse(Self::file(p, "changes", "what changed")?, "what changed"),
-            Source::Api { .. } => parse(
-                self.get(paths::CHANGES, &[("since", since.to_string())], "what changed")?,
-                "what changed",
+            Source::Api { .. } => bail!(
+                "what changed and why, over {since}, is not in qloudpulse's API yet: /v1 has the bill (/v1/costs), \
+                 not its causes. Add --demo to see the screen, or --from FILE"
             ),
         }
     }
@@ -191,17 +231,19 @@ impl Source {
         }
     }
 
-    /// A watch as far as it has got: `tick` counts the polls so far, which only the demo uses.
-    pub fn watch(&self, provider: &str, account: &str, tick: usize) -> Result<Answer<Watch>> {
+    /// One connection as far as it has got: `tick` counts the reads so far, which only the demo uses.
+    pub fn watch(&self, provider: &str, reference: &str, tick: usize) -> Result<Answer<Watch>> {
         match self {
-            Source::Demo => Ok(from_value(demo::watch(account, tick))),
-            Source::File(p) => parse(Self::file(p, "watch", "the watch")?, "the watch"),
+            Source::Demo => Ok(from_value(demo::watch(reference, tick))),
+            Source::File(p) => parse(Self::file(p, "watch", "the connection")?, "the connection"),
             Source::Api { .. } => {
-                let path = format!("{}/{provider}/watch", paths::CONNECTIONS);
-                parse(
-                    self.get(&path, &[("account", account.to_string())], "the watch")?,
-                    "the watch",
-                )
+                let path = format!(
+                    "{}/{}/{}",
+                    paths::CONNECTIONS,
+                    segment(&provider.to_ascii_lowercase()),
+                    segment(reference)
+                );
+                parse(self.get(&path, &[], "this connection")?, "this connection")
             }
         }
     }
@@ -236,6 +278,10 @@ mod tests {
 
     #[test]
     fn demo_answers_read_back() {
+        let w = Source::Demo.watch("aws", "444455556666", 2).unwrap();
+        let back: Watch = serde_json::from_str(&w.raw).unwrap();
+        assert_eq!(back, w.value);
+
         let a = Source::Demo.cost().unwrap();
         let back: CostNow = serde_json::from_str(&a.raw).unwrap();
         assert_eq!(back, a.value);
@@ -295,6 +341,38 @@ mod tests {
         v["monthToDate"] = serde_json::json!(5.5);
         let back: CostNow = serde_json::from_value(v).unwrap();
         assert_eq!(back.month_to_date, 5.5);
+    }
+
+    #[test]
+    fn a_ref_is_one_path_segment() {
+        assert_eq!(segment("111122223333"), "111122223333");
+        assert_eq!(segment("eks prod/eu"), "eks%20prod%2Feu");
+    }
+
+    #[test]
+    fn connections_read_as_the_contract_writes_them() {
+        let raw = r#"{"at":"2026-12-19T18:00:00Z","connections":[
+ {"provider":"aws","ref":"111122223333","name":"prod","status":"receiving","latest":"2026-12-19T16:00:00Z","since":null,"checkedAt":"2026-12-19T06:00:00Z","problem":null},
+ {"provider":"kubernetes","ref":"eks-prod","name":"eks-prod","status":"failing","latest":"2026-12-18T09:12:00Z","since":"2026-11-02T10:00:00Z","checkedAt":null,"problem":"stopped"},
+ {"provider":"vsphere","ref":"x","name":"x","status":"resting","latest":null,"since":null,"checkedAt":null,"problem":null}]}"#;
+        let c: Connections = serde_json::from_str(raw).unwrap();
+        assert_eq!(c.connections[0].reference, "111122223333");
+        assert_eq!(c.connections[1].problem.as_deref(), Some("stopped"));
+        assert_eq!(
+            c.connections[2].status,
+            Status::Unknown,
+            "a later word reads as unknown"
+        );
+        assert!(c.has_failed());
+
+        let one = r#"{"at":"2026-12-19T18:00:00Z","provider":"aws","ref":"444455556666","name":"staging","status":"waiting",
+ "problem":null,"latest":null,"done":false,"steps":[{"name":"connected","at":null,"done":true},
+ {"name":"credential_checked","at":"2026-12-19T17:41:00Z","done":true},{"name":"first_figure","at":null,"done":false}],
+ "collect":{"sourceId":"lab-box","reported":true,"done":false,"steps":[{"name":"connected","at":null,"done":true}]}}"#;
+        let w: Watch = serde_json::from_str(one).unwrap();
+        assert!(!w.done);
+        assert_eq!(w.steps.len(), 3);
+        assert_eq!(w.collect.unwrap().source_id, "lab-box");
     }
 
     #[test]
