@@ -34,8 +34,10 @@ generate() {
   bin=$(kiota_binary)
   # Kiota's telemetry to Microsoft, its own prompts and its check for a newer version stay off: none changes what it
   # writes. (The check cannot be turned off from the environment; without network it fails and Kiota goes on.)
+  # en_US, as sdk/kiota.sh sets it for every library: Kiota's culture follows the locale, and en_US makes a Mac in any
+  # region write what Linux does.
   KIOTA_CLI_TELEMETRY_OPTOUT=true KIOTA_TUTORIAL_ENABLED=false KIOTA_OFFLINE_ENABLED=true \
-    DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=1 \
+    LC_ALL=en_US.UTF-8 LANG=en_US.UTF-8 \
     "$bin" generate \
     --language python \
     --class-name QloudpulseClient \
