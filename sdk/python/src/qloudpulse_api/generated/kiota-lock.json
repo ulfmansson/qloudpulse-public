@@ -1,0 +1,41 @@
+{
+  "descriptionHash": "F53818EC8A71C972932D861C395E74D549D63CE36EF61370A8CBED2DEA7F3AE92E27DEAE1A9DE2D4EA87002BF271C11D144748D62A97FED4DD390AED9101090F",
+  "descriptionLocation": "../../../../contract/openapi.json",
+  "lockFileVersion": "1.0.0",
+  "kiotaVersion": "1.40.0",
+  "clientClassName": "QloudpulseClient",
+  "typeAccessModifier": "Public",
+  "clientNamespaceName": "qloudpulse_api.generated",
+  "language": "Python",
+  "usesBackingStore": false,
+  "excludeBackwardCompatible": true,
+  "includeAdditionalData": true,
+  "disableSSLValidation": false,
+  "serializers": [
+    "Microsoft.Kiota.Serialization.Json.JsonSerializationWriterFactory",
+    "Microsoft.Kiota.Serialization.Text.TextSerializationWriterFactory",
+    "Microsoft.Kiota.Serialization.Form.FormSerializationWriterFactory",
+    "Microsoft.Kiota.Serialization.Multipart.MultipartSerializationWriterFactory"
+  ],
+  "deserializers": [
+    "Microsoft.Kiota.Serialization.Json.JsonParseNodeFactory",
+    "Microsoft.Kiota.Serialization.Text.TextParseNodeFactory",
+    "Microsoft.Kiota.Serialization.Form.FormParseNodeFactory"
+  ],
+  "structuredMimeTypes": [
+    "application/json",
+    "text/plain;q=0.9",
+    "application/x-www-form-urlencoded;q=0.2",
+    "multipart/form-data;q=0.1"
+  ],
+  "includePatterns": [],
+  "excludePatterns": [
+    "/v1/collection-bundles",
+    "/v1/collect-setup-progress",
+    "/v1/collect-source-access",
+    "/v1/collect-source-setup",
+    "/v1/collection-sources/{sourceId}"
+  ],
+  "disabledValidationRules": [],
+  "allowedExternalOrigins": []
+}
