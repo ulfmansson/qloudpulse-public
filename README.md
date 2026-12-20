@@ -65,8 +65,8 @@ vulnerability.
 
 ## Contributing
 
-We do not accept pull requests; one from outside the maintainers is closed automatically. We do want bug reports and
-feature requests: [open an issue](https://github.com/ulfmansson/qloudpulse-public/issues/new/choose), use **Suggest a
+We do not accept pull requests; one from outside the maintainers is closed without being merged. We do want bug
+reports and feature requests: [open an issue](https://github.com/ulfmansson/qloudpulse-public/issues/new/choose), use **Suggest a
 feature** in qloudpulse, or star what others have asked for on
 [qloudpulse.com/requests.html](https://qloudpulse.com/requests.html). [CONTRIBUTING.md](CONTRIBUTING.md) says why.
 

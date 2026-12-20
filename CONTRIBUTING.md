@@ -3,7 +3,7 @@
 ## We do not take pull requests
 
 Only the qloudpulse maintainers change the code in this repository. A pull request from anyone else is closed
-automatically, with a comment pointing back here. There are no exceptions.
+without being merged. There are no exceptions.
 
 ## We do want your bug reports and feature requests
 

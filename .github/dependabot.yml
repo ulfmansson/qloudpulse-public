@@ -8,7 +8,6 @@
 # been able to is usually found and pulled within days. Actions stay pinned by commit; Dependabot moves the commit
 # and the version in the comment beside it together.
 #
-# Dependabot's pull requests are the one kind .github/workflows/close-outside-pull-requests.yml lets through.
 # Security updates, for a crate with a published advisory, come when "Dependabot security updates" is turned on in
 # the repository's settings. They do not wait for the week or for Monday.
 version: 2
