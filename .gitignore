@@ -25,3 +25,4 @@ qloudpulse-*.tgz.partial
 target/
 node_modules/
 sdk/typescript/dist/
+sdk/ruby/*.gem

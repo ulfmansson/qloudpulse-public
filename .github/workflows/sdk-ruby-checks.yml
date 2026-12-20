@@ -1,0 +1,69 @@
+# The Ruby library's checks (sdk/ruby, the qloudpulse_api gem), on every pull request and on main: the generated code
+# is what the pinned Kiota makes from sdk/contract/openapi.json, and the library passes its tests on each Ruby that
+# Kiota's runtime supports (3.3 and later). Weekly too, since a dependency can change under an unlocked Gemfile. The
+# contract copy itself is checked by the TypeScript library's workflow.
+#
+# Every action is pinned by commit. Kiota is pinned by version and SHA-256 in sdk/kiota.sh and kept in the Actions
+# cache; Kiota's Ruby runtime is pinned by exact version in the gemspec. There is no Gemfile.lock yet: the first one
+# is made on a machine with Ruby 3.3 or later and committed.
+name: Ruby library checks
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "37 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sdk-ruby-checks-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  generated:
+    name: generated code
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Kiota's version, for the cache key
+        id: kiota
+        run: echo "version=$(sed -n 's/^KIOTA_VERSION=//p' sdk/kiota.sh)" >>"$GITHUB_OUTPUT"
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/qloudpulse/kiota-${{ steps.kiota.outputs.version }}-linux-x64
+          key: kiota-${{ steps.kiota.outputs.version }}-${{ hashFiles('sdk/kiota.sh') }}
+      - name: lib/qloudpulse_api/generated is what Kiota makes from sdk/contract/openapi.json
+        run: sdk/ruby/generate.sh --check
+
+  test:
+    name: tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: sdk/ruby
+    strategy:
+      matrix:
+        ruby: ["3.3", "3.4"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ruby/setup-ruby@d04e0ade5751d863a3a446549819cebffb0a6973 # v1.349.0
+        with:
+          ruby-version: ${{ matrix.ruby }}
+      - run: bundle install --jobs 4
+      - run: bundle exec rake test
+      - name: The gem builds
+        run: gem build qloudpulse_api.gemspec

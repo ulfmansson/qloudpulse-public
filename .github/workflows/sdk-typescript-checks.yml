@@ -3,8 +3,8 @@
 # copy, and the library type-checks with tsc --strict and passes its tests. Weekly too, since the hosted contract can
 # change without a commit here; that run failing says it is time to regenerate.
 #
-# Every action is pinned by commit. Kiota is pinned by version and SHA-256 in sdk/typescript/generate.sh and kept in
-# the Actions cache; the npm packages by package-lock.json.
+# Every action is pinned by commit. Kiota is pinned by version and SHA-256 in sdk/kiota.sh and kept in the Actions
+# cache; the npm packages by package-lock.json.
 name: TypeScript library checks
 
 on:
@@ -53,11 +53,11 @@ jobs:
           persist-credentials: false
       - name: Kiota's version, for the cache key
         id: kiota
-        run: echo "version=$(sed -n 's/^KIOTA_VERSION=//p' sdk/typescript/generate.sh)" >>"$GITHUB_OUTPUT"
+        run: echo "version=$(sed -n 's/^KIOTA_VERSION=//p' sdk/kiota.sh)" >>"$GITHUB_OUTPUT"
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/qloudpulse/kiota-${{ steps.kiota.outputs.version }}-linux-x64
-          key: kiota-${{ steps.kiota.outputs.version }}-${{ hashFiles('sdk/typescript/generate.sh') }}
+          key: kiota-${{ steps.kiota.outputs.version }}-${{ hashFiles('sdk/kiota.sh') }}
       - name: src/generated is what Kiota makes from sdk/contract/openapi.json
         run: sdk/typescript/generate.sh --check
 
