@@ -13,6 +13,7 @@ signed build provenance, so you can check what you run before you run it.
 | **`qloudpulse_api`** (Ruby) | A Ruby library for qloudpulse's public API (`/v1`), generated from its contract with Kiota. A preview, not published yet. | In your own Ruby code | [sdk/ruby](sdk/ruby/README.md) |
 | **`github.com/qloudpulse/qloudpulse-public/sdk/go`** | A Go library for qloudpulse's public API (`/v1`), generated from its contract with Kiota. Not published yet. | In your own Go code, Go 1.26 or later | [sdk/go](sdk/go/README.md) |
 | **`Qloudpulse.Api`** (.NET) | A C# library for qloudpulse's public API (`/v1`), generated from its contract with Kiota. Not published yet. | In your own .NET code, .NET 8 or later | [sdk/csharp](sdk/csharp/README.md) |
+| **`com.qloudpulse:qloudpulse-api`** (Java) | A Java library for qloudpulse's public API (`/v1`), generated from its contract with Kiota. A preview, not published yet. | In your own Java 17+ code | [sdk/java](sdk/java/README.md) |
 
 ## The cluster agent
 
