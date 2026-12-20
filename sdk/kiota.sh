@@ -85,7 +85,10 @@ kiota_generate() {
 
   if $check; then
     # .claude: the empty marker folders a Claude Code sandbox leaves where it worked; Kiota never writes one.
-    if ! diff -r -x .claude "$dir/$out" "$root/$out" >"$scratch/diff"; then
+    # descriptionHash: kiota-lock.json's hash of the contract as Kiota re-serializes it, which differs between macOS
+    # and Linux for the same contract (CI saw it). The generated code is the same on both, and the contract itself is
+    # compared by sdk/contract/check.sh, so the hash line alone is left out; any other difference still fails.
+    if ! diff -r -x .claude -I '^ *"descriptionHash": "[0-9A-F]*",$' "$dir/$out" "$root/$out" >"$scratch/diff"; then
       head -100 "$scratch/diff" >&2
       echo "generate: sdk/$name/$out is not what Kiota $KIOTA_VERSION makes from sdk/contract/openapi.json; run sdk/$name/generate.sh and commit the result" >&2
       return 1
