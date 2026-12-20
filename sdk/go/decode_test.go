@@ -68,6 +68,16 @@ func TestExportWithNullsAnUnknownFieldAndNewEnumValues(t *testing.T) {
 	}
 }
 
+func TestExportOverTwoGiB(t *testing.T) {
+	e := decode(t, `{"id": "0b6f3c1e-8d2a-4c57-9e11-5a7d2f4b9c30", "kind": "focus", "from": "2026-01", "to": "2026-10",
+		"state": "ready", "requestedAt": "2026-11-17T09:12:03Z", "expiresAt": "2026-11-24T09:12:03Z", "sizeBytes": 5368709120}`,
+		models.CreateExportFromDiscriminatorValue).(models.Exportable)
+	// sizeBytes is int64 in the contract: an export over 2 GiB is read whole.
+	if got := e.GetSizeBytes(); got == nil || *got != 5368709120 {
+		t.Errorf("sizeBytes = %v, want 5368709120", got)
+	}
+}
+
 func TestAllocationDailyWithBillStatusNullAndNew(t *testing.T) {
 	a := decode(t, `{
 		"key": "Team",

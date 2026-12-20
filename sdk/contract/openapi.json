@@ -5039,6 +5039,7 @@
               "integer",
               "null"
             ],
+            "format": "int64",
             "description": "The file's size in bytes, compressed, once it is ready."
           },
           "file": {

@@ -49,7 +49,7 @@ pub struct Export {
     pub file_name: Option<Option<String>>,
     /// The file's size in bytes, compressed, once it is ready.
     #[serde(rename = "sizeBytes", default, with = "::serde_with::rust::double_option", skip_serializing_if = "Option::is_none")]
-    pub size_bytes: Option<Option<i32>>,
+    pub size_bytes: Option<Option<i64>>,
     /// Where to download it, with the same key, once it is ready; a path on this host.
     #[serde(rename = "file", default, with = "::serde_with::rust::double_option", skip_serializing_if = "Option::is_none")]
     pub file: Option<Option<String>>,

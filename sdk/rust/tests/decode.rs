@@ -37,6 +37,18 @@ fn an_export_with_null_fields_a_field_it_does_not_know_and_new_extensible_values
 }
 
 #[test]
+fn an_export_over_two_gib() {
+    let export: models::Export = serde_json::from_value(json!({
+        "id": "0b6f3c1e-8d2a-4c57-9e11-5a7d2f4b9c30", "kind": "focus", "from": "2026-01", "to": "2026-10",
+        "state": "ready", "requestedAt": "2026-11-17T09:12:03Z", "expiresAt": "2026-11-24T09:12:03Z",
+        "sizeBytes": 5_368_709_120_i64
+    }))
+    .expect("an export over 2 GiB decodes");
+    // sizeBytes is int64 in the contract: an export over 2 GiB is read whole.
+    assert_eq!(export.size_bytes, Some(Some(5_368_709_120)));
+}
+
+#[test]
 fn allocation_daily_with_bill_status_null_and_a_new_value() {
     let daily: models::AllocationDaily = serde_json::from_value(json!({
         "key": "Team",
