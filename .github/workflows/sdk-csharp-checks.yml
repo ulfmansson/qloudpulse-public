@@ -1,0 +1,73 @@
+# The C# library's checks (sdk/csharp, Qloudpulse.Api), on every pull request and on main: its generated code is what
+# Kiota makes from sdk/contract/openapi.json (so nobody edited it by hand and nobody forgot to regenerate), and it
+# builds (net8.0 and netstandard2.0, warnings as errors) and passes its tests on .NET 8, the oldest .NET it supports.
+# Every action is pinned by commit; Kiota is pinned by version and SHA-256 in sdk/kiota.sh, and the NuGet packages
+# by the projects' packages.lock.json, restored in locked mode.
+name: SDK C# checks
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sdk-csharp-checks-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+defaults:
+  run:
+    shell: bash
+    working-directory: sdk/csharp
+
+env:
+  DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+  DOTNET_NOLOGO: "1"
+
+jobs:
+  generated:
+    name: generated code matches the contract
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Kiota's version, for the cache key
+        id: kiota
+        run: echo "version=$(sed -n 's/^KIOTA_VERSION=//p' ../kiota.sh)" >>"$GITHUB_OUTPUT"
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/qloudpulse/kiota-${{ steps.kiota.outputs.version }}-linux-x64
+          key: kiota-${{ steps.kiota.outputs.version }}-${{ hashFiles('sdk/kiota.sh') }}
+      - run: ./generate.sh --check
+
+  test:
+    name: dotnet build and test (.NET 8)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: "8.0.x"
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: github.ref != 'refs/heads/main'
+        with:
+          path: ~/.nuget/packages
+          key: nuget-${{ runner.os }}-${{ hashFiles('sdk/csharp/**/packages.lock.json') }}
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: github.ref == 'refs/heads/main'
+        with:
+          path: ~/.nuget/packages
+          key: nuget-${{ runner.os }}-${{ hashFiles('sdk/csharp/**/packages.lock.json') }}
+      - run: dotnet restore Qloudpulse.Api.sln --locked-mode
+      - run: dotnet build Qloudpulse.Api.sln --no-restore --configuration Release
+      - run: dotnet test Qloudpulse.Api.sln --no-build --configuration Release
+      - name: The package packs (not published)
+        run: dotnet pack src/Qloudpulse.Api/Qloudpulse.Api.csproj --no-build --configuration Release --output "$RUNNER_TEMP/nupkg"
