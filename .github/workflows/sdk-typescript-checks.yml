@@ -1,0 +1,82 @@
+# The TypeScript library's checks (sdk/typescript, @qloudpulse/api), on every pull request and on main: the contract
+# copy in sdk/contract is the one the hosted API serves, the generated code is what the pinned Kiota makes from that
+# copy, and the library type-checks with tsc --strict and passes its tests. Weekly too, since the hosted contract can
+# change without a commit here; that run failing says it is time to regenerate.
+#
+# Every action is pinned by commit. Kiota is pinned by version and SHA-256 in sdk/typescript/generate.sh and kept in
+# the Actions cache; the npm packages by package-lock.json.
+name: TypeScript library checks
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "29 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sdk-typescript-checks-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  contract:
+    # Apart from the other jobs, so that a hosted API that is down or a new contract there does not hide what they find.
+    name: contract copy
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: The check itself, offline
+        run: sh sdk/contract/check.test.sh
+      - name: sdk/contract/openapi.json is what the hosted API serves
+        env:
+          CONTRACT_CHECK: required
+        run: sh sdk/contract/check.sh
+
+  generated:
+    name: generated code
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Kiota's version, for the cache key
+        id: kiota
+        run: echo "version=$(sed -n 's/^KIOTA_VERSION=//p' sdk/typescript/generate.sh)" >>"$GITHUB_OUTPUT"
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/qloudpulse/kiota-${{ steps.kiota.outputs.version }}-linux-x64
+          key: kiota-${{ steps.kiota.outputs.version }}-${{ hashFiles('sdk/typescript/generate.sh') }}
+      - name: src/generated is what Kiota makes from sdk/contract/openapi.json
+        run: sdk/typescript/generate.sh --check
+
+  test:
+    name: tsc --strict and tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: sdk/typescript
+    strategy:
+      matrix:
+        node: ["20", "22", "24"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ matrix.node }}
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - run: npm test
