@@ -1,0 +1,5 @@
+# dotnet's build output.
+bin/
+obj/
+*.nupkg
+TestResults/
