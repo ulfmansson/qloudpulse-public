@@ -175,6 +175,8 @@ jobs:
           if ($Said -notmatch $Want) { throw "qloudpulse-term.exe says '$Said', not 'qloudpulse-term $Version' of $env:GITHUB_SHA" }
           & ./run/qloudpulse-term.exe --demo cost --plain | Out-Null
           if ($LASTEXITCODE -ne 2) { throw "qloudpulse-term.exe --demo cost exited $LASTEXITCODE, not 2 (the demo has a failed connection)" }
+          # The 2 is what was wanted, but the runner ends a pwsh step with the last native command's exit code: clear it.
+          $global:LASTEXITCODE = 0
           Write-Output $Said
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
