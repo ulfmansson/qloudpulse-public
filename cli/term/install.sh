@@ -13,11 +13,6 @@ set -eu
 DEFAULT_VERSION=""
 REPO=ulfmansson/qloudpulse-public
 NAME=qloudpulse-term
-# Up to 0.3.1 the client was called qloudpulse: those releases are tagged qloudpulse-cli-<version>, their archives
-# are qloudpulse-<version>-<target>.tar.gz and the binary in them is qloudpulse.
-LEGACY_NAME=qloudpulse
-LEGACY_TAG=qloudpulse-cli
-FIRST_VERSION=0.4.0
 
 usage() {
   cat <<'EOF'
@@ -32,8 +27,7 @@ Usage: install.sh [--version <version>] [--dir <dir>] [--yes] [--attest | --no-a
   --base     where the archives and SHA256SUMS are, a URL or a directory (default: $QLOUDPULSE_DOWNLOAD_BASE, or
              the release on GitHub)
 
-When a client is already installed (qloudpulse-term, or qloudpulse up to 0.3.1), it says which version that is and
-which this would install, and asks before replacing it; one already at that version is left alone. --version, or no
+When qloudpulse-term is already installed, it says which version that is and which this would install, and asks before replacing it; one already at that version is left alone. --version, or no
 terminal to ask on (a pipeline), goes ahead without asking.
 
 Provenance is checked unless --no-attest says not to: gh confirms that this repository's release workflow built the
@@ -109,24 +103,19 @@ if [ "$FROM" = newest ]; then
   [ -z "$BASE" ] || fail "no version: pass --version <version> with --base"
   releases >"$TMP/releases.json" || fail "could not list the releases on github.com/$REPO (offline, or past" \
     "GitHub's 60 requests an hour without a token?); pass --version <version>"
-  # The newest client release, under either name. Not GitHub's "latest": that may be another tool's release, in the
-  # same repository. The API's JSON has one field per line, so sed finds the tags without a JSON parser.
-  VERSION=$(sed -n -e "s/^ *\"tag_name\": *\"$NAME-\([0-9][0-9.]*\)\",*\$/\1/p" \
-    -e "s/^ *\"tag_name\": *\"$LEGACY_TAG-\([0-9][0-9.]*\)\",*\$/\1/p" "$TMP/releases.json" |
+  # The newest client release. Not GitHub's "latest": that may be another tool's release, in the same repository.
+  # The API's JSON has one field per line, so sed finds the tags without a JSON parser.
+  VERSION=$(sed -n -e "s/^ *\"tag_name\": *\"$NAME-\([0-9][0-9.]*\)\",*\$/\1/p" "$TMP/releases.json" |
     sort -t . -k 1,1n -k 2,2n -k 3,3n | tail -n 1)
   [ -n "$VERSION" ] || fail "github.com/$REPO has no $NAME release yet; pass --version <version>"
 fi
 case "$VERSION" in
-  v*|"$NAME"-*|"$LEGACY_TAG"-*) VERSION=${VERSION#v}; VERSION=${VERSION#"$NAME"-}; VERSION=${VERSION#"$LEGACY_TAG"-} ;;
+  v*|"$NAME"-*) VERSION=${VERSION#v}; VERSION=${VERSION#"$NAME"-} ;;
 esac
 case "$VERSION" in
-  *[!0-9.]*|"") fail "not a version: $VERSION (for example 0.4.0)" ;;
+  *[!0-9.]*|"") fail "not a version: $VERSION (for example 0.1.0)" ;;
 esac
-if [ "$(version_cmp "$VERSION" "$FIRST_VERSION")" -lt 0 ]; then
-  BIN=$LEGACY_NAME TAG="$LEGACY_TAG-$VERSION" WORKFLOW=cli-release.yml
-else
-  BIN=$NAME TAG="$NAME-$VERSION" WORKFLOW=cli-term-release.yml
-fi
+BIN=$NAME TAG="$NAME-$VERSION" WORKFLOW=cli-term-release.yml
 BASE=${BASE:-https://github.com/$REPO/releases/download/$TAG}
 DIR_GIVEN=0
 [ -z "$DIR" ] || DIR_GIVEN=1
@@ -135,13 +124,13 @@ if [ -z "$DIR" ]; then
   DIR="$HOME/.local/bin"
 fi
 
-# A client already installed: in DIR first, then on PATH, under either name. OLD is its path, OLD_VERSION its version.
+# A client already installed: in DIR first, then on PATH. OLD is its path, OLD_VERSION its version.
 # On PATH too, unless --dir (or $QLOUDPULSE_INSTALL_DIR) names where it goes: one elsewhere is then another install.
 on_path() { [ "$DIR_GIVEN" = 1 ] || command -v "$1" 2>/dev/null || true; }
 OLD="" OLD_VERSION=""
-for f in "$DIR/$NAME" "$DIR/$LEGACY_NAME" "$(on_path "$NAME")" "$(on_path "$LEGACY_NAME")"; do
+for f in "$DIR/$NAME" "$(on_path "$NAME")"; do
   [ -n "$f" ] && [ -f "$f" ] && [ -x "$f" ] || continue
-  # "qloudpulse-term 0.4.0 (1ab39062b 2026-11-21)", or "qloudpulse 0.3.1" before the rename.
+  # "qloudpulse-term 0.1.0 (1ab39062b 2026-11-21)"
   v=$("$f" --version 2>/dev/null | sed -n '1s/^[^ ]* \([0-9][0-9.]*\).*/\1/p') || v=""
   [ -n "$v" ] || continue
   OLD=$f OLD_VERSION=$v
@@ -279,7 +268,7 @@ cp "$TMP/$BIN" "$DIR/.$BIN.new" || fail "cannot write to $DIR; pass --dir, or ru
 chmod 755 "$DIR/.$BIN.new"
 mv -f "$DIR/.$BIN.new" "$DIR/$BIN"
 say "installed $("$DIR/$BIN" --version) as $DIR/$BIN"
-# One that was somewhere else, or under the old name, is still there.
+# One that was somewhere else is still there.
 if [ -n "$OLD" ] && [ "$OLD" != "$DIR/$BIN" ]; then
   say "$OLD ($OLD_VERSION) is still there; remove it if you no longer need it: rm \"$OLD\""
 fi

@@ -200,7 +200,7 @@ compare_sums() { # theirs ours: each binary built here against its line in their
     name="qloudpulse-term-$VERSION-$t/$exe"
     want=$(awk -v f="$name" '$2 == f || $2 == "*" f { print $1 }' "$theirs")
     got=$(awk -v f="$name" '$2 == f { print $1 }' "$ours")
-    [ -n "$want" ] || fail "$COMPARE names no $name (releases up to 0.3.1 list their archives only)"
+    [ -n "$want" ] || fail "$COMPARE names no $name"
     if [ "$got" = "$want" ]; then
       echo "  the same:  $name  $got"
     else

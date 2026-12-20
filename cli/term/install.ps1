@@ -6,8 +6,7 @@ release's SHA256SUMS and its signed build provenance (with gh, signed in), refus
   irm https://github.com/ulfmansson/qloudpulse-public/releases/download/qloudpulse-term-<version>/install.ps1 | iex
 
 The copy attached to a release installs that release; this copy in the repository installs the newest release, or
--Version (or $env:QLOUDPULSE_VERSION). When a client is already installed (qloudpulse-term.exe, or qloudpulse.exe up
-to 0.3.1) it says which version that is and which this would install, and asks before replacing it; one already at
+-Version (or $env:QLOUDPULSE_VERSION). When qloudpulse-term.exe is already installed it says which version that is and which this would install, and asks before replacing it; one already at
 that version is left alone. -Version, -Yes, or no console to ask in (a pipeline) goes ahead without asking. Through
 irm | iex options cannot be passed, so each has an environment variable too:
 
@@ -80,8 +79,7 @@ function Install-Qloudpulse {
   else { $From = 'newest' }
   if ($From -eq 'newest') {
     if ($Base) { throw 'qloudpulse install: no version: pass -Version or set $env:QLOUDPULSE_VERSION with -Base' }
-    # The newest client release, under either name. Not GitHub's "latest": that may be another tool's release, in the
-    # same repository.
+    # The newest client release. Not GitHub's "latest": that may be another tool's release, in the same repository.
     [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
     try {
       $releases = Invoke-RestMethod -Uri "https://api.github.com/repos/$Repo/releases?per_page=100" -UseBasicParsing `
@@ -91,35 +89,29 @@ function Install-Qloudpulse {
         'pass -Version')
     }
     $Version = $releases | ForEach-Object { $_.tag_name } |
-      Where-Object { $_ -match '^(qloudpulse-term|qloudpulse-cli)-[0-9]+(\.[0-9]+)+$' } |
-      ForEach-Object { $_ -replace '^(qloudpulse-term|qloudpulse-cli)-', '' } | Sort-Object { [version]$_ } -Descending |
+      Where-Object { $_ -match '^qloudpulse-term-[0-9]+(\.[0-9]+)+$' } |
+      ForEach-Object { $_ -replace '^qloudpulse-term-', '' } | Sort-Object { [version]$_ } -Descending |
       Select-Object -First 1
     if (-not $Version) { throw "qloudpulse install: github.com/$Repo has no qloudpulse-term release yet; pass -Version" }
   }
-  $Version = $Version -replace '^(v|qloudpulse-term-|qloudpulse-cli-)', ''
-  if ($Version -notmatch '^[0-9]+(\.[0-9]+)*$') { throw "qloudpulse install: not a version: $Version (for example 0.4.0)" }
-  if ((Compare-QloudpulseVersion $Version '0.4.0') -lt 0) {
-    # Up to 0.3.1 the client was called qloudpulse: those releases are tagged qloudpulse-cli-<version>, their zips are
-    # qloudpulse-<version>-<target>.zip and the binary in them is qloudpulse.exe.
-    $Bin = 'qloudpulse'; $Tag = "qloudpulse-cli-$Version"; $Workflow = 'cli-release.yml'
-  } else {
-    $Bin = 'qloudpulse-term'; $Tag = "qloudpulse-term-$Version"; $Workflow = 'cli-term-release.yml'
-  }
+  $Version = $Version -replace '^(v|qloudpulse-term-)', ''
+  if ($Version -notmatch '^[0-9]+(\.[0-9]+)*$') { throw "qloudpulse install: not a version: $Version (for example 0.1.0)" }
+  $Bin = 'qloudpulse-term'; $Tag = "qloudpulse-term-$Version"; $Workflow = 'cli-term-release.yml'
   if (-not $Base) { $Base = "https://github.com/$Repo/releases/download/$Tag" }
   $DirGiven = [bool]$Dir
   if (-not $Dir) { $Dir = Join-Path $env:LOCALAPPDATA 'Programs\qloudpulse' }
 
-  # A client already installed: in -Dir first, then on PATH, under either name.
+  # A client already installed: in -Dir first, then on PATH.
   $Old = $null; $OldVersion = $null
   # On PATH too, unless -Dir (or $env:QLOUDPULSE_INSTALL_DIR) names where it goes: one elsewhere is then another install.
-  $candidates = @((Join-Path $Dir 'qloudpulse-term.exe'), (Join-Path $Dir 'qloudpulse.exe'))
+  $candidates = @(Join-Path $Dir 'qloudpulse-term.exe')
   if (-not $DirGiven) {
-    $candidates += @(Get-Command qloudpulse-term, qloudpulse -CommandType Application -ErrorAction SilentlyContinue |
+    $candidates += @(Get-Command qloudpulse-term -CommandType Application -ErrorAction SilentlyContinue |
       ForEach-Object { $_.Path })
   }
   foreach ($f in $candidates) {
     if (-not $f -or -not (Test-Path -LiteralPath $f -PathType Leaf)) { continue }
-    # "qloudpulse-term 0.4.0 (1ab39062b 2026-11-21)", or "qloudpulse 0.3.1" before the rename.
+    # "qloudpulse-term 0.1.0 (1ab39062b 2026-11-21)"
     try { $said = & $f --version 2>$null | Select-Object -First 1 } catch { continue }
     if ("$said" -match '^\S+ ([0-9]+(\.[0-9]+)*)') { $Old = $f; $OldVersion = $Matches[1]; break }
   }
@@ -249,7 +241,7 @@ function Install-Qloudpulse {
   } finally {
     Remove-Item -LiteralPath $Tmp -Recurse -Force -ErrorAction SilentlyContinue
   }
-  # One that was somewhere else, or under the old name, is still there.
+  # One that was somewhere else is still there.
   if ($Old -and $Old -ne $installed) {
     Write-Host "qloudpulse install: $Old ($OldVersion) is still there; remove it if you no longer need it: Remove-Item '$Old'"
   }
