@@ -1,0 +1,8 @@
+# What building, testing and type-checking the library leave behind.
+.venv/
+__pycache__/
+.mypy_cache/
+.pytest_cache/
+build/
+dist/
+*.egg-info/

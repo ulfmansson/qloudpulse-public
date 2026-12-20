@@ -9,6 +9,9 @@ signed build provenance, so you can check what you run before you run it.
 | **`qloudpulse-stack`** | Prices an infrastructure change before it is applied and prints a comment for the pull request. Reads Pulumi previews; Terraform and OpenTofu come next. | In CI or on your own machine | [docs/stack.md](docs/stack.md) |
 | **`qloudpulse-term`** | qloudpulse in a terminal: cost now, what changed and why, connections and a change's cost diff, one-shot or full-screen. An experiment. | On your own machine | [docs/term.md](docs/term.md) |
 | **`qloudpulse-collect`** | Reads your AWS accounts with your own credentials and writes a bundle you can open and check before qloudpulse gets it. | On your own machine, or in Kubernetes | [docs/collect.md](docs/collect.md) |
+| **`@qloudpulse/api`** | A TypeScript library for qloudpulse's public API (`/v1`), generated from its contract with Kiota. A preview, not published yet. | In your own Node code | [sdk/typescript](sdk/typescript/README.md) |
+| **`qloudpulse_api`** (Ruby) | A Ruby library for qloudpulse's public API (`/v1`), generated from its contract with Kiota. A preview, not published yet. | In your own Ruby code | [sdk/ruby](sdk/ruby/README.md) |
+| **`github.com/qloudpulse/qloudpulse-public/sdk/go`** | A Go library for qloudpulse's public API (`/v1`), generated from its contract with Kiota. Not published yet. | In your own Go code, Go 1.26 or later | [sdk/go](sdk/go/README.md) |
 
 ## The cluster agent
 

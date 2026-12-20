@@ -23,3 +23,6 @@ qloudpulse-*.tgz.partial
 
 # Build output.
 target/
+node_modules/
+sdk/typescript/dist/
+sdk/ruby/*.gem

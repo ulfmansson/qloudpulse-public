@@ -1,0 +1,79 @@
+# The Go library's checks, on every pull request and on main: its generated code is exactly what the pinned Kiota
+# makes from sdk/contract/openapi.json, go.mod and go.sum are tidy, the hand-written layer is gofmt'd, and go vet and
+# go test pass. Weekly too, since a new Go patch release can change what vet reports.
+#
+# sdk/go/generate.sh --check is the whole of the first job, so it runs the same on a laptop. Every action is pinned by
+# commit; Go by version; Kiota by version and the SHA-256 of its release, in sdk/kiota.sh, which every Kiota library
+# shares.
+name: Go library checks
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "29 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sdk-go-checks-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  GO_VERSION: "1.26.12" # the library needs 1.26 or later (sdk/go/go.mod), as Kiota's Go runtime does
+  GOTOOLCHAIN: local
+
+defaults:
+  run:
+    shell: bash
+    working-directory: sdk/go
+
+jobs:
+  generated:
+    name: generated code matches the contract
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache-dependency-path: sdk/go/go.sum
+      - name: Kiota's version, for the cache key
+        id: kiota
+        working-directory: .
+        run: echo "version=$(sed -n 's/^KIOTA_VERSION=//p' sdk/kiota.sh)" >>"$GITHUB_OUTPUT"
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/qloudpulse/kiota-${{ steps.kiota.outputs.version }}-linux-x64
+          key: kiota-${{ steps.kiota.outputs.version }}-${{ hashFiles('sdk/kiota.sh') }}
+      - name: api/ and problem_types.go are what Kiota and the contract make
+        run: ./generate.sh --check
+
+  test:
+    name: go vet and go test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache-dependency-path: sdk/go/go.sum
+      - name: go.mod and go.sum are tidy
+        run: go mod tidy -diff
+      # Kiota's output under api/ is left as Kiota writes it; the layer beside it is gofmt'd.
+      - name: The hand-written code is gofmt'd
+        run: |
+          unformatted=$(gofmt -l $(git ls-files '*.go' | grep -v '^api/' | grep -vx 'problem_types.go'))
+          if [ -n "$unformatted" ]; then echo "::error::not gofmt'd: $unformatted"; exit 1; fi
+      - run: go build ./...
+      - run: go vet ./...
+      - run: go test -race -count=1 ./...
