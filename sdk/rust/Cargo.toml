@@ -1,0 +1,43 @@
+[package]
+name = "qloudpulse-api"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+description = "A client for qloudpulse's public API (/v1), generated from its contract with OpenAPI Generator"
+license = "Apache-2.0"
+repository = "https://github.com/ulfmansson/qloudpulse-public"
+homepage = "https://qloudpulse.com/api-reference.html"
+keywords = ["qloudpulse", "finops", "cloud-cost", "api", "openapi"]
+categories = ["api-bindings", "web-programming::http-client"]
+readme = "README.md"
+# Published by a person, never by CI or an agent; the name is a proposal until the crates.io account is made.
+publish = false
+include = ["src/**/*.rs", "Cargo.toml", "README.md", "CHANGELOG.md"]
+
+[dependencies]
+# What the generated code in src/apis and src/models needs, as OpenAPI Generator 7.28.0 lists it.
+percent-encoding = "2.3"
+reqwest = { version = "0.13", default-features = false, features = ["json", "multipart", "query", "form"] }
+reqwest-middleware = { version = "0.5", features = ["json", "multipart", "query", "form"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+serde_with = { version = "3.8", default-features = false, features = ["base64", "std", "macros"] }
+url = "2.5"
+uuid = { version = "1.8", features = ["serde", "v4"] }
+# The layer's own: the middleware (http's Extensions are in its signature), Retry-After as a date, the wait before a
+# retry, and the warning.
+async-trait = "0.1"
+http = "1"
+httpdate = "1"
+log = "0.4"
+tokio = { version = "1", features = ["time"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+log = { version = "0.4", features = ["std"] }
+wiremock = "0.6"
+
+[features]
+default = ["native-tls"]
+native-tls = ["reqwest/native-tls"]
+rustls = ["reqwest/rustls"]
