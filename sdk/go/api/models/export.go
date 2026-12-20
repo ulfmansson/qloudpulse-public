@@ -32,7 +32,7 @@ type Export struct {
 	// When it was asked for.
 	requestedAt *i336074805fc853987abe6f7fe3ad97a6a6f3077a16391fec744f671a015fbd7e.Time
 	// The file's size in bytes, compressed, once it is ready.
-	sizeBytes *int32
+	sizeBytes *int64
 	// When its build started.
 	startedAt *i336074805fc853987abe6f7fe3ad97a6a6f3077a16391fec744f671a015fbd7e.Time
 	// Where it stands. Poll `GET /v1/exports/{id}` until it is `ready` or `failed`. More values may be added in /v1: treat one you do not know as not ready yet, and keep polling until `finishedAt` is set.
@@ -161,7 +161,7 @@ func (m *Export) GetFieldDeserializers() map[string]func(i878a80d2330e89d2689638
 		return nil
 	}
 	res["sizeBytes"] = func(n i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) error {
-		val, err := n.GetInt32Value()
+		val, err := n.GetInt64Value()
 		if err != nil {
 			return err
 		}
@@ -252,8 +252,8 @@ func (m *Export) GetRequestedAt() *i336074805fc853987abe6f7fe3ad97a6a6f3077a1639
 }
 
 // GetSizeBytes gets the sizeBytes property value. The file's size in bytes, compressed, once it is ready.
-// returns a *int32 when successful
-func (m *Export) GetSizeBytes() *int32 {
+// returns a *int64 when successful
+func (m *Export) GetSizeBytes() *int64 {
 	return m.sizeBytes
 }
 
@@ -332,7 +332,7 @@ func (m *Export) Serialize(writer i878a80d2330e89d26896388a3f487eef27b0a0e6c010c
 		}
 	}
 	{
-		err := writer.WriteInt32Value("sizeBytes", m.GetSizeBytes())
+		err := writer.WriteInt64Value("sizeBytes", m.GetSizeBytes())
 		if err != nil {
 			return err
 		}
@@ -415,7 +415,7 @@ func (m *Export) SetRequestedAt(value *i336074805fc853987abe6f7fe3ad97a6a6f3077a
 }
 
 // SetSizeBytes sets the sizeBytes property value. The file's size in bytes, compressed, once it is ready.
-func (m *Export) SetSizeBytes(value *int32) {
+func (m *Export) SetSizeBytes(value *int64) {
 	m.sizeBytes = value
 }
 
@@ -446,7 +446,7 @@ type Exportable interface {
 	GetKind() *string
 	GetReason() *string
 	GetRequestedAt() *i336074805fc853987abe6f7fe3ad97a6a6f3077a16391fec744f671a015fbd7e.Time
-	GetSizeBytes() *int32
+	GetSizeBytes() *int64
 	GetStartedAt() *i336074805fc853987abe6f7fe3ad97a6a6f3077a16391fec744f671a015fbd7e.Time
 	GetState() *string
 	GetTo() *string
@@ -459,7 +459,7 @@ type Exportable interface {
 	SetKind(value *string)
 	SetReason(value *string)
 	SetRequestedAt(value *i336074805fc853987abe6f7fe3ad97a6a6f3077a16391fec744f671a015fbd7e.Time)
-	SetSizeBytes(value *int32)
+	SetSizeBytes(value *int64)
 	SetStartedAt(value *i336074805fc853987abe6f7fe3ad97a6a6f3077a16391fec744f671a015fbd7e.Time)
 	SetState(value *string)
 	SetTo(value *string)
