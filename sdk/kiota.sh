@@ -65,6 +65,11 @@ kiota_generate() {
   # Kiota sends usage telemetry to Microsoft unless told not to. It also asks GitHub for a newer version of itself on
   # every run and cannot be told not to from here; offline that prints "Unable to check for updates", harmlessly.
   export KIOTA_CLI_TELEMETRY_OPTOUT=true
+  # Kiota (.NET) takes its culture from the locale, and the culture changes the contract hash in kiota-lock.json: a
+  # Mac set to Sweden's region writes a different descriptionHash than Linux. en_US makes them agree, and leaves the
+  # generated code as Linux makes it; invariant culture (DOTNET_SYSTEM_GLOBALIZATION_INVARIANT) would not, since it
+  # sorts declarations differently.
+  export LC_ALL=en_US.UTF-8 LANG=en_US.UTF-8
 
   # kiota-lock.json records the contract by its path relative to the output, so --check generates into a copy of the
   # same layout (sdk/contract/openapi.json beside sdk/<language>), and --output is always relative.
@@ -85,10 +90,7 @@ kiota_generate() {
 
   if $check; then
     # .claude: the empty marker folders a Claude Code sandbox leaves where it worked; Kiota never writes one.
-    # descriptionHash: kiota-lock.json's hash of the contract as Kiota re-serializes it, which differs between macOS
-    # and Linux for the same contract (CI saw it). The generated code is the same on both, and the contract itself is
-    # compared by sdk/contract/check.sh, so the hash line alone is left out; any other difference still fails.
-    if ! diff -r -x .claude -I '^ *"descriptionHash": "[0-9A-F]*",$' "$dir/$out" "$root/$out" >"$scratch/diff"; then
+    if ! diff -r -x .claude "$dir/$out" "$root/$out" >"$scratch/diff"; then
       head -100 "$scratch/diff" >&2
       echo "generate: sdk/$name/$out is not what Kiota $KIOTA_VERSION makes from sdk/contract/openapi.json; run sdk/$name/generate.sh and commit the result" >&2
       return 1
