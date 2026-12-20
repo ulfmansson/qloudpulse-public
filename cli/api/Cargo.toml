@@ -1,0 +1,43 @@
+[package]
+name = "qloudpulse-api-cli"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+description = "Every operation of qloudpulse's public API (/v1) from a shell: JSON for jq, tables, downloads, completions"
+publish = false
+license = "Apache-2.0"
+repository = "https://github.com/ulfmansson/qloudpulse-public"
+
+[lib]
+name = "qloudpulse_api_cli"
+path = "src/lib.rs"
+
+[[bin]]
+name = "qloudpulse-api-cli"
+path = "src/main.rs"
+
+[dependencies]
+# The generated library and its thin layer (token, one host, 429 retry, Deprecation): every call goes through it.
+# rustls rather than the platform's TLS, so the static musl and Windows builds need no OpenSSL.
+qloudpulse-api = { path = "../../sdk/rust", default-features = false, features = ["rustls"] }
+anyhow = "1"
+async-trait = "0.1"
+clap = { version = "4.6", features = ["derive", "env", "wrap_help"] }
+clap_complete = "4.6"
+http = "1"
+log = { version = "0.4", features = ["std"] }
+reqwest = { version = "0.13", default-features = false }
+reqwest-middleware = "0.5"
+serde = "1"
+serde_json = { version = "1", features = ["preserve_order"] }
+tokio = { version = "1", features = ["rt"] }
+
+[dev-dependencies]
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "process"] }
+wiremock = "0.6"
+
+[profile.release]
+lto = true
+strip = true
+codegen-units = 1
