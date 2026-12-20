@@ -1,0 +1,85 @@
+# The Python library's checks, on every pull request and on main: its generated code is what sdk/contract/openapi.json
+# and the pinned Kiota make, its tests pass and mypy is clean on the oldest and newest Python it takes, and it builds
+# into a wheel that imports. The tests stub the network; none calls the API. Every action is pinned by commit; Kiota
+# by version and SHA-256 in sdk/kiota.sh, shared by every library, kept in the Actions cache once fetched; the test and type-check
+# tools by version and hash (sdk/python/requirements-dev.txt).
+name: Python library checks
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sdk-python-checks-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+defaults:
+  run:
+    shell: bash
+    working-directory: sdk/python
+
+jobs:
+  generated:
+    name: generated code matches the contract
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Kiota version
+        id: kiota
+        working-directory: .
+        run: echo "version=$(sed -n 's/^KIOTA_VERSION=//p' sdk/kiota.sh)" >>"$GITHUB_OUTPUT"
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/qloudpulse/kiota-${{ steps.kiota.outputs.version }}-linux-x64
+          key: kiota-${{ steps.kiota.outputs.version }}-${{ hashFiles('sdk/kiota.sh') }}
+      - run: ./generate.sh --check
+
+  test:
+    name: pytest and mypy (Python ${{ matrix.python }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.10", "3.14"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ matrix.python }}
+      - run: python -m pip install --require-hashes --no-deps -r requirements-dev.txt
+      - run: PYTHONPATH=src python -m pytest
+      - run: python -m mypy
+
+  wheel:
+    name: wheel builds and imports
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: python3 -m venv "$RUNNER_TEMP/venv"
+      - run: |
+          "$RUNNER_TEMP/venv/bin/pip" install --require-hashes --no-deps -r requirements-dev.txt
+          "$RUNNER_TEMP/venv/bin/pip" wheel --no-deps . -w "$RUNNER_TEMP/dist"
+          "$RUNNER_TEMP/venv/bin/pip" install --no-deps "$RUNNER_TEMP"/dist/qloudpulse_api-*.whl
+      # From outside the source tree, so that the wheel is what is imported.
+      - working-directory: ${{ runner.temp }}
+        run: |
+          "$RUNNER_TEMP/venv/bin/python" -I -c '
+          import qloudpulse_api, qloudpulse_api.generated.models.export
+          from qloudpulse_api import Client, problem_types
+          print(qloudpulse_api.__version__, qloudpulse_api.__file__)
+          Client("qpk_example.key.not-a-real-secret").close()
+          '

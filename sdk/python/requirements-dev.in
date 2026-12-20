@@ -1,0 +1,5 @@
+# What the checks install, beside the package itself: sdk/python/requirements-dev.txt is made from this file.
+microsoft-kiota-bundle==1.19.1
+mypy==2.5.0
+pytest==9.2.0
+pytest-asyncio==1.5.0
