@@ -11,7 +11,7 @@ token goes to one host only, every refusal is one error with a `type`, a 429 wai
 >
 > **Not published yet.** `qloudpulse_api` is a proposed gem name until the RubyGems account is made, and nothing has
 > been published. Ruby is not one of the languages ADR "Libraries for the public API are generated with Kiota" names;
-> it was added after it, on the same terms.
+> it was added after it, on the same terms. How it will be released: [`sdk/RELEASING.md`](../RELEASING.md).
 
 ## Install
 

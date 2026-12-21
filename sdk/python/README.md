@@ -5,7 +5,7 @@ and events and estimates with a source token. Generated from the API's contract 
 [Kiota](https://github.com/microsoft/kiota), with a thin layer of ours that keeps the contract's rules for you.
 
 The package name `qloudpulse-api` and the import name `qloudpulse_api` are proposals until the PyPI account is made,
-and the package is not published yet.
+and the package is not published yet. How it will be released: [`sdk/RELEASING.md`](../RELEASING.md).
 
 ## Install
 

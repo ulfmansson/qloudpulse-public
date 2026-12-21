@@ -1,0 +1,167 @@
+# Publishes the Java library (sdk/java, com.qloudpulse:qloudpulse-api) to Maven Central for a tag sdk/java/v<version>.
+# A person pushes the tag and approves the maven-central environment; nothing else here publishes, and an agent never
+# does (sdk/RELEASING.md).
+#
+# Before anything is published, the tag's version is pom.xml's (never a -SNAPSHOT), CHANGELOG.md has that version's
+# section, dated (sdk/release-check.sh), the commit is on main, the generated code is what the pinned Kiota makes from
+# sdk/contract/openapi.json, and `mvn verify` passes on Java 17. Maven Central has no trusted publishing: the publish
+# job uses a Central Portal user token and a GPG signing key, kept as secrets of the maven-central environment
+# (https://central.sonatype.org/publish/publish-portal-maven/, https://central.sonatype.org/publish/requirements/gpg/).
+# pom.xml's release profile adds the sources and javadoc jars and the signatures Central requires, and the Portal's
+# plugin, which waits until Central has published. The jars get a GitHub attestation too, for `gh attestation verify`.
+#
+# On a pull request that changes the library or this file, the release profile's jars are built, unsigned, so a
+# release never finds them broken; nothing is signed, attested or published then. Every action is pinned by commit;
+# Kiota by version and SHA-256 in sdk/kiota.sh; the Maven plugins by version in pom.xml.
+name: Java library release
+
+on:
+  push:
+    tags: ["sdk/java/v[0-9]+.[0-9]+.[0-9]+*"]
+  pull_request:
+    paths:
+      - "sdk/java/**"
+      - "sdk/contract/**"
+      - "sdk/kiota.sh"
+      - "sdk/release-check*.sh"
+      - ".github/workflows/sdk-java-release.yml"
+
+# Nothing by default; each job asks for what it needs.
+permissions: {}
+
+concurrency:
+  group: sdk-java-release-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  gate:
+    name: Version and CHANGELOG
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0 # main's history, to check the tag is on it
+      - name: The gate itself, on fixtures
+        run: sh sdk/release-check.test.sh
+      - name: The tag, pom.xml and CHANGELOG.md agree, and the commit is on main
+        if: startsWith(github.ref, 'refs/tags/sdk/java/v')
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          sh sdk/release-check.sh java "$TAG"
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/main \
+            || { echo "::error::$GITHUB_SHA is not on main; release only what main has"; exit 1; }
+
+  generated:
+    name: generated code
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: sdk/java
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Kiota's version, for the cache key
+        id: kiota
+        run: echo "version=$(sed -n 's/^KIOTA_VERSION=//p' ../kiota.sh)" >>"$GITHUB_OUTPUT"
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/qloudpulse/kiota-${{ steps.kiota.outputs.version }}-linux-x64
+          key: kiota-${{ steps.kiota.outputs.version }}-${{ hashFiles('sdk/kiota.sh') }}
+      - run: ./generate.sh --check
+
+  build:
+    name: mvn verify and the release jars (Java 17)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: sdk/java
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Read only: the checks workflow's runs on main save Maven's downloads, and a release reads them.
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.m2/repository
+          key: maven-${{ runner.os }}-${{ hashFiles('sdk/java/pom.xml') }}
+          restore-keys: maven-${{ runner.os }}-
+      - name: mvn verify, and the sources and javadoc jars, unsigned
+        run: |
+          [ -n "${JAVA_HOME_17_X64:-}" ] || { echo "::error::no JAVA_HOME_17_X64 on this runner"; exit 1; }
+          JAVA_HOME=$JAVA_HOME_17_X64 mvn -B -ntp -P release -Dgpg.skip verify
+          ls -l target/*.jar
+          for kind in "" -sources -javadoc; do
+            ls target/qloudpulse-api-*"$kind".jar >/dev/null || { echo "::error::no qloudpulse-api-*$kind.jar"; exit 1; }
+          done
+
+  publish:
+    # The only job that can publish: it alone gets the maven-central environment's secrets, after its approval.
+    # It builds again from the tag, as `mvn deploy` signs and uploads what it builds; the tests ran in the build job.
+    name: Publish to Maven Central
+    if: startsWith(github.ref, 'refs/tags/sdk/java/v')
+    needs: [gate, generated, build]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45 # the Portal's plugin waits up to 30 minutes for Central to publish
+    environment:
+      name: maven-central
+      url: https://central.sonatype.com/artifact/com.qloudpulse/qloudpulse-api
+    permissions:
+      contents: read
+      id-token: write # the attestation's signing certificate
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Java 17, and a settings.xml whose server `central` takes the Portal token from the two variables below.
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "17"
+          server-id: central
+          server-username-env-var: CENTRAL_TOKEN_USERNAME
+          server-password-env-var: CENTRAL_TOKEN_PASSWORD
+      - name: Every secret is set
+        env:
+          CENTRAL_TOKEN_USERNAME: ${{ secrets.CENTRAL_TOKEN_USERNAME }}
+          CENTRAL_TOKEN_PASSWORD: ${{ secrets.CENTRAL_TOKEN_PASSWORD }}
+          MAVEN_GPG_KEY: ${{ secrets.MAVEN_GPG_KEY }}
+          MAVEN_GPG_PASSPHRASE: ${{ secrets.MAVEN_GPG_PASSPHRASE }}
+        run: |
+          missing=""
+          for name in CENTRAL_TOKEN_USERNAME CENTRAL_TOKEN_PASSWORD MAVEN_GPG_KEY MAVEN_GPG_PASSPHRASE; do
+            [ -n "${!name}" ] || missing="$missing $name"
+          done
+          [ -z "$missing" ] || { echo "::error::the maven-central environment has no secret$missing (sdk/RELEASING.md)"; exit 1; }
+      # MAVEN_GPG_KEY and MAVEN_GPG_PASSPHRASE are where the gpg plugin's Bouncy Castle signer looks by default.
+      - name: mvn deploy
+        working-directory: sdk/java
+        env:
+          CENTRAL_TOKEN_USERNAME: ${{ secrets.CENTRAL_TOKEN_USERNAME }}
+          CENTRAL_TOKEN_PASSWORD: ${{ secrets.CENTRAL_TOKEN_PASSWORD }}
+          MAVEN_GPG_KEY: ${{ secrets.MAVEN_GPG_KEY }}
+          MAVEN_GPG_PASSPHRASE: ${{ secrets.MAVEN_GPG_PASSPHRASE }}
+        run: mvn -B -ntp -P release -DskipTests deploy
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: sdk/java/target/qloudpulse-api-*.jar
+      - name: Summary
+        env:
+          TAG: ${{ github.ref_name }}
+        run: echo "Published com.qloudpulse:qloudpulse-api ${TAG#sdk/java/v} to Maven Central." >>"$GITHUB_STEP_SUMMARY"

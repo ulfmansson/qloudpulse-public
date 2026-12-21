@@ -5,7 +5,7 @@ the events and estimates your pipelines send. It is generated with [Kiota](https
 the API's OpenAPI contract, with a thin layer of ours on top that keeps the contract's rules for you.
 
 Not published yet. `Qloudpulse.Api` is the proposed NuGet package id, until it is reserved for us; the version below
-is the one it will start at.
+is the one it will start at. How it will be released: [`sdk/RELEASING.md`](../RELEASING.md).
 
 ## Needs
 

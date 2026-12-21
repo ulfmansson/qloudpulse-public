@@ -22,8 +22,19 @@
       <url>https://www.apache.org/licenses/LICENSE-2.0</url>
     </license>
   </licenses>
+  <!-- Maven Central requires developers and scm (https://central.sonatype.org/publish/requirements/). -->
+  <developers>
+    <developer>
+      <name>qloudpulse</name>
+      <email>support@qloudpulse.com</email>
+      <organization>qloudpulse</organization>
+      <organizationUrl>https://qloudpulse.com</organizationUrl>
+    </developer>
+  </developers>
   <scm>
     <url>https://github.com/ulfmansson/qloudpulse-public</url>
+    <connection>scm:git:https://github.com/ulfmansson/qloudpulse-public.git</connection>
+    <developerConnection>scm:git:https://github.com/ulfmansson/qloudpulse-public.git</developerConnection>
   </scm>
 
   <properties>
@@ -152,4 +163,84 @@
       </plugin>
     </plugins>
   </build>
+
+  <!--
+    What a release to Maven Central adds, and only .github/workflows/sdk-java-release.yml turns on: the sources and
+    javadoc jars and a GPG signature for every file, which Central requires
+    (https://central.sonatype.org/publish/requirements/), and the Central Portal's plugin, which uploads the bundle on
+    `mvn deploy` (https://central.sonatype.org/publish/publish-portal-maven/). The signature is made by the plugin's
+    Bouncy Castle signer from the key in MAVEN_GPG_KEY and its passphrase in MAVEN_GPG_PASSPHRASE, so no gpg agent or
+    keyring is needed (https://maven.apache.org/plugins/maven-gpg-plugin/sign-mojo.html). The Portal token comes from
+    the settings.xml server `central`. `mvn -P release -Dgpg.skip package` builds the jars without signing them.
+  -->
+  <profiles>
+    <profile>
+      <id>release</id>
+      <build>
+        <plugins>
+          <plugin>
+            <groupId>org.apache.maven.plugins</groupId>
+            <artifactId>maven-source-plugin</artifactId>
+            <version>3.4.0</version>
+            <executions>
+              <execution>
+                <id>attach-sources</id>
+                <goals>
+                  <goal>jar-no-fork</goal>
+                </goals>
+              </execution>
+            </executions>
+          </plugin>
+          <plugin>
+            <groupId>org.apache.maven.plugins</groupId>
+            <artifactId>maven-javadoc-plugin</artifactId>
+            <version>3.12.0</version>
+            <configuration>
+              <!-- Kiota's generated code is documented as Kiota writes it, not to javadoc's lint. -->
+              <doclint>none</doclint>
+            </configuration>
+            <executions>
+              <execution>
+                <id>attach-javadocs</id>
+                <goals>
+                  <goal>jar</goal>
+                </goals>
+              </execution>
+            </executions>
+          </plugin>
+          <plugin>
+            <groupId>org.apache.maven.plugins</groupId>
+            <artifactId>maven-gpg-plugin</artifactId>
+            <version>3.2.8</version>
+            <configuration>
+              <signer>bc</signer>
+              <bestPractices>true</bestPractices>
+            </configuration>
+            <executions>
+              <execution>
+                <id>sign-artifacts</id>
+                <phase>verify</phase>
+                <goals>
+                  <goal>sign</goal>
+                </goals>
+              </execution>
+            </executions>
+          </plugin>
+          <plugin>
+            <groupId>org.sonatype.central</groupId>
+            <artifactId>central-publishing-maven-plugin</artifactId>
+            <version>0.12.0</version>
+            <extensions>true</extensions>
+            <configuration>
+              <publishingServerId>central</publishingServerId>
+              <!-- The person's approval of the maven-central environment is the decision to publish; the job then
+                   waits until Central has published, so its result is the release's. -->
+              <autoPublish>true</autoPublish>
+              <waitUntil>published</waitUntil>
+            </configuration>
+          </plugin>
+        </plugins>
+      </build>
+    </profile>
+  </profiles>
 </project>

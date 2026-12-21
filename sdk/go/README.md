@@ -6,7 +6,7 @@ own adds what every client of the API needs: the token sent to one host only, ev
 429 waited out, and a deprecation reported.
 
 Not released yet: no version is tagged, and the module path below resolves once this repository is under the
-`qloudpulse` GitHub organization.
+`qloudpulse` GitHub organization. How it will be released: [`sdk/RELEASING.md`](../RELEASING.md).
 
 ## Install
 

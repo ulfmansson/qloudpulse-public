@@ -1,0 +1,165 @@
+# Publishes the TypeScript library (sdk/typescript, @qloudpulse/api) to npm for a tag sdk/typescript/v<version>. A person
+# pushes the tag and approves the npm environment; nothing else here publishes, and an agent never does
+# (sdk/RELEASING.md).
+#
+# Before anything is published, the tag's version is the one package.json says, CHANGELOG.md has that version's
+# section, dated (sdk/release-check.sh), the commit is on main, src/generated is what the pinned Kiota makes from
+# sdk/contract/openapi.json, and the tests pass. npm takes the package through trusted publishing: the publish job's
+# GitHub OIDC token stands in for an npm token, and npm signs the package's provenance itself
+# (https://docs.npmjs.com/trusted-publishers). The same tarball gets a GitHub attestation too, so
+# `gh attestation verify` checks it as it does the command-line tools.
+#
+# On a pull request that changes the library or this file, everything up to the tarball runs, so a release never
+# finds the build broken; nothing is attested or published then. Every action is pinned by commit.
+name: TypeScript library release
+
+on:
+  push:
+    tags: ["sdk/typescript/v[0-9]+.[0-9]+.[0-9]+*"]
+  pull_request:
+    paths:
+      - "sdk/typescript/**"
+      - "sdk/contract/**"
+      - "sdk/kiota.sh"
+      - "sdk/release-check*.sh"
+      - ".github/workflows/sdk-typescript-release.yml"
+
+# Nothing by default; each job asks for what it needs.
+permissions: {}
+
+concurrency:
+  group: sdk-typescript-release-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  gate:
+    name: Version and CHANGELOG
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0 # main's history, to check the tag is on it
+      - name: The gate itself, on fixtures
+        run: sh sdk/release-check.test.sh
+      - name: The tag, package.json and CHANGELOG.md agree, and the commit is on main
+        if: startsWith(github.ref, 'refs/tags/sdk/typescript/v')
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          sh sdk/release-check.sh typescript "$TAG"
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/main \
+            || { echo "::error::$GITHUB_SHA is not on main; release only what main has"; exit 1; }
+
+  generated:
+    name: generated code
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Kiota's version, for the cache key
+        id: kiota
+        run: echo "version=$(sed -n 's/^KIOTA_VERSION=//p' sdk/kiota.sh)" >>"$GITHUB_OUTPUT"
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/qloudpulse/kiota-${{ steps.kiota.outputs.version }}-linux-x64
+          key: kiota-${{ steps.kiota.outputs.version }}-${{ hashFiles('sdk/kiota.sh') }}
+      - name: src/generated is what Kiota makes from sdk/contract/openapi.json
+        run: sdk/typescript/generate.sh --check
+
+  build:
+    name: Test and pack
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: sdk/typescript
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - run: npm test
+      # The tarball npm will be given, built once here (prepack builds dist/) and published as it is.
+      - name: Pack
+        run: |
+          mkdir -p "$RUNNER_TEMP/package"
+          npm pack --pack-destination "$RUNNER_TEMP/package"
+          ls -l "$RUNNER_TEMP/package"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: package
+          path: ${{ runner.temp }}/package/*.tgz
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    # The only job that can publish: it holds the OIDC token npm trusts, waits for the npm environment's approval,
+    # and checks nothing out. sdk/RELEASING.md says how the trusted publisher and the environment are set up.
+    name: Publish to npm
+    if: startsWith(github.ref, 'refs/tags/sdk/typescript/v')
+    needs: [gate, generated, build]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment:
+      name: npm
+      url: https://www.npmjs.com/package/@qloudpulse/api
+    permissions:
+      contents: read
+      id-token: write # npm's trusted publishing, and the attestation's signing certificate
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: package
+          path: package
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+      # Trusted publishing needs npm 11.5.1 or later and Node 22.14.0 or later (https://docs.npmjs.com/trusted-publishers).
+      - name: npm is new enough for trusted publishing
+        run: |
+          npm_version=$(npm --version)
+          oldest=$(printf '%s\n11.5.1\n' "$npm_version" | sort -V | head -1)
+          [ "$oldest" = 11.5.1 ] || { echo "::error::npm $npm_version; trusted publishing needs 11.5.1 or later"; exit 1; }
+          echo "npm $npm_version, Node $(node --version)"
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: package/*.tgz
+      # Through trusted publishing, unless the npm environment has an NPM_TOKEN secret: npm configures a trusted
+      # publisher in a package's settings, so the very first version may need a token (sdk/RELEASING.md). Delete the
+      # secret once the trusted publisher is set up. --provenance is what npm does by itself with trusted publishing,
+      # and makes a token-published version carry provenance too. A pre-release goes to the dist-tag next, so that
+      # `npm install @qloudpulse/api` keeps giving the latest release.
+      - name: npm publish
+        env:
+          TAG: ${{ github.ref_name }}
+          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          version=${TAG#sdk/typescript/v}
+          dist_tag=latest
+          case "$version" in *-*) dist_tag=next ;; esac
+          if [ -n "$NPM_TOKEN" ]; then
+            echo "::notice::publishing with the npm environment's NPM_TOKEN, not trusted publishing"
+            # The token stays in the environment; the file names the variable, not the value.
+            printf '//registry.npmjs.org/:_authToken=${NPM_TOKEN}\n' >"$RUNNER_TEMP/.npmrc"
+            export NPM_CONFIG_USERCONFIG="$RUNNER_TEMP/.npmrc"
+          fi
+          npm publish package/*.tgz --access public --provenance --tag "$dist_tag"
+          echo "Published @qloudpulse/api $version to npm (dist-tag $dist_tag)." >>"$GITHUB_STEP_SUMMARY"
