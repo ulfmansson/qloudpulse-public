@@ -10,7 +10,8 @@ for you: the token goes to one host only, every refusal is one error with a `typ
 > version of Kiota may rename generated types, which would be a new major version here.
 >
 > **Not published yet.** `@qloudpulse/api` is a proposed name until the npm account is made, and nothing has been
-> published to npm. Until then, build it from this directory (below).
+> published to npm. Until then, build it from this directory (below). How it will be released:
+> [`sdk/RELEASING.md`](../RELEASING.md).
 
 ## Install
 

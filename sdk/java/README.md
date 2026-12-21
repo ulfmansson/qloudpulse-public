@@ -5,7 +5,7 @@ the events and estimates your pipelines send. It is generated with [Kiota](https
 the API's OpenAPI contract, with a thin layer of ours on top that keeps the contract's rules for you.
 
 Not published yet. `com.qloudpulse:qloudpulse-api` is the proposed coordinate on Maven Central, until the namespace is
-ours; the version below is the one it will start at.
+ours; the version below is the one it will start at. How it will be released: [`sdk/RELEASING.md`](../RELEASING.md).
 
 ## Needs
 

@@ -1,0 +1,187 @@
+# Publishes the Python library (sdk/python, qloudpulse-api) to PyPI for a tag sdk/python/v<version>. A person pushes the
+# tag and approves the pypi environment; nothing else here publishes, and an agent never does (sdk/RELEASING.md).
+#
+# Before anything is published, the tag's version is the one src/qloudpulse_api/_version.py says (pyproject.toml reads
+# it from there), CHANGELOG.md has that version's section, dated (sdk/release-check.sh), the commit is on main, the
+# generated code is what the pinned Kiota makes from sdk/contract/openapi.json, pytest and mypy pass on the oldest and
+# newest Python it takes, and the wheel imports. PyPI takes the files through trusted publishing: the publish job's
+# GitHub OIDC token stands in for a PyPI token, and pypa/gh-action-pypi-publish uploads a PEP 740 attestation for each
+# file by default (https://docs.pypi.org/trusted-publishers/, https://docs.pypi.org/attestations/producing-attestations/).
+# The same files get a GitHub attestation too, for `gh attestation verify`.
+#
+# The files are built in their own job and published by another, which holds the OIDC token and nothing else, as the
+# action's README advises; the action cannot run in a reusable workflow, so this file is the whole release. On a pull
+# request that changes the library or this file, everything up to the files runs; nothing is attested or published
+# then. Every action is pinned by commit; Kiota by version and SHA-256 in sdk/kiota.sh; the test tools by hash
+# (sdk/python/requirements-dev.txt); build by version, and the build backend by version in pyproject.toml.
+name: Python library release
+
+on:
+  push:
+    tags: ["sdk/python/v[0-9]+.[0-9]+.[0-9]+*"]
+  pull_request:
+    paths:
+      - "sdk/python/**"
+      - "sdk/contract/**"
+      - "sdk/kiota.sh"
+      - "sdk/release-check*.sh"
+      - ".github/workflows/sdk-python-release.yml"
+
+# Nothing by default; each job asks for what it needs.
+permissions: {}
+
+concurrency:
+  group: sdk-python-release-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  BUILD_VERSION: "1.6.1" # pypa/build, which makes the sdist and the wheel
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  gate:
+    name: Version and CHANGELOG
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0 # main's history, to check the tag is on it
+      - name: The gate itself, on fixtures
+        run: sh sdk/release-check.test.sh
+      - name: The tag, _version.py and CHANGELOG.md agree, and the commit is on main
+        if: startsWith(github.ref, 'refs/tags/sdk/python/v')
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          sh sdk/release-check.sh python "$TAG"
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/main \
+            || { echo "::error::$GITHUB_SHA is not on main; release only what main has"; exit 1; }
+
+  generated:
+    name: generated code
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Kiota's version, for the cache key
+        id: kiota
+        run: echo "version=$(sed -n 's/^KIOTA_VERSION=//p' sdk/kiota.sh)" >>"$GITHUB_OUTPUT"
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/qloudpulse/kiota-${{ steps.kiota.outputs.version }}-linux-x64
+          key: kiota-${{ steps.kiota.outputs.version }}-${{ hashFiles('sdk/kiota.sh') }}
+      - name: src/qloudpulse_api/generated is what Kiota makes from sdk/contract/openapi.json
+        working-directory: sdk/python
+        run: ./generate.sh --check
+
+  test:
+    name: pytest and mypy (Python ${{ matrix.python }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: sdk/python
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.10", "3.14"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ matrix.python }}
+      - run: python -m pip install --require-hashes --no-deps -r requirements-dev.txt
+      - run: PYTHONPATH=src python -m pytest
+      - run: python -m mypy
+
+  build:
+    name: sdist and wheel
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: sdk/python
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.14"
+      - name: Build
+        run: |
+          python -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install "build==$BUILD_VERSION"
+          "$RUNNER_TEMP/venv/bin/python" -m build --sdist --wheel --outdir "$RUNNER_TEMP/dist" .
+          ls -l "$RUNNER_TEMP/dist"
+      # The wheel, installed with its dependencies into a venv of its own and imported from outside the source tree,
+      # says the version the tag does.
+      - name: The wheel installs and imports
+        working-directory: ${{ runner.temp }}
+        env:
+          TAG: ${{ github.ref_name }}
+          IS_TAG: ${{ startsWith(github.ref, 'refs/tags/sdk/python/v') }}
+        run: |
+          python -m venv "$RUNNER_TEMP/try"
+          "$RUNNER_TEMP/try/bin/pip" install "$RUNNER_TEMP"/dist/qloudpulse_api-*.whl
+          said=$("$RUNNER_TEMP/try/bin/python" -I -c '
+          import qloudpulse_api
+          from qloudpulse_api import Client
+          Client("qpk_example.key.not-a-real-secret").close()
+          print(qloudpulse_api.__version__)
+          ')
+          echo "the wheel says $said"
+          if [ "$IS_TAG" = true ] && [ "$said" != "${TAG#sdk/python/v}" ]; then
+            echo "::error::the wheel says $said, the tag $TAG"; exit 1
+          fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist
+          path: ${{ runner.temp }}/dist/
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    # The only job that can publish: it holds the OIDC token PyPI trusts, waits for the pypi environment's approval,
+    # and checks nothing out. sdk/RELEASING.md says how the trusted publisher and the environment are set up.
+    name: Publish to PyPI
+    if: startsWith(github.ref, 'refs/tags/sdk/python/v')
+    needs: [gate, generated, test, build]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment:
+      name: pypi
+      url: https://pypi.org/project/qloudpulse-api/
+    permissions:
+      contents: read
+      id-token: write # PyPI's trusted publishing, and the attestations' signing certificates
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist
+          path: dist
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: dist/*
+      # PEP 740 attestations are on by default with trusted publishing.
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+        with:
+          packages-dir: dist/

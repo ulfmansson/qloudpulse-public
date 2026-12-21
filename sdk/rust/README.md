@@ -7,7 +7,8 @@ that keeps the contract's rules for you: the token goes to one host only, every 
 `type`, a 429 waits out its `Retry-After`, and a `Deprecation` or `Sunset` header is reported.
 
 > **Not published yet.** `qloudpulse-api` is a proposed crates.io name until the account is made, and nothing has
-> been published. Until then, depend on it from a clone (below).
+> been published. Until then, depend on it from a clone (below). How it will be released:
+> [`sdk/RELEASING.md`](../RELEASING.md).
 
 ## Install
 

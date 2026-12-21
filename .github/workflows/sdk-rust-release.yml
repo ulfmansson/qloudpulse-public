@@ -1,0 +1,154 @@
+# Publishes the Rust library (sdk/rust, the qloudpulse-api crate) to crates.io for a tag sdk/rust/v<version>. A person
+# pushes the tag and approves the crates-io environment; nothing else here publishes, and an agent never does
+# (sdk/RELEASING.md).
+#
+# Before anything is published, the tag's version is Cargo.toml's, Cargo.toml no longer says publish = false,
+# CHANGELOG.md has that version's section, dated (sdk/release-check.sh), the commit is on main, the generated code is
+# what the pinned OpenAPI Generator makes from sdk/contract/openapi.json, and cargo test passes on the crate's
+# rust-version. crates.io takes the crate through trusted publishing (rust-lang/crates-io-auth-action trades the
+# publish job's GitHub OIDC token for a token that is revoked when the job ends), once the crate exists: its first
+# version has to be published with an API token, which is the crates-io environment's CARGO_REGISTRY_TOKEN secret
+# until it is deleted (https://blog.rust-lang.org/2025/07/11/crates-io-development-update-2025-07/). The .crate file
+# gets a GitHub attestation, for `gh attestation verify`.
+#
+# On a pull request that changes the library or this file, everything up to `cargo package` runs; nothing is
+# attested or published then. Every action is pinned by commit; OpenAPI Generator by version and SHA-256 in
+# sdk/rust/generate.sh; the crates by Cargo.lock.
+name: Rust library release
+
+on:
+  push:
+    tags: ["sdk/rust/v[0-9]+.[0-9]+.[0-9]+*"]
+  pull_request:
+    paths:
+      - "sdk/rust/**"
+      - "sdk/contract/**"
+      - "sdk/release-check*.sh"
+      - ".github/workflows/sdk-rust-release.yml"
+
+# Nothing by default; each job asks for what it needs.
+permissions: {}
+
+concurrency:
+  group: sdk-rust-release-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  RUSTUP_TOOLCHAIN: "1.88.0" # the crate's rust-version
+  CARGO_TERM_COLOR: always
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  gate:
+    name: Version and CHANGELOG
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0 # main's history, to check the tag is on it
+      - name: The gate itself, on fixtures
+        run: sh sdk/release-check.test.sh
+      - name: The tag, Cargo.toml and CHANGELOG.md agree, and the commit is on main
+        if: startsWith(github.ref, 'refs/tags/sdk/rust/v')
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          sh sdk/release-check.sh rust "$TAG"
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/main \
+            || { echo "::error::$GITHUB_SHA is not on main; release only what main has"; exit 1; }
+
+  generated:
+    name: generated code
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: sdk/rust
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: OpenAPI Generator's version, for the cache key
+        id: generator
+        run: echo "version=$(sed -n 's/^GENERATOR_VERSION=//p' generate.sh)" >>"$GITHUB_OUTPUT"
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/qloudpulse/openapi-generator-${{ steps.generator.outputs.version }}
+          key: openapi-generator-${{ steps.generator.outputs.version }}-${{ hashFiles('sdk/rust/generate.sh') }}
+      - name: src/apis, src/models and src/problem_types.rs are what the generator makes from sdk/contract/openapi.json
+        run: JAVA="$JAVA_HOME_17_X64/bin/java" ./generate.sh --check
+
+  test:
+    name: cargo test and cargo package
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: sdk/rust
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
+      - run: cargo test --locked
+      # What crates.io will be given, built on its own from the packed files, as cargo publish does first.
+      - run: cargo package --locked
+
+  publish:
+    # The only job that can publish: it holds the OIDC token crates.io trusts (or, for the first version only, the
+    # environment's CARGO_REGISTRY_TOKEN), after the crates-io environment's approval. cargo publish packs the crate
+    # from the tag's sources, so this job checks them out. sdk/RELEASING.md says how crates.io and the environment
+    # are set up.
+    name: Publish to crates.io
+    if: startsWith(github.ref, 'refs/tags/sdk/rust/v')
+    needs: [gate, generated, test]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    environment:
+      name: crates-io
+      url: https://crates.io/crates/qloudpulse-api
+    permissions:
+      contents: read
+      id-token: write # crates.io's trusted publishing, and the attestation's signing certificate
+      attestations: write
+    env:
+      HAS_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN != '' }}
+    defaults:
+      run:
+        working-directory: sdk/rust
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
+      - name: cargo package
+        run: |
+          cargo package --locked
+          ls -l target/package/*.crate
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: sdk/rust/target/package/qloudpulse-api-*.crate
+      - uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
+        if: env.HAS_TOKEN != 'true'
+        id: auth
+      - name: cargo publish
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN || steps.auth.outputs.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          if [ "$HAS_TOKEN" = true ]; then
+            echo "::notice::publishing with the crates-io environment's CARGO_REGISTRY_TOKEN, not trusted publishing"
+          fi
+          cargo publish --locked
+          echo "Published qloudpulse-api ${TAG#sdk/rust/v} to crates.io." >>"$GITHUB_STEP_SUMMARY"
