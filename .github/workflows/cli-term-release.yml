@@ -62,14 +62,14 @@ jobs:
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             echo "::error::$TAG is already released"; exit 1
           fi
-          # Whether the default address answers the screens yet: /v1/cost without a key is 401 once it is live. A
+          # Whether the default address answers the screens yet: /v1/costs without a key is 401 once it is live. A
           # release before that works with --demo and --from only, which the summary says; it is not refused.
           endpoint=$(sed -n 's/^pub const DEFAULT_ENDPOINT: &str = "\(.*\)";$/\1/p' cli/term/src/source.rs)
           [ -n "$endpoint" ] || { echo "::error::no DEFAULT_ENDPOINT in cli/term/src/source.rs"; exit 1; }
-          status=$(curl -s -o /dev/null -w '%{http_code}' "$endpoint/v1/cost" || true)
+          status=$(curl -s -o /dev/null -w '%{http_code}' "$endpoint/v1/costs" || true)
           case "$status" in
             200|401) ;;
-            *) echo "::warning::$endpoint/v1/cost answers $status: this release works with --demo and --from until qloudpulse serves the screens" ;;
+            *) echo "::warning::$endpoint/v1/costs answers $status: this release works with --demo and --from until qloudpulse serves the screens" ;;
           esac
       - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
       - run: cargo test --locked

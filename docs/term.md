@@ -1,7 +1,7 @@
 # qloudpulse-term
 
-> Status: an experiment from D-94 ("qloudpulse in a terminal"). The screens read qloudpulse's public `/v1` API; while
-> a qloudpulse does not answer them yet, a run says so (404). `--demo` and `--from` work today.
+> Status: an experiment from D-94 ("qloudpulse in a terminal"). Cost now and Connections read qloudpulse's generic
+> public `/v1` API. What changed and why, and the forecast, are not in `/v1` yet: `--demo` and `--from` show them.
 
 ## Install
 
@@ -45,7 +45,8 @@ qloudpulse-term connections || echo "a connection failed"
 qloudpulse-term diff plan.json --format markdown | gh pr comment --body-file -
 ```
 
-- `--json` prints the API's answer as it is, and nothing else. `connections watch --json` prints one JSON line a step.
+- `--json` prints the screen's answer, and nothing else: `connections` as `/v1/connections` sends it, `cost` as worked
+  out from `/v1/costs`. `connections watch --json` prints one JSON line each time the connection's answer changes.
 - `--plain`, or any pipe, writes no escape codes and no box or block characters; each chart's sentence takes its place.
 - Exit codes: 0 when all is well, 1 for an error, 2 when a connection has failed (`cost` and `connections`).
 - `--tz Europe/Stockholm` (or `local`) changes the times from UTC; `--width 80|120` fixes the width.
@@ -58,19 +59,37 @@ qloudpulse-term diff plan.json --format markdown | gh pr comment --body-file -
 | `--from FILE` | A saved answer as JSON (`-` for stdin), or a directory with `cost.json`, `changes.json`, `connections.json` |
 | `--demo` | The mock-ups' made-up data (Fjord Freight), no token, no network |
 
-The screens are reads of the public API, named after what they return: `GET /v1/cost`,
-`/v1/cost/changes?since=7d`, `/v1/connections` and `/v1/connections/{provider}/watch?account=`.
+The client reads qloudpulse's generic public API, and does the arithmetic for each screen itself:
+
+- **Cost now** is two reads of `GET /v1/costs`, the bill in FOCUS names: by day and `ProviderName` from the first of
+  last month, and by day, `ServiceName` and `RegionId` over this month and the two weeks before the last full day.
+  From them come this month so far, the last full day against the same day a week before, each provider against the
+  same days of last month and its share, the top five services, and the week's change and what drove it. Figures are
+  `EffectiveCost` (after discounts and commitments). Days after a provider's `complete` day are not in yet, so the
+  figures stop at the last day every provider's bill holds. The bill's main currency is shown; amounts in other
+  currencies are named and left out, as qloudpulse never converts. A provider whose connection is failing in
+  `/v1/connections` is marked, joined on the catalogue key `provider` that both answers carry.
+- **Connections** is `GET /v1/connections` as it comes.
+- **Watch mode** reads `GET /v1/connections/{provider}/{ref}` every `--every` seconds (5 at least) and adds a line
+  for each step done, and for what it now waits for. It ends when the answer says `done` (exit 0), or when the
+  connection fails (exit 2). `--account` (or `--ref`) is the connection's `ref`: an AWS account id, a cluster's name or
+  a connection's id, as `connections --json` lists them.
+- **What changed and why** and the **forecast** are not in `/v1` yet: `why` says so, and Cost now from the API leaves
+  the forecast out and says so.
 
 - **Key.** A qloudpulse API key (`qpk_...`) in `QLOUDPULSE_API_KEY`, whose data scope says what it may read, as for
   the other `/v1` reads. A `qpev_` token (an event source's, or the one `qloudpulse-stack login` keeps) prices changes
   but does not read cost, and is refused with that said.
 - **Amounts** are decimal strings, never rounded, with the answer's `currency`; the screens show USD as `$`, EUR as
   `€`, GBP as `£` and any other currency by its code.
-- **Connection health** uses the backend's words: `receiving` and `checked` show as Connected, `failing` as Failed,
-  `waiting` as Waiting for first data, `unknown` as Not checked yet.
+- **Connection health** uses the backend's words: `receiving` and `checked` show as Connected, `failing` as Failed
+  (with its `problem` in words), `waiting` as Waiting for first data, `unknown` (or a word a later version adds) as
+  Not checked yet.
 - **Errors** are RFC 7807 problems: the client shows their `title`, `detail` and `type`.
 
-The answers' shape is `cli/term/src/model.rs`; `qloudpulse-term --demo <command> --json` prints an example of each.
+The screens' shapes are `cli/term/src/model.rs`, and `/v1/costs` is read in `cli/term/src/costs.rs`;
+`qloudpulse-term --demo <command> --json` prints an example of each. A saved `cost.json` for `--from` has Cost now's
+shape, not `/v1/costs`'s.
 `diff` never sends a Terraform plan to the API: a plan holds names, config and sometimes secrets. It reads a priced
 diff from `--from` until qloudpulse prices a plan from its price attributes alone.
 
@@ -135,6 +154,6 @@ Claude Code whether the change is breaking, a feature or a fix, or `--bump-as`),
 workflow. The workflow tests, builds every target twice and compares them, writes the SBOM and `SHA256SUMS`, signs
 provenance, and publishes the release.
 
-Before qloudpulse serves the screens, `--publish` and the workflow say that `https://api.qloudpulse.com/v1/cost` does
-not answer yet and go on: such a release works with `--demo` and `--from`. `cli/term/release.sh` without `--publish`
+When `https://api.qloudpulse.com/v1/costs` does not answer (401 without a key once it is live), `--publish` and the
+workflow say so and go on: such a release works with `--demo` and `--from`. `cli/term/release.sh` without `--publish`
 builds every target locally for a try (Docker for Linux and Windows, rustup for macOS) and releases nothing.

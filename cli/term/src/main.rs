@@ -11,6 +11,7 @@ use anyhow::{Result, bail};
 use clap::{Parser, Subcommand, ValueEnum};
 
 use qloudpulse_term::format::Clock;
+use qloudpulse_term::model;
 use qloudpulse_term::screens::{self, Opts};
 use qloudpulse_term::source::{self, Source};
 use qloudpulse_term::text::{Line, paint_all};
@@ -80,7 +81,7 @@ fn parse_theme(s: &str) -> Result<ThemeChoice, String> {
 enum Command {
     /// The full-screen view: Cost now, What changed and Connections together.
     View,
-    /// Cost now: this month, the forecast, today, each provider and the services that cost most.
+    /// Cost now: this month, the last full day, each provider and the services that cost most.
     Cost,
     /// What changed and why: causes ranked, when each started, who owns it and what acting on it saves.
     Why {
@@ -109,12 +110,13 @@ enum Command {
 enum ConnAction {
     /// One provider's connection, checked again.
     Check { provider: String },
-    /// Follow a new connection until its first figure. Only adds lines.
+    /// Follow one connection until it is receiving or checked. Only adds lines.
     Watch {
         provider: String,
-        #[arg(long)]
+        /// The connection's ref: an AWS account id, a cluster's name, a connection's id (`connections --json`).
+        #[arg(long, visible_alias = "ref")]
         account: String,
-        /// Seconds between reads.
+        /// Seconds between reads, 5 at least.
         #[arg(long, default_value_t = 10)]
         every: u64,
     },
@@ -322,7 +324,7 @@ fn watch(
     let every = if matches!(src, Source::Demo) {
         Duration::from_millis(600)
     } else {
-        Duration::from_secs(every.max(2))
+        Duration::from_secs(every.max(5))
     };
     let raw_mode = interactive && crossterm::terminal::enable_raw_mode().is_ok();
     struct Raw(bool);
@@ -344,29 +346,37 @@ fn watch(
         Ok(())
     };
 
-    let mut shown = 0;
     let mut tick = 1;
-    let first = src.watch(provider, account, tick)?;
+    let mut answer = src.watch(provider, account, tick)?;
     if !json {
-        emit(&screens::watch_header(&first.value, raw_mode))?;
+        emit(&screens::watch_header(&answer.value, raw_mode))?;
     }
-    let mut answer = first;
+    let mut log = screens::WatchLog::default();
+    let mut last = String::new();
     loop {
-        for step in answer.value.steps.iter().skip(shown) {
-            if json {
-                print!("{}{nl}", serde_json::to_string(step)?);
-            } else {
-                emit(&screens::watch_step(step, opts))?;
+        if json {
+            let line = serde_json::to_string(&answer.value)?;
+            if line != last {
+                print!("{line}{nl}");
+                last = line;
             }
+        } else {
+            emit(&log.next(&answer.value, opts))?;
         }
-        shown = shown.max(answer.value.steps.len());
-        if let Some(f) = &answer.value.first_figure {
-            if json {
-                print!("{}{nl}", serde_json::to_string(f)?);
-            } else {
-                emit(&screens::watch_end(&answer.value, f, opts))?;
+        if answer.value.done {
+            if !json {
+                emit(&screens::watch_end(&answer.value, opts))?;
             }
             return Ok(0);
+        }
+        if answer.value.status == model::Status::Failing {
+            if !json {
+                emit(&[
+                    Line::blank(),
+                    Line::text("Stopped watching: the connection has failed. Fix it in qloudpulse, then watch again."),
+                ])?;
+            }
+            return Ok(2);
         }
         if matches!(src, Source::File(_)) {
             return Ok(0);
