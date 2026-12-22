@@ -36,6 +36,28 @@ list the same ten, and change with this list.
 {{- end }}
 
 {{/*
+The environment variables that say a container runs Java (runtimeHint), as a YAML list. Only their names are looked
+for: what they are set to is dropped before anything reads it.
+*/}}
+{{- define "qloudpulse-agent.javaVariables" -}}
+- JAVA_TOOL_OPTIONS
+- JDK_JAVA_OPTIONS
+- _JAVA_OPTIONS
+- JAVA_OPTS
+- JAVA_HOME
+- CATALINA_OPTS
+- SPRING_PROFILES_ACTIVE
+{{- end }}
+
+{{/*
+How often runtimeHint lists the pods. A list is every pod's whole spec, so this is not collectionInterval. Under five
+minutes, which is how long a Prometheus query looks back for a series' last sample.
+*/}}
+{{- define "qloudpulse-agent.runtimeHintInterval" -}}
+4m
+{{- end }}
+
+{{/*
 A pod's node selector, as YAML: the one given, with kubernetes.io/os: linux beside it unless it names an operating
 system itself. Both images are Linux images, so a pod put on a Windows node would never start. It is added here and
 is not a default in values.yaml, so that it holds however the values arrive: a selector of your own cannot replace it,

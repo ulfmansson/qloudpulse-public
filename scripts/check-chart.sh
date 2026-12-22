@@ -3,6 +3,7 @@
 #
 #   1. helm lint.
 #   2. The chart renders with each set of values a customer may give, and refuses the ones it must refuse.
+#      In every render, nothing the agent lists of a pod's spec can reach an exporter (scripts/check-runtime-hint.py).
 #   3. manifests/qloudpulse-agent.yaml is what the chart renders (scripts/render-manifest.sh --check), so the plain
 #      YAML and the chart cannot differ.
 #   4. The image in that manifest is pinned by the digest Chart.yaml holds.
@@ -13,7 +14,7 @@
 #      what that covers), when Docker is running. CI sets DOCKER=required, so it cannot be skipped there. It comes
 #      last: it pulls the image, and a registry that cannot be reached then hides nothing the steps before it found.
 #
-# Needs helm; the workflow pins the version (scripts/ci-tools.sh).
+# Needs helm, whose version the workflow pins (scripts/ci-tools.sh), and python3.
 set -eu
 
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -94,6 +95,18 @@ for rendered in defaults labels images; do
 done
 [ "$(grep -c '"true") where attributes\["k8s_node_label_' "$TMP/defaults.yaml")" = 10 ] ||
   fail "a node label with an empty value is not sent as true"
+# Which containers look like Java (runtimeHint, a prototype, off by default). On, one pipeline reads every pod's spec:
+# scripts/check-runtime-hint.py says what keeps the spec inside the agent, and it reads every render further down. The
+# agent may read no more than before, so the ClusterRole is the same, on and off.
+render runtime-hint "$@" --set token=check --set runtimeHint=true
+render runtime-hint-with-all "$@" --set token=check --set runtimeHint=true --set images=true \
+  --set 'labels.pod={team}' --set 'labels.namespace={team}' --set environmentNamespaceLabel=environment
+if grep -q 'runtime_hint' "$TMP/defaults.yaml"; then fail "runtimeHint's parts are there without runtimeHint"; fi
+cluster_role() { awk '/^---/ { on = 0 } /^kind: ClusterRole$/ { on = 1 } on' "$1"; }
+[ -n "$(cluster_role "$TMP/defaults.yaml")" ] || fail "no ClusterRole was found in the defaults"
+[ "$(cluster_role "$TMP/defaults.yaml")" = "$(cluster_role "$TMP/runtime-hint.yaml")" ] ||
+  fail "runtimeHint changes the ClusterRole"
+refuse "a runtimeHint that is not true or false" "$@" --set token=check --set-string runtimeHint=yes
 refuse "images that is not true or false" "$@" --set token=check --set-string images=yes
 refuse "no clusterName" --set endpoint=https://qloudpulse.invalid/api/v1/write --set token=check
 refuse "no endpoint" --set clusterName=check --set token=check
@@ -189,6 +202,10 @@ selects "$TMP/no-os-in-values.yaml" Deployment "kubernetes.io/os: linux;"
 selects "$TMP/no-os-in-values.yaml" DaemonSet "kubernetes.io/os: linux;"
 selects "$manifest" Deployment "kubernetes.io/os: linux;"
 refuse "a nodeSelector that is not a map" "$@" --set token=check --set nodeSelector=linux
+
+step "a pod's spec stays in the agent"
+python3 "$root/scripts/check-runtime-hint.py" "$TMP"/*.yaml "$manifest"
+python3 "$root/scripts/check-runtime-hint.py" --self-test "$TMP/runtime-hint.yaml"
 
 step "the plain YAML is the chart"
 sh "$root/scripts/render-manifest.sh" --check

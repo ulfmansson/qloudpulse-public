@@ -43,6 +43,12 @@ labels:
 # container, so it does not multiply the others.
 images: false
 
+# A prototype, off by default. Marks the containers that look like Java, by the names of the environment variables
+# their pod spec sets (JAVA_TOOL_OPTIONS and six others, in templates/_helpers.tpl). It sends one series for each such
+# container, k8s_container_runtime_hint with runtime_hint="java", and never a variable's name or value. To find them
+# the agent lists every pod with its spec, in a pipeline of its own that drops the values first and has no exporter.
+runtimeHint: false
+
 kubelet:
   # The agent reads CPU and memory use from each node's kubelet, and sends its service account token to do so. It
   # first checks the kubelet's serving certificate against the cluster CA. Set this to true only on a cluster whose

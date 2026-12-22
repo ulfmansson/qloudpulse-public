@@ -43,6 +43,19 @@ data:
               insecure_skip_verify: true
               {{- end }}
               metric_groups: [pod]
+      {{- if .Values.runtimeHint }}
+      # Which containers look like Java, by the names of the environment variables they set. This lists every pod with
+      # its whole spec, literal environment values included, so what it lists goes to logs/runtime_hint alone: a
+      # pipeline that ends in a connector and has no exporter, and whose first step takes the values off.
+      k8s_objects/runtime_hint:
+        auth_type: serviceAccount
+        objects:
+          - name: pods
+            mode: pull
+            interval: {{ include "qloudpulse-agent.runtimeHintInterval" . }}
+            # Not at once: k8s_attributes needs its own list of the pods first, to name each one's workload.
+            initial_delay: 30s
+      {{- end }}
 
     processors:
       memory_limiter:
@@ -54,7 +67,7 @@ data:
         error_mode: ignore
         metrics:
           metric:
-            - 'not IsMatch(metric.name, "^k8s\\.(container\\.(cpu|memory)_request{{ if .Values.images }}|container\\.ready{{ end }}|pod\\.phase|node\\.allocatable_(cpu|memory)|pod\\.cpu\\.usage|pod\\.memory\\.working_set)$")'
+            - 'not IsMatch(metric.name, "^k8s\\.(container\\.(cpu|memory)_request{{ if .Values.images }}|container\\.ready{{ end }}{{ if .Values.runtimeHint }}|container\\.runtime_hint{{ end }}|pod\\.phase|node\\.allocatable_(cpu|memory)|pod\\.cpu\\.usage|pod\\.memory\\.working_set)$")'
       k8s_attributes:
         auth_type: serviceAccount
         passthrough: false
@@ -144,6 +157,75 @@ data:
               {{- end }}
       batch:
         timeout: 10s
+      {{- if .Values.runtimeHint }}
+      {{- $names := include "qloudpulse-agent.javaVariables" . | fromYamlArray }}
+      # The first step after k8s_objects/runtime_hint, and it has to stay first and has to stay this processor. It
+      # drops every key not listed, so of a pod it keeps its name, its uid, its containers' names and their
+      # environment variables' names: no value, no command line, no annotation. Then it masks every name left that is
+      # neither one of the Java variables nor written as Kubernetes writes a pod's or a container's name (lower case).
+      # A processor that runs OTTL (transform, filter) must not come before it: at log level debug those write the
+      # whole record to the log before their first statement runs.
+      redaction/runtime_hint:
+        allow_all_keys: false
+        allowed_keys: [k8s.namespace.name, metadata, uid, name, spec, containers, env]
+        allowed_values:
+          - '^({{ join "|" $names }})$'
+          - '^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$'
+        blocked_values: ['(?s)^.*$']
+        summary: silent
+      # One record per pod becomes one per container.
+      transform/runtime_hint_pod:
+        error_mode: ignore
+        log_statements:
+          - context: log
+            statements:
+              - set(attributes["k8s.pod.uid"], body["metadata"]["uid"])
+              - set(attributes["k8s.pod.name"], body["metadata"]["name"])
+              - set(cache["containers"], body["spec"]["containers"])
+              - set(body, cache["containers"])
+      unroll/runtime_hint: {}
+      # The yes, and nothing else. The variables are matched by their whole name, as the keys of a map.
+      transform/runtime_hint_container:
+        error_mode: ignore
+        log_statements:
+          - context: log
+            statements:
+              - set(attributes["k8s.container.name"], body["name"])
+              - set(cache["env"], SliceToMap(body["env"], ["name"], ["name"])) where body["env"] != nil
+              {{- range $names }}
+              - set(attributes["runtime_hint"], "java") where cache["env"] != nil and cache["env"][{{ . | quote }}] != nil
+              {{- end }}
+              - set(body, "")
+      filter/runtime_hint:
+        error_mode: ignore
+        logs:
+          log_record:
+            - attributes["runtime_hint"] == nil
+      # The names on the resource, where k8s_attributes and transform/labels look for them.
+      groupbyattrs/runtime_hint:
+        keys: [k8s.pod.uid, k8s.pod.name, k8s.container.name]
+      {{- end }}
+
+    {{- if .Values.runtimeHint }}
+
+    connectors:
+      # One series per container that looks like Java, and none for the others. It takes the attributes named here and
+      # no more.
+      signal_to_metrics/runtime_hint:
+        error_mode: ignore
+        logs:
+          - name: k8s.container.runtime_hint
+            description: The container sets an environment variable that Java programs use
+            include_resource_attributes:
+              - key: k8s.namespace.name
+              - key: k8s.pod.uid
+              - key: k8s.pod.name
+              - key: k8s.container.name
+            attributes:
+              - key: runtime_hint
+            gauge:
+              value: "1"
+    {{- end }}
 
     exporters:
       prometheus_remote_write:
@@ -165,6 +247,14 @@ data:
           level: none
       pipelines:
         metrics:
-          receivers: [k8s_cluster, receiver_creator]
+          receivers: [k8s_cluster, receiver_creator{{ if .Values.runtimeHint }}, signal_to_metrics/runtime_hint{{ end }}]
           processors: [memory_limiter, filter/only_cost_metrics, k8s_attributes, transform/labels, batch]
           exporters: [prometheus_remote_write]
+        {{- if .Values.runtimeHint }}
+        # The only pipeline that sees a pod's spec. It ends in the connector, never in an exporter, and
+        # redaction/runtime_hint comes first. scripts/check-runtime-hint.py fails when either stops being true.
+        logs/runtime_hint:
+          receivers: [k8s_objects/runtime_hint]
+          processors: [redaction/runtime_hint, transform/runtime_hint_pod, unroll/runtime_hint, transform/runtime_hint_container, filter/runtime_hint, groupbyattrs/runtime_hint]
+          exporters: [signal_to_metrics/runtime_hint]
+        {{- end }}
