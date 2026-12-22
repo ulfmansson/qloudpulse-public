@@ -22,6 +22,13 @@ account token. Turn it off once your kubelets have certificates signed by the cl
 says which clusters that is, and what kubelet.insecureSkipVerify=true costs.
 {{- end }}
 
+Containers that look like Java: {{ if .Values.runtimeHint }}marked{{ else }}not marked{{ end }} (runtimeHint).
+{{- if .Values.runtimeHint }}
+The agent sends runtime_hint="java" for them, drawn from the image's name and the names of environment variables in the
+pod spec, and sends neither of the two. Turn it off with --set runtimeHint=false. docs/agent.md, "Which containers look
+like Java", says more.
+{{- end }}
+
 Profiles for Cost by code: {{ if .Values.profiles.enabled }}on{{ else }}off{{ end }} (profiles.enabled).
 {{- if .Values.profiles.enabled }}
 A DaemonSet of Grafana Alloy profiles the CPU use of the pods on every node with eBPF: native code, HotSpot JVM,

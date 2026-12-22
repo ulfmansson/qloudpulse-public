@@ -3,6 +3,7 @@
 #
 #   1. helm lint.
 #   2. The chart renders with each set of values a customer may give, and refuses the ones it must refuse.
+#      In every render, nothing the agent lists of a pod's spec can reach an exporter (scripts/check-runtime-hint.py).
 #   3. manifests/qloudpulse-agent.yaml is what the chart renders (scripts/render-manifest.sh --check), so the plain
 #      YAML and the chart cannot differ.
 #   4. The image in that manifest is pinned by the digest Chart.yaml holds.
@@ -13,7 +14,7 @@
 #      what that covers), when Docker is running. CI sets DOCKER=required, so it cannot be skipped there. It comes
 #      last: it pulls the image, and a registry that cannot be reached then hides nothing the steps before it found.
 #
-# Needs helm; the workflow pins the version (scripts/ci-tools.sh).
+# Needs helm, whose version the workflow pins (scripts/ci-tools.sh), and python3.
 set -eu
 
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -63,7 +64,7 @@ render images "$@" --set token=check --set images=true
 grep -qF 'container\\.ready|' "$TMP/images.yaml" || fail "images=true does not let k8s.container.ready through the filter"
 [ "$(grep -c 'container_image_.*where metric.name == "k8s.container.ready"' "$TMP/images.yaml")" = 2 ] ||
   fail "images=true does not set the image's name and tag on k8s.container.ready alone"
-if grep -qF -e 'container\\.ready' -e 'container_image' "$TMP/defaults.yaml"; then fail "the image is sent without images=true"; fi
+if grep -qF 'container_image' "$TMP/defaults.yaml"; then fail "the image is sent without images=true"; fi
 # What each node is: ten node labels, sent without being asked for, under the names qloudpulse reads them by. They are
 # read from the node, and set in one statement group that only the two node allocatable metrics get into, so no pod
 # series carries them. docs/agent.md, "What each node is", lists the same ten.
@@ -94,6 +95,28 @@ for rendered in defaults labels images; do
 done
 [ "$(grep -c '"true") where attributes\["k8s_node_label_' "$TMP/defaults.yaml")" = 10 ] ||
   fail "a node label with an empty value is not sent as true"
+# Each container's memory limit, without being asked for.
+grep -qF 'container\\.((cpu|memory)_request|memory_limit)' "$TMP/defaults.yaml" || fail "the memory limit is not sent"
+# Which containers look like Java (runtimeHint, on by default). One pipeline reads every pod's spec for it:
+# scripts/check-runtime-hint.py says what keeps the spec inside the agent, and it reads every render further down. The
+# agent may read no more than before, so the ClusterRole is the same, on and off. scripts/check-java-images.py tries
+# the list of image names.
+render runtime-hint-off "$@" --set token=check --set runtimeHint=false
+render images-without-hint "$@" --set token=check --set runtimeHint=false --set images=true
+render runtime-hint-with-all "$@" --set token=check --set images=true \
+  --set 'labels.pod={team}' --set 'labels.namespace={team}' --set environmentNamespaceLabel=environment
+grep -qF 'metric.name == "k8s.container.ready" and not (' "$TMP/defaults.yaml" ||
+  fail "k8s_container_ready is sent of containers whose image does not say Java"
+if grep -qF 'metric.name == "k8s.container.ready" and not (' "$TMP/images.yaml"; then fail "images=true does not send every image"; fi
+for off in runtime-hint-off images-without-hint; do
+  if grep -qE 'runtime_hint|k8s_objects' "$TMP/$off.yaml"; then fail "runtimeHint's parts are there with it off: $off"; fi
+done
+if grep -qF 'container\\.ready' "$TMP/runtime-hint-off.yaml"; then fail "k8s_container_ready is sent with images and runtimeHint off"; fi
+cluster_role() { awk '/^---/ { on = 0 } /^kind: ClusterRole$/ { on = 1 } on' "$1"; }
+[ -n "$(cluster_role "$TMP/defaults.yaml")" ] || fail "no ClusterRole was found in the defaults"
+[ "$(cluster_role "$TMP/defaults.yaml")" = "$(cluster_role "$TMP/runtime-hint-off.yaml")" ] ||
+  fail "runtimeHint changes the ClusterRole"
+refuse "a runtimeHint that is not true or false" "$@" --set token=check --set-string runtimeHint=yes
 refuse "images that is not true or false" "$@" --set token=check --set-string images=yes
 refuse "no clusterName" --set endpoint=https://qloudpulse.invalid/api/v1/write --set token=check
 refuse "no endpoint" --set clusterName=check --set token=check
@@ -189,6 +212,13 @@ selects "$TMP/no-os-in-values.yaml" Deployment "kubernetes.io/os: linux;"
 selects "$TMP/no-os-in-values.yaml" DaemonSet "kubernetes.io/os: linux;"
 selects "$manifest" Deployment "kubernetes.io/os: linux;"
 refuse "a nodeSelector that is not a map" "$@" --set token=check --set nodeSelector=linux
+
+step "a pod's spec stays in the agent"
+python3 "$root/scripts/check-runtime-hint.py" "$TMP"/*.yaml "$manifest"
+python3 "$root/scripts/check-runtime-hint.py" --self-test "$TMP/defaults.yaml"
+
+step "which images say Java"
+python3 "$root/scripts/check-java-images.py" "$TMP/defaults.yaml"
 
 step "the plain YAML is the chart"
 sh "$root/scripts/render-manifest.sh" --check
