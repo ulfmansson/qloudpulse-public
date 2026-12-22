@@ -188,13 +188,19 @@ expect() { # what, has to be, is
 count() { grep -acF -- "$1" "$2" || true; }
 logs() { k -n "agent-$1" logs "deployment/agent-$1" >"$work/$1.log" 2>&1; }
 
-# CPU used in microseconds, and memory now and at its highest in bytes, from the pod's own cgroup.
+# CPU used in microseconds, then memory in bytes: now, at its highest, and the pod's limit. All from the pod's own cgroup.
 usage() {
   uid=$(k -n "agent-$1" get pods -o jsonpath='{.items[0].metadata.uid}')
   docker exec "$id-k3s" sh -c '
     for d in $(find /sys/fs/cgroup -type d \( -name "pod$1" -o -name "*pod$2.slice" \)); do
-      echo "$(sed -n "s/^usage_usec //p" $d/cpu.stat) $(cat $d/memory.current) $(cat $d/memory.peak 2>/dev/null || echo 0)"
+      echo "$(sed -n "s/^usage_usec //p" $d/cpu.stat) $(cat $d/memory.current) $(cat $d/memory.peak 2>/dev/null || echo 0) $(cat $d/memory.max)"
     done | head -1' sh "$uid" "$(echo "$uid" | tr - _)"
+}
+# Whether a pod's highest memory stayed under its limit. The highest counts the files the kernel keeps in memory for the
+# pod too, so a pod can reach its limit and live. That is WRONG all the same: the figure does not tell the two apart. A
+# kernel before 5.19 does not give it.
+under() { # what usage printed
+  echo "$1" | awk '{ print ($3 + 0 == 0 ? "not known" : $4 + 0 == 0 ? "no limit" : $3 + 0 < $4 + 0 ? "yes" : "no") }'
 }
 measure() { # how many pods there are
   sleep 40
@@ -203,13 +209,15 @@ measure() { # how many pods there are
   off1=$(usage off) on1=$(usage on)
   step "what it costs, with $1 pods"
   printf '%s %s %s %s\n' "$off0" "$off1" "$on0" "$on1" | awk -v w=$WINDOW -v pull=$PULL '{
-    mib = 1048576; off = ($4 - $1) / w / 1000; on = ($10 - $7) / w / 1000; one = (on - off) * pull
-    printf "off   %6.2fm CPU   %4d MiB now   %4d MiB at its highest\n", off, $5 / mib, $6 / mib
-    printf "on    %6.2fm CPU   %4d MiB now   %4d MiB at its highest, listing every %d s\n", on, $11 / mib, $12 / mib, pull
+    mib = 1048576; off = ($5 - $1) / w / 1000; on = ($13 - $9) / w / 1000; one = (on - off) * pull
+    printf "off   %6.2fm CPU   %4d MiB now   %4d MiB at its highest, of %d\n", off, $6 / mib, $7 / mib, $8 / mib
+    printf "on    %6.2fm CPU   %4d MiB now   %4d MiB at its highest, of %d, listing every %d s\n", on, $14 / mib, $15 / mib, $16 / mib, pull
     printf "one round of lists costs %.1f ms of CPU: %.3fm CPU on average at the chart%cs 4 minutes\n", one, one / 240, 39 }'
   # A memory limit that is reached: the pod is killed, or its memory_limiter turns metrics away, those of cost too.
   for name in off on; do
     logs $name
+    if [ $name = off ]; then last=$off1; else last=$on1; fi
+    expect "$name's highest memory was under its pod's limit" yes "$(under "$last")"
     expect "times $name was restarted" 0 "$(k -n agent-$name get pods -o jsonpath='{.items[0].status.containerStatuses[0].restartCount}')"
     expect "times $name turned metrics away for want of memory" 0 "$(count 'Refusing data' "$work/$name.log")"
   done

@@ -76,16 +76,18 @@ image:
 
 imagePullSecrets: []
 
-# Raise the memory limit and goMemLimit together for clusters of more than about 100 nodes. goMemLimit is about 80% of
-# the limit. There is no CPU limit on purpose: a limit throttles the pod even on an idle node. Requests stay low because
-# they reserve capacity even when unused: on a small cluster the pod uses about 5m CPU and 50 Mi of memory.
+# Raise the memory limit and goMemLimit together for clusters of more than about 100 nodes or 5,000 pods. goMemLimit is
+# about 80% of the limit. The agent can turn metrics away once its own memory passes 55% of the limit, so it needs room
+# to spare: "What it uses" in docs/agent.md has what was measured. There is no CPU limit on purpose: a limit throttles
+# the pod even on an idle node. Requests stay low because they reserve capacity even when unused: on a small cluster
+# the pod uses about 5m CPU and 50 Mi of memory.
 resources:
   requests:
     cpu: 25m
     memory: 96Mi
   limits:
-    memory: 512Mi
-goMemLimit: 400MiB
+    memory: 768Mi
+goMemLimit: 600MiB
 
 # Which nodes the pod may run on. The chart always puts kubernetes.io/os: linux in the pod's node selector, because the
 # image is a Linux image: on a cluster that also has Windows nodes, the pod then never lands on one. What you give

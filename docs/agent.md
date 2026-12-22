@@ -210,7 +210,7 @@ that names a kubelet is [the kubelet's certificate](#the-kubelets-certificate).
 | `runtimeHint` | `true` | Whether to mark the containers that look like Java. See [Which containers look like Java](#which-containers-look-like-java) |
 | `collectionInterval` | `30s` | How often to read the cluster |
 | `kubelet.insecureSkipVerify` | `false` | Do not check the kubelet's certificate before sending it the service account token. See [The kubelet's certificate](#the-kubelets-certificate) |
-| `resources`, `goMemLimit` | see [`values.yaml`](../charts/qloudpulse-agent/values.yaml) | Raise them together for clusters of more than about 100 nodes |
+| `resources`, `goMemLimit` | see [`values.yaml`](../charts/qloudpulse-agent/values.yaml) | Raise them together for clusters of more than about 100 nodes or 5,000 pods. See [What it uses](#what-it-uses) |
 | `image.repository`, `image.tag`, `image.digest` | the upstream image at the chart's version, by digest | A registry of your own, and the digest it gives the image. See [Verify what you install](#verify-what-you-install) |
 | `nodeSelector`, `tolerations`, `affinity`, `podAnnotations`, `priorityClassName`, `imagePullSecrets` | none | The usual pod settings. `nodeSelector` is added beside `kubernetes.io/os: linux`, which the chart always sets, and does not replace it |
 | `networkPolicy.enabled` and the addresses under `networkPolicy` | off | Limits what the pod may connect to. See [An optional NetworkPolicy](#an-optional-networkpolicy) |
@@ -351,23 +351,31 @@ to.
 
 ## What it uses
 
-It asks for 25m CPU and 96 Mi of memory, with a memory limit of 512 Mi and no CPU limit. On a one-node test cluster with
+It asks for 25m CPU and 96 Mi of memory, with a memory limit of 768 Mi and no CPU limit. On a one-node test cluster with
 six pods it used 4m CPU and 51 Mi of memory. It grows with the number of nodes and pods.
 
-It has not been measured on a large cluster yet. These are the highest memory use of the same Collector version run
-against a stand-in for the Kubernetes API, with no kubelets to read and about 8 KB for each pod, `runtimeHint` off and
-on:
+This is the highest memory use in a one-node k3s cluster with pods that were only declared and ran nothing, with
+`runtimeHint` off and on. It was measured with a memory limit of 512 Mi and not today's 768, and with the pods listed
+every 40 seconds and not every 4 minutes. The files the kernel keeps in memory for the pod are counted too:
 
 | Pods | Off | On |
 |---|---|---|
-| 3,000 | 251 MiB | 277 MiB |
-| 5,000 | 396 MiB | 385 to 427 MiB |
-| 8,000 | 436 MiB | 487 to 523 MiB |
-| 10,000 | 554 MiB | 563 MiB |
+| 3,000 | 305 MiB | 356 MiB |
+| 5,000 | 371 MiB | 512 MiB, all of the limit then |
+
+Neither was restarted. But with 5,000 pods the agent without the hint turned metrics away for about five seconds just
+after it started, because the Collector does that when its own memory passes 55% of the limit. That was about 281 MiB
+then, and is about 422 MiB with 768 Mi. That is why the limit was raised; 5,000 pods have not been measured with the
+new one yet, nor has a cluster with many nodes.
 
 So with more than about 5,000 pods, raise `resources.limits.memory` and `goMemLimit` together, whether `runtimeHint`
-is on or off: a pod that reaches its limit is restarted, and sends nothing until it is back. `runtimeHint=false` saves
-some of it. Most of the memory is needed for a moment only, when the agent starts and each time it lists the pods.
+is on or off. A pod that needs more than its limit is restarted, and sends nothing until it is back. For an idea of how
+it grows: against a stand-in for the Kubernetes API, not a cluster, and with no kubelets to read, the same Collector
+version used up to 523 MiB with 8,000 pods and 563 MiB with 10,000. With 3,000 pods the stand-in gave less than the
+cluster did, so take those as low.
+
+`runtimeHint=false` saves some of the memory. Most of it is needed for a moment only, when the agent starts and each
+time it lists the pods.
 
 ## An optional NetworkPolicy
 
