@@ -9,6 +9,9 @@ from typing import Final
 ADMINS_ONLY: Final = "https://qloudpulse.com/api-reference.html#problem-admins-only"
 """403, Admins only."""
 
+AI_APP_SIGN_IN_OFF: Final = "https://qloudpulse.com/api-reference.html#problem-ai-app-sign-in-off"
+"""403, Sign-in from AI apps is off."""
+
 ALREADY_DELIVERED: Final = "https://qloudpulse.com/api-reference.html#problem-already-delivered"
 """409, Already delivered."""
 
@@ -96,6 +99,9 @@ NOT_HANDED_ON: Final = "https://qloudpulse.com/api-reference.html#problem-not-ha
 NOT_IN_YOUR_SCOPE: Final = "https://qloudpulse.com/api-reference.html#problem-not-in-your-scope"
 """403, Not in your data scope."""
 
+NOT_ONE_COMPANY: Final = "https://qloudpulse.com/api-reference.html#problem-not-one-company"
+"""403, Not one company."""
+
 NOT_TAKING_BUNDLES: Final = "https://qloudpulse.com/api-reference.html#problem-not-taking-bundles"
 """404, Not taking bundles."""
 
@@ -113,6 +119,12 @@ REPORT_NOT_FOUND: Final = "https://qloudpulse.com/api-reference.html#problem-rep
 
 SCOPE_TOO_WIDE: Final = "https://qloudpulse.com/api-reference.html#problem-scope-too-wide"
 """409, Your groups' tags match too many resources."""
+
+SIGN_IN_NOT_CHECKED: Final = "https://qloudpulse.com/api-reference.html#problem-sign-in-not-checked"
+"""503, Sign-in not checked."""
+
+SINGLE_SIGN_ON_REQUIRED: Final = "https://qloudpulse.com/api-reference.html#problem-single-sign-on-required"
+"""403, Single sign-on required."""
 
 STATEMENT_TOO_LARGE: Final = "https://qloudpulse.com/api-reference.html#problem-statement-too-large"
 """422, Statement too large."""
@@ -143,6 +155,7 @@ WHOLE_COMPANY_ONLY: Final = "https://qloudpulse.com/api-reference.html#problem-w
 
 ALL: Final[frozenset[str]] = frozenset({
     ADMINS_ONLY,
+    AI_APP_SIGN_IN_OFF,
     ALREADY_DELIVERED,
     ARCHIVE_BUSY,
     BUNDLE_REFUSED,
@@ -172,12 +185,15 @@ ALL: Final[frozenset[str]] = frozenset({
     NOT_AN_EXPORT,
     NOT_HANDED_ON,
     NOT_IN_YOUR_SCOPE,
+    NOT_ONE_COMPANY,
     NOT_TAKING_BUNDLES,
     NOT_THIS_SOURCE,
     NOT_YOUR_TOKEN,
     RATE_LIMITED,
     REPORT_NOT_FOUND,
     SCOPE_TOO_WIDE,
+    SIGN_IN_NOT_CHECKED,
+    SINGLE_SIGN_ON_REQUIRED,
     STATEMENT_TOO_LARGE,
     STORAGE_UNREACHABLE,
     TOO_LARGE,
