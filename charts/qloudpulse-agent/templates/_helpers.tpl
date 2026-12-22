@@ -50,6 +50,26 @@ for: what they are set to is dropped before anything reads it.
 {{- end }}
 
 {{/*
+Whether an image's name says Java, as an OTTL condition on the resource k8s_cluster makes for a container. It reads the
+last part of the name alone, so neither a registry's host nor a team's folder can match: a runtime or a program that
+runs on one, as a whole word with or without a version's digits (openjdk, java17, cp-kafka). Debezium's images are named
+after their part, so for those the folder counts.
+A word in the second list says it is something else named after such a program: kafka-exporter is written in Go. The
+third list is the names that word would wrongly take out. scripts/check-java-images.py has the names this was tried on.
+*/}}
+{{- define "qloudpulse-agent.javaImage" -}}
+{{- $java := list "java" "jre" "jdk" "openjdk" "temurin" "corretto" "amazoncorretto" "zulu" "liberica" "semeru" "graalvm"
+      "tomcat" "jetty" "wildfly" "spring" "keycloak" "kafka" "zookeeper" "cassandra" "elasticsearch" "opensearch"
+      "logstash" "solr" "activemq" "jenkins" "sonarqube" "nexus3" "neo4j" "flink" "spark" "trino" "debezium" -}}
+{{- $other := list "exporter" "operator" "ui" "dashboard" "dashboards" "console" "client" "clients" "cli" "proxy"
+      "consumer" "producer" "curator" "medusa" "backup" "monitor" "head" "hq" "sidecar" "fluentd" "fluent" "python"
+      "nodejs" "golang" "go" "php" "ruby" "dotnet" "rust" -}}
+{{- $javaAfterAll := list "keycloak-operator" "flink-kubernetes-operator" "kafka-ui" -}}
+{{- $name := "resource.attributes[\"container.image.name\"]" -}}
+((IsMatch({{ $name }}, "(^|[/._-])({{ join "|" $java }})[0-9]*([._-][^/]*)?$") or IsMatch({{ $name }}, "(^|/)debezium/[^/]+$")) and not IsMatch({{ $name }}, "(^|[/._-])({{ join "|" $other }})([._-][^/]*)?$")) or IsMatch({{ $name }}, "(^|/)({{ join "|" $javaAfterAll }})$")
+{{- end }}
+
+{{/*
 How often runtimeHint lists the pods. A list is every pod's whole spec, so this is not collectionInterval. Under five
 minutes, which is how long a Prometheus query looks back for a series' last sample.
 */}}

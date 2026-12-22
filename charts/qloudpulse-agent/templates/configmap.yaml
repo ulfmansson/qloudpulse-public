@@ -49,12 +49,22 @@ data:
       # pipeline that ends in a connector and has no exporter, and whose first step takes the values off.
       k8s_objects/runtime_hint:
         auth_type: serviceAccount
+        # A list is in memory whole, so the pods come as two, two minutes apart: a Deployment's, which are the ones with
+        # this label, and all the others. Pods that have finished are left out.
         objects:
           - name: pods
             mode: pull
+            label_selector: pod-template-hash
+            field_selector: status.phase!=Succeeded,status.phase!=Failed
             interval: {{ include "qloudpulse-agent.runtimeHintInterval" . }}
             # Not at once: k8s_attributes needs its own list of the pods first, to name each one's workload.
             initial_delay: 30s
+          - name: pods
+            mode: pull
+            label_selector: "!pod-template-hash"
+            field_selector: status.phase!=Succeeded,status.phase!=Failed
+            interval: {{ include "qloudpulse-agent.runtimeHintInterval" . }}
+            initial_delay: 150s
       {{- end }}
 
     processors:
@@ -67,7 +77,11 @@ data:
         error_mode: ignore
         metrics:
           metric:
-            - 'not IsMatch(metric.name, "^k8s\\.(container\\.(cpu|memory)_request{{ if .Values.images }}|container\\.ready{{ end }}{{ if .Values.runtimeHint }}|container\\.runtime_hint{{ end }}|pod\\.phase|node\\.allocatable_(cpu|memory)|pod\\.cpu\\.usage|pod\\.memory\\.working_set)$")'
+            - 'not IsMatch(metric.name, "^k8s\\.(container\\.((cpu|memory)_request|memory_limit){{ if or .Values.images .Values.runtimeHint }}|container\\.ready{{ end }}{{ if .Values.runtimeHint }}|container\\.runtime_hint{{ end }}|pod\\.phase|node\\.allocatable_(cpu|memory)|pod\\.cpu\\.usage|pod\\.memory\\.working_set)$")'
+            {{- if and .Values.runtimeHint (not .Values.images) }}
+            # Without `images`, this one is here for the containers whose image's name says Java, and for no others.
+            - 'metric.name == "k8s.container.ready" and not ({{ include "qloudpulse-agent.javaImage" . }})'
+            {{- end }}
       k8s_attributes:
         auth_type: serviceAccount
         passthrough: false
@@ -132,6 +146,10 @@ data:
               # The image on one series per container, so that it does not multiply the others.
               - set(attributes["container_image_name"], resource.attributes["container.image.name"]) where metric.name == "k8s.container.ready" and resource.attributes["container.image.name"] != nil
               - set(attributes["container_image_tag"], resource.attributes["container.image.tag"]) where metric.name == "k8s.container.ready" and resource.attributes["container.image.tag"] != nil
+              {{- end }}
+              {{- if .Values.runtimeHint }}
+              # That the image's name says Java, and not the name.
+              - 'set(attributes["runtime_hint"], "java") where metric.name == "k8s.container.ready" and ({{ include "qloudpulse-agent.javaImage" . }})'
               {{- end }}
               # Labels on one series per pod, so that they do not multiply the others.
               {{- range .Values.labels.pod }}

@@ -16,6 +16,10 @@ values included, on a log record inside the agent. The rules, for every pipeline
      writes the whole record to the log at level debug before its first statement, so not even one that would drop the
      values may come before it.
 
+  3. An image's name, which k8s_cluster puts beside each container's metrics, only answers whether it says Java. It
+     becomes a label nowhere but in the two that `images` sets. And k8s_attributes reads no annotation: it writes what
+     it knows of a pod to the log at level debug.
+
 And for every config: no debug exporter, and none of the agent's own traces or metrics are sent. With runtimeHint off
 none of its parts is there. A config this does not understand fails; it is never passed over.
 
@@ -42,6 +46,13 @@ FIRST_STEP = {
     "blocked_values": ["(?s)^.*$"],
     "summary": "silent",
 }
+NOT_FINISHED = "status.phase!=Succeeded,status.phase!=Failed"
+# Two lists that together are every pod, so that no more than one of them is in memory at a time.
+LISTS = [("pod-template-hash", NOT_FINISHED), ("!pod-template-hash", NOT_FINISHED)]
+IMAGE_STATEMENTS = re.compile(
+    r'set\(attributes\["runtime_hint"\], "java"\) where metric\.name == "k8s\.container\.ready" and '
+    r'|set\(attributes\["container_image_(name|tag)"\], resource\.attributes\["container\.image\.\1"\]\) '
+    r'where metric\.name == "k8s\.container\.ready" and ')
 TAKEN_FROM_THE_RESOURCE = ["k8s.namespace.name", "k8s.pod.uid", "k8s.pod.name", "k8s.container.name"]
 TAKEN_FROM_THE_RECORD = ["runtime_hint"]
 
@@ -87,9 +98,14 @@ def problems(config):
                          f"{processors.get('redaction/runtime_hint')}")
         if lists != {RECEIVER}:
             found.append(f"the receivers that list objects are {sorted(lists)}, not {RECEIVER} alone")
-        for listed in (receivers.get(RECEIVER) or {}).get("objects") or [{}]:
-            if listed.get("name") != "pods" or listed.get("mode") != "pull":
-                found.append(f"{RECEIVER} reads {listed}, and may only pull pods")
+        listed = (receivers.get(RECEIVER) or {}).get("objects") or [{}]
+        for one in listed:
+            if one.get("name") != "pods" or one.get("mode") != "pull":
+                found.append(f"{RECEIVER} reads {one}, and may only pull pods")
+        if [(one.get("label_selector"), one.get("field_selector")) for one in listed] != LISTS:
+            found.append(f"{RECEIVER} does not list every pod that has not finished, in two halves: {listed}")
+        elif len({one.get("initial_delay") for one in listed}) != 2 or len({one.get("interval") for one in listed}) != 1:
+            found.append(f"{RECEIVER} may have both lists in memory at once: {listed}")
         found += connector_problems(connectors)
         if set(connectors) != {CONNECTOR}:
             found.append(f"the connectors are {sorted(connectors)}, not {CONNECTOR} alone")
@@ -103,6 +119,14 @@ def problems(config):
                 if "runtime_hint" in name]
         if left or connectors:
             found.append(f"nothing lists pods, and these are there: {left or sorted(connectors)}")
+
+    for name, processor in processors.items():
+        if kind(name) in ("k8s_attributes", "k8sattributes") and "annotations" in (processor.get("extract") or {}):
+            found.append(f"rule 3: {name} reads annotations")
+        for group in (processor.get("metric_statements") or []) if kind(name) == "transform" else []:
+            for statement in group["statements"]:
+                if "container.image" in statement and not IMAGE_STATEMENTS.match(statement):
+                    found.append(f"rule 3: {name} does more with an image than say Java: {statement}")
 
     for name in exporters:
         if kind(name) != "prometheus_remote_write":
@@ -161,6 +185,7 @@ def broken(config):
     pipeline = ("service", "pipelines", PIPELINE)
     first = ("processors", "redaction/runtime_hint")
     metric = ("connectors", CONNECTOR, "logs", 0)
+    labels = ("processors", "transform/labels", "metric_statements", 0, "statements")
 
     def at(root, path):
         for part in path:
@@ -204,6 +229,16 @@ def broken(config):
     yield broke("the receiver inside the receiver creator",
                 put(("receivers", "receiver_creator", "receivers", "k8s_objects"), {"rule": "true"}))
     yield broke("the receiver lists Secrets", put(("receivers", RECEIVER, "objects"), [{"name": "secrets"}]))
+    yield broke("half of the pods are not listed", lambda c: c["receivers"][RECEIVER]["objects"].pop())
+    yield broke("both halves at once",
+                lambda c: c["receivers"][RECEIVER]["objects"][1].__setitem__("initial_delay", "30s"))
+    yield broke("rule 3: an image's name on every series", lambda c: at(c, labels).append(
+        'set(attributes["image"], resource.attributes["container.image.name"])'))
+    yield broke("rule 3: an image's name as the answer", lambda c: at(c, labels).append(
+        'set(attributes["runtime_hint"], resource.attributes["container.image.name"]) where '
+        'metric.name == "k8s.container.ready"'))
+    yield broke("rule 3: annotations", put(("processors", "k8s_attributes", "extract", "annotations"),
+                                          [{"key": "instrumentation.opentelemetry.io/inject-java", "from": "pod"}]))
     yield broke("the log at level debug", put(("service", "telemetry", "logs", "level"), "debug"))
     yield broke("the agent's own traces", put(("service", "telemetry", "traces"), {"level": "basic"}))
 

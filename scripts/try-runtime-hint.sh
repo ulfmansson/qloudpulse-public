@@ -1,28 +1,32 @@
 #!/bin/sh
-# Runs the agent with runtimeHint in a throwaway cluster, k3s in Docker, and says whether a value in a pod's
-# environment reaches anything the agent sends or logs, and what the signal costs.
+# Runs the agent with runtimeHint in a throwaway cluster, k3s in Docker, and says whether anything of a pod's spec but
+# the answer reaches what the agent sends or logs, whether the right containers are marked, and what it costs.
 #
-#   scripts/try-runtime-hint.sh             200 pods
-#   PODS=1000 scripts/try-runtime-hint.sh   another number of pods
-#   KEEP=1 scripts/try-runtime-hint.sh      leave the logs, and print where they are
+#   scripts/try-runtime-hint.sh                      200 pods
+#   PODS="3000 5000" scripts/try-runtime-hint.sh     the checks and the cost with 3,000 pods, then the cost with 5,000
+#   KEEP=1 scripts/try-runtime-hint.sh               leave the logs, and print where they are
 #
 # It asks no cluster but its own: every kubectl is the one inside the k3s container, and no kubeconfig on this machine
 # is read or written. It makes one Docker network and two containers, all named qp-runtime-hint-<number>, and removes
-# them when it ends. The cluster runs in a privileged container, as k3s in Docker has to. It takes about three minutes,
-# and the first run also pulls three images: k3s, Python for the sink, and the Collector Chart.yaml pins.
+# them when it ends. The cluster runs in a privileged container, as k3s in Docker has to. It takes about four minutes,
+# and some more for each size and each thousand pods; the first run also pulls three images: k3s, Python for the sink, and the
+# Collector Chart.yaml pins. 5,000 pods want about 6 GB of memory for Docker.
 #
-# Five agents run side by side, each from the chart with runtimeHint as it says:
+# Six agents run side by side, each from the chart with runtimeHint as it says:
 #
 #   off       runtimeHint=false
-#   on        runtimeHint=true, at log level info. "off" and "on" are the measurement
+#   on        as the chart has it, at log level info. "off" and "on" are the measurement
+#   today     runtimeHint=false, at log level debug: which parts of the agent log an image's name anyway
 #   debug     on, at log level debug
 #   error     on, at debug, with a statement that fails on every record right after the first step
 #   control   on, at debug, WITHOUT the first step. The marker has to be in its log: if it is not, not finding it in
 #             the others' says nothing
 #
-# The last three list the first 100 pods and not all of them, or their logs would run to gigabytes. To finish in
-# minutes, "on" lists the pods every 20 seconds and not every 4 minutes, so it prints the cost of one list
-# and what that comes to at the chart's interval. The pods are never scheduled: what the agent lists is their spec.
+# The last four list the first 100 pods and not all of them, or their logs would run to gigabytes. To finish in
+# minutes, "on" lists the pods every 40 seconds and not every 4 minutes, so it prints the cost of one round of lists
+# and what that comes to at the chart's interval. Its two halves are 20 seconds apart: the memory_limiter collects
+# garbage every 10 seconds at most, and lists closer than that would have it turn metrics away as the chart's do not. No scheduler takes the pods and nothing runs in them: their status,
+# which holds the image's name the agent reads, is written by this script.
 #
 # Needs docker, helm, awk and sed.
 set -eu
@@ -31,9 +35,10 @@ K3S_IMAGE=${K3S_IMAGE:-rancher/k3s:v1.31.5-k3s1}
 PYTHON_IMAGE=${PYTHON_IMAGE:-python:3.13-alpine}
 PODS=${PODS:-200}
 FEW=100
-PULL=20
-WINDOW=60
+PULL=40
+WINDOW=80
 MARKER=marker-7f3a9c-must-not-leave
+IMAGE_MARKER=image-7f3a9c-must-not-leave
 
 root=$(cd "$(dirname "$0")/.." && pwd)
 chart="$root/charts/qloudpulse-agent"
@@ -48,6 +53,11 @@ clean() {
 }
 trap clean EXIT
 trap 'exit 1' INT TERM
+before=$FEW
+for size in $PODS; do
+  [ "$size" -ge "$before" ] || fail "PODS is one number or several, growing, and none under $FEW"
+  before=$size
+done
 docker info >/dev/null 2>&1 || fail "Docker is not running, or may not be used from here"
 k() { docker exec -i "$id-k3s" kubectl "$@"; }
 
@@ -66,39 +76,74 @@ until k get serviceaccount default >/dev/null 2>&1; do
   sleep 1
 done
 k version | sed -n 's/^Server/the cluster runs/p'
-
-# Not in an image's name: k8s_cluster, which the agent has had all along, logs one it cannot parse at level debug.
-step "$PODS pods, each with the marker as values, a command, an annotation and a label"
-# In turn: Java by its variable; only a value that names one; near misses of the names; Java in the second container;
-# and none. So two in five are Java.
-awk -v n="$PODS" -v few=$FEW -v m="$MARKER" 'BEGIN {
-  for (i = 0; i < n; i++) {
-    t = i % 5
-    printf "apiVersion: v1\nkind: Pod\nmetadata:\n  name: app-%d\n  namespace: %s\n  labels: {team: %s}\n  annotations: {note: %s}\n", i, (i < few ? "few" : "default"), m, m
-    printf "spec:\n  nodeSelector: {nowhere: \"true\"}\n  containers:\n    - name: main\n      image: registry.invalid/main:1\n"
-    printf "      command: [run, %s]\n      env:\n        - {name: PASSWORD, value: %s}\n        - {name: PRIVATE_NAME, value: %s}\n", m, m, m
-    for (j = 0; j < 12; j++) printf "        - {name: SETTING_%d, value: an-ordinary-value-of-some-length}\n", j
-    if (t == 0) printf "        - {name: JAVA_TOOL_OPTIONS, value: -Dpassword=%s}\n", m
-    if (t == 1) printf "        - {name: NOTES, value: \"JAVA_OPTS JAVA_HOME %s\"}\n", m
-    if (t == 2) printf "        - {name: MY_JAVA_OPTS, value: %s}\n        - {name: java_home, value: %s}\n", m, m
-    printf "    - name: beside\n      image: registry.invalid/beside:1\n"
-    if (t == 3) printf "      env:\n        - {name: JAVA_HOME, value: %s}\n", m
-    print "---"
-  } }' >"$work/pods.yaml"
-[ "$PODS" -ge $FEW ] || fail "PODS has to be $FEW or more"
 k create namespace few >/dev/null
-k apply -f - <"$work/pods.yaml" >/dev/null
-java_of() { awk -v n="$1" 'BEGIN { for (i = 0; i < n; i++) if (i % 5 == 0 || i % 5 == 3) c++; print c + 0 }'; }
-java=$(java_of "$PODS") few_java=$(java_of $FEW)
 
-step "five agents"
+# What pod number i is, by i % 5, for its variables: 0 Java by its variable, as the OpenTelemetry Operator leaves a pod
+# it injects, annotation and all; 1 only a value that names one; 2 near misses of the names; 3 Java in the second
+# container; 4 none. Of those with 2, half have an image named openjdk and half one named kafka-exporter, which is not
+# Java. One in 40 has finished, and is one of those with the variable. Six in ten are a Deployment's. The first
+# marker is in values, a command, annotations and a label; the second in the image's name, in its folder.
+pods() { # from, to
+  awk -v from="$1" -v to="$2" -v few=$FEW -v m="$MARKER" -v im="$IMAGE_MARKER" 'BEGIN {
+    for (j = 0; j < 60; j++) pad = pad "an-annotation-as-long-as-the-ones-tools-write-on-pods "
+    for (i = from; i < to; i++) {
+      t = i % 5; done = (i % 40 == 15)
+      image = "registry.invalid/" im "/" (i % 10 == 7 ? "openjdk" : i % 10 == 2 ? "kafka-exporter" : "main") ":17"
+      printf "apiVersion: v1\nkind: Pod\nmetadata:\n  name: app-%d\n  namespace: %s\n", i, (i < few ? "few" : "default")
+      printf "  labels: {team: %s%s}\n", m, (i % 10 < 6 ? ", pod-template-hash: 5d4f8b7c9" : "")
+      printf "  annotations:\n    note: %s\n    name: %s\n    tools: %s\n", m, m, pad
+      if (t == 0) printf "    instrumentation.opentelemetry.io/inject-java: %s\n", m
+      printf "spec:\n  schedulerName: nobody\n  containers:\n    - name: main\n      image: %s\n", image
+      printf "      resources: {requests: {cpu: 10m, memory: 64Mi}, limits: {memory: 128Mi}}\n"
+      printf "      command: [run, %s]\n      env:\n        - {name: PASSWORD, value: %s}\n        - {name: PRIVATE_NAME, value: %s}\n", m, m, m
+      for (j = 0; j < 12; j++) printf "        - {name: SETTING_%d, value: an-ordinary-value-of-some-length}\n", j
+      if (t == 0) printf "        - {name: JAVA_TOOL_OPTIONS, value: -Dpassword=%s}\n", m
+      if (t == 1) printf "        - {name: NOTES, value: \"JAVA_OPTS JAVA_HOME %s\"}\n", m
+      if (t == 2) printf "        - {name: MY_JAVA_OPTS, value: %s}\n        - {name: java_home, value: %s}\n", m, m
+      printf "    - name: beside\n      image: registry.invalid/beside:1\n      resources: {requests: {cpu: 10m, memory: 16Mi}}\n"
+      if (t == 3) printf "      env:\n        - {name: JAVA_HOME, value: %s}\n", m
+      printf "status:\n  phase: %s\n  containerStatuses:\n", (done ? "Succeeded" : "Running")
+      for (c = 0; c < 2; c++) {
+        printf "    - {name: %s, image: \"%s\", imageID: \"\", ready: %s, restartCount: 0, containerID: \"containerd://%d-%d\", ", (c ? "beside" : "main"), (c ? "registry.invalid/beside:1" : image), (done ? "false" : "true"), i, c
+        if (done) print "state: {terminated: {exitCode: 0, reason: Completed}}}"
+        else print "state: {running: {startedAt: \"2026-01-01T00:00:00Z\"}}}"
+      }
+      print "---"
+    } }'
+}
+# Eight at a time: kubectl itself sends 50 requests a second at most.
+add_pods() { # from, to
+  each=$((($2 - $1 + 7) / 8)) at=$1 waits=""
+  while [ "$at" -lt "$2" ]; do
+    end=$((at + each)); [ "$end" -le "$2" ] || end=$2
+    pods "$at" "$end" >"$work/pods-$at.yaml"
+    { k create -f - <"$work/pods-$at.yaml" && k replace --subresource=status -f - <"$work/pods-$at.yaml"; } \
+      >/dev/null 2>"$work/pods-$at.said" &
+    waits="$waits $!:$at"; at=$end
+  done
+  for one in $waits; do
+    wait "${one%%:*}" || { tail -3 "$work/pods-${one#*:}.said" >&2; fail "the pods could not be made"; }
+  done
+}
+# How many of the first n pods the rules above make Java by a variable, and by the image's name.
+by_variable() { awk -v n="$1" 'BEGIN { for (i = 0; i < n; i++) if ((i % 5 == 0 && i % 40 != 15) || i % 5 == 3) c++; print c + 0 }'; }
+by_image() { awk -v n="$1" 'BEGIN { for (i = 0; i < n; i++) if (i % 10 == 7) c++; print c + 0 }'; }
+
+first=${PODS%% *}
+step "$first pods"
+add_pods 0 "$first"
+k get --raw /api/v1/pods | wc -c | awk -v n="$first" '{ printf "a list of them all is %.1f MB, %.1f KB a pod\n", $1 / 1e6, $1 / 1e3 / n }'
+
+step "six agents"
 # Each is installed as agent-<name>: a bare "on" or "off" is true or false in YAML, and no label may be that.
 agent() { # name, runtimeHint, seconds between lists, then sed's arguments for the rendered objects
   name=agent-$1 hint=$2 every=$3; shift 3
   helm template "$name" "$chart" --namespace "$name" --set clusterName="$name" --set token=try \
     --set endpoint="http://$sink:9009/api/v1/write" --set allowInsecureEndpoint=true \
     --set kubelet.insecureSkipVerify=true --set runtimeHint="$hint" |
-    sed -e "s/interval: 4m\$/interval: ${every}s/" -e 's/initial_delay: 30s$/initial_delay: 10s/' "$@" >"$work/$name.yaml"
+    sed -e "s/interval: 4m\$/interval: ${every}s/" -e 's/initial_delay: 30s$/initial_delay: 12s/' \
+      -e 's/initial_delay: 150s$/initial_delay: 32s/' "$@" >"$work/$name.yaml"
+  if grep -qE 'interval: 4m$|initial_delay: [0-9]*0s$' "$work/$name.yaml"; then fail "$name lists at the chart's own times"; fi
   k create namespace "$name" >/dev/null
   k apply -f - <"$work/$name.yaml" >/dev/null
 }
@@ -106,24 +151,42 @@ agent() { # name, runtimeHint, seconds between lists, then sed's arguments for t
 # held the marker.
 debug='s/^\( *\)level: info$/\1level: debug\
 \1sampling: {enabled: false}/'
-# These three write several lines for each pod at each list, so they list the first pods alone, in the namespace few.
+# These write several lines for each pod at each list, so they list the first pods alone, in the namespace few.
 few='s/^\( *\)- name: pods$/&\
+\1  namespaces: [few]/'
+# And so do the parts that read every pod for the metrics.
+only_few='s/^\( *\)k8s_cluster:$/&\
 \1  namespaces: [few]/'
 agent off false $PULL
 agent on true $PULL
-agent debug true 60 -e "$debug" -e "$few"
-agent error true 60 -e "$debug" -e "$few" -e 's/^\( *\)- set(cache\["containers"\], .*/&\
+agent today false 60 -e "$debug" -e "$only_few"
+agent debug true 60 -e "$debug" -e "$few" -e "$only_few"
+agent error true 60 -e "$debug" -e "$few" -e "$only_few" -e 's/^\( *\)- set(cache\["containers"\], .*/&\
 \1- set(cache["broken"], ParseJSON(body["spec"]))/'
-agent control true 60 -e "$debug" -e "$few" -e 's/\[redaction\/runtime_hint, /[/'
-grep -q 'sampling: {enabled: false}' "$work/agent-debug.yaml" || fail "log sampling is still on"
-grep -q 'namespaces: \[few\]' "$work/agent-debug.yaml" || fail "the debug agent lists every pod"
+agent control true 60 -e "$debug" -e "$few" -e "$only_few" -e 's/\[redaction\/runtime_hint, /[/'
+for name in today debug error control; do
+  grep -q 'sampling: {enabled: false}' "$work/agent-$name.yaml" || fail "log sampling is still on in $name"
+done
+[ "$(grep -c 'namespaces: \[few\]' "$work/agent-debug.yaml")" = 3 ] || fail "the debug agent lists every pod"
 grep -q 'ParseJSON' "$work/agent-error.yaml" || fail "the failing statement was not added"
 grep -q 'processors: \[redaction' "$work/agent-control.yaml" && fail "the control still has the first step"
-for name in agent-off agent-on agent-debug agent-error agent-control; do
-  k -n "$name" rollout status "deployment/$name" --timeout=180s >/dev/null || {
-    k -n "$name" describe pods | tail -20; k -n "$name" logs "deployment/$name" --tail=20; fail "$name did not start"; }
-done
-echo "all five are ready"
+ready() { # an agent's name: it is ready, and no pod of an earlier start is left
+  k -n "agent-$1" rollout status "deployment/agent-$1" --timeout=180s >/dev/null || {
+    k -n "agent-$1" describe pods | tail -20; k -n "agent-$1" logs "deployment/agent-$1" --tail=20; fail "$1 did not start"; }
+  tries=0
+  until [ "$(k -n "agent-$1" get pods -o name | grep -c .)" = 1 ]; do
+    tries=$((tries + 1)); [ $tries -lt 60 ] || fail "$1 has more than one pod"; sleep 1
+  done
+}
+for name in off on today debug error control; do ready $name; done
+echo "all six are ready"
+
+bad=""
+expect() { # what, has to be, is
+  if [ "$2" = "$3" ]; then printf 'ok    %s: %s\n' "$1" "$3"; else printf 'WRONG %s: %s, and has to be %s\n' "$1" "$3" "$2"; bad=1; fi
+}
+count() { grep -acF -- "$1" "$2" || true; }
+logs() { k -n "agent-$1" logs "deployment/agent-$1" >"$work/$1.log" 2>&1; }
 
 # CPU used in microseconds, and memory now and at its highest in bytes, from the pod's own cgroup.
 usage() {
@@ -133,46 +196,81 @@ usage() {
       echo "$(sed -n "s/^usage_usec //p" $d/cpu.stat) $(cat $d/memory.current) $(cat $d/memory.peak 2>/dev/null || echo 0)"
     done | head -1' sh "$uid" "$(echo "$uid" | tr - _)"
 }
-sleep 15
-off0=$(usage off) on0=$(usage on)
-sleep $WINDOW
-off1=$(usage off) on1=$(usage on)
+measure() { # how many pods there are
+  sleep 40
+  off0=$(usage off) on0=$(usage on)
+  sleep $WINDOW
+  off1=$(usage off) on1=$(usage on)
+  step "what it costs, with $1 pods"
+  printf '%s %s %s %s\n' "$off0" "$off1" "$on0" "$on1" | awk -v w=$WINDOW -v pull=$PULL '{
+    mib = 1048576; off = ($4 - $1) / w / 1000; on = ($10 - $7) / w / 1000; one = (on - off) * pull
+    printf "off   %6.2fm CPU   %4d MiB now   %4d MiB at its highest\n", off, $5 / mib, $6 / mib
+    printf "on    %6.2fm CPU   %4d MiB now   %4d MiB at its highest, listing every %d s\n", on, $11 / mib, $12 / mib, pull
+    printf "one round of lists costs %.1f ms of CPU: %.3fm CPU on average at the chart%cs 4 minutes\n", one, one / 240, 39 }'
+  # A memory limit that is reached: the pod is killed, or its memory_limiter turns metrics away, those of cost too.
+  for name in off on; do
+    logs $name
+    expect "times $name was restarted" 0 "$(k -n agent-$name get pods -o jsonpath='{.items[0].status.containerStatuses[0].restartCount}')"
+    expect "times $name turned metrics away for want of memory" 0 "$(count 'Refusing data' "$work/$name.log")"
+  done
+}
+measure "$first"
 
 step "what the agents logged and sent"
-for name in off on debug error control; do k -n "agent-$name" logs "deployment/agent-$name" >"$work/$name.log" 2>&1; done
+for name in today debug error control; do logs $name; done
 docker cp "$id-sink:/kept" "$work/kept" >/dev/null
-bad=""
-expect() { # what, has to be, is
-  if [ "$2" = "$3" ]; then printf 'ok    %s: %s\n' "$1" "$3"; else printf 'WRONG %s: %s, and has to be %s\n' "$1" "$3" "$2"; bad=1; fi
+series() { # agent, metric: its series, each once
+  grep "^$2{" "$work/kept/series" | grep -F "k8s_cluster_name=\"agent-$1\"" | sort -u || true
 }
-count() { grep -acF -- "$1" "$2" || true; }
-hints() { grep '^k8s_container_runtime_hint{' "$work/kept/series" | grep -F "k8s_cluster_name=\"agent-$1\"" | sort -u; }
-for name in off on debug error control; do
-  [ "$(count 'Everything is ready' "$work/$name.log")" -gt 0 ] && seen=yes || seen=no
-  expect "$name's log is there from its start" yes "$seen"
+hints() { series "$1" k8s_container_runtime_hint; }
+lines() { grep -c . || true; }
+for name in off on today debug error control; do
+  expect "$name's log is there from its start" yes "$([ "$(count 'Everything is ready' "$work/$name.log")" -gt 0 ] && echo yes || echo no)"
 done
-for name in off on debug error; do expect "lines of $name's log with the marker" 0 "$(count "$MARKER" "$work/$name.log")"; done
+for name in off on today debug error; do expect "lines of $name's log with the marker" 0 "$(count "$MARKER" "$work/$name.log")"; done
+expect "the control's log has the marker, so the search finds it" yes "$([ "$(count "$MARKER" "$work/control.log")" -gt 0 ] && echo yes || echo no)"
 expect "requests with the marker, of every agent" 0 "$(count "$MARKER" "$work/kept/raw")"
-[ "$(count "$MARKER" "$work/control.log")" -gt 0 ] && seen=yes || seen=no
-expect "the control's log has the marker, so the search finds it" yes "$seen"
-[ "$(count 'failed to execute statement' "$work/error.log")" -gt 0 ] && seen=yes || seen=no
-expect "the failing statement failed" yes "$seen"
-expect "containers marked with runtimeHint off" 0 "$(hints off | grep -c . || true)"
-expect "containers marked by on" "$java" "$(hints on | grep -c . || true)"
-for name in debug error; do expect "containers marked by $name" "$few_java" "$(hints "$name" | grep -c . || true)"; done
+for name in off on; do expect "lines of $name's log with an image's name" 0 "$(count "$IMAGE_MARKER" "$work/$name.log")"; done
+# At debug the agent writes an image's name to its own log without the hint too. The hint may add no part that does.
+logs_it() { grep -aF -- "$IMAGE_MARKER" "$work/$1.log" | sed -n 's/.*"otelcol.component.id": "\([^"]*\)".*/\1/p' | sort -u | tr '\n' ' '; }
+[ -n "$(logs_it today)" ] || fail "no part of today's agent logs an image's name at debug, so there is nothing to compare with"
+for name in debug error; do expect "parts of $name that log an image's name" "$(logs_it today)" "$(logs_it $name)"; done
+expect "requests with an image's name, of every agent" 0 "$(count "$IMAGE_MARKER" "$work/kept/raw")"
+expect "the failing statement failed" yes "$([ "$(count 'failed to execute statement' "$work/error.log")" -gt 0 ] && echo yes || echo no)"
+
+for name in off today; do
+  expect "containers $name marked by a variable" 0 "$(hints $name | lines)"
+  expect "containers $name marked by an image" 0 "$(series $name k8s_container_ready | lines)"
+done
+expect "containers on marked by a variable" "$(by_variable "$first")" "$(hints on | lines)"
+for name in debug error; do expect "containers $name marked by a variable" "$(by_variable $FEW)" "$(hints $name | lines)"; done
 wrong=$(hints on | sed -n 's/.*k8s_container_name="\([^"]*\)".*k8s_pod_name="app-\([0-9]*\)".*/\2 \1/p' |
-  awk '!($1 % 5 == 0 && $2 == "main") && !($1 % 5 == 3 && $2 == "beside")' | grep -c . || true)
-expect "marked containers that are not the Java ones" 0 "$wrong"
+  awk '!($1 % 5 == 0 && $1 % 40 != 15 && $2 == "main") && !($1 % 5 == 3 && $2 == "beside")' | lines)
+expect "of those, not the Java ones" 0 "$wrong"
+expect "containers on marked by an image" "$(by_image "$first")" "$(series on k8s_container_ready | grep -F 'runtime_hint="java"' | lines)"
+wrong=$(series on k8s_container_ready | sed -n 's/.*k8s_container_name="\([^"]*\)".*k8s_pod_name="app-\([0-9]*\)".*/\2 \1/p' |
+  awk '!($1 % 10 == 7 && $2 == "main")' | lines)
+expect "k8s_container_ready of any other container" 0 "$wrong"
+for name in off on; do
+  expect "containers $name sent a memory limit for" "$first" \
+    "$(series $name k8s_container_memory_limit_bytes | grep 'k8s_pod_name="app-.* 1.34218e+08$' | lines)"
+done
 hints on | head -1
+series on k8s_container_ready | head -1
 expect "ClusterRole rules, on and off" same "$([ "$(k get clusterrole agent-on -o jsonpath='{.rules}')" = \
   "$(k get clusterrole agent-off -o jsonpath='{.rules}')" ] && echo same || echo different)"
 
-step "what it costs, with $PODS pods"
-printf '%s %s %s %s\n' "$off0" "$off1" "$on0" "$on1" | awk -v w=$WINDOW -v pull=$PULL '{
-  mib = 1048576; off = ($4 - $1) / w / 1000; on = ($10 - $7) / w / 1000; one = (on - off) * pull
-  printf "off   %6.2fm CPU   %4d MiB now   %4d MiB at its highest\n", off, $5 / mib, $6 / mib
-  printf "on    %6.2fm CPU   %4d MiB now   %4d MiB at its highest, listing every %d s\n", on, $11 / mib, $12 / mib, pull
-  printf "one list costs %.1f ms of CPU: %.3fm CPU on average at the chart%cs 4 minutes\n", one, one / 240, 39 }'
+have=$first
+for size in $PODS; do
+  [ "$size" -gt "$have" ] || continue
+  if [ "$have" = "$first" ]; then
+    for name in today debug error control; do k delete namespace "agent-$name" --wait=false >/dev/null; done
+  fi
+  add_pods "$have" "$size"; have=$size
+  for name in off on; do k -n agent-$name rollout restart "deployment/agent-$name" >/dev/null; done
+  for name in off on; do ready $name; done
+  measure "$size"
+done
 
 [ -z "$bad" ] || { KEEP=1; fail "not what it has to be"; }
 printf '\ntry-runtime-hint: all as it has to be\n'

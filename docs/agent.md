@@ -207,6 +207,7 @@ that names a kubelet is [the kubelet's certificate](#the-kubelets-certificate).
 | `environmentNamespaceLabel` | none | A namespace label that holds the environment, for clusters that share several |
 | `labels.pod`, `labels.namespace` | none | The pod and namespace labels to send, for grouping costs. Node labels are not a setting: [What each node is](#what-each-node-is) lists the ten that are sent |
 | `images` | `false` | Whether to send which image each container runs |
+| `runtimeHint` | `true` | Whether to mark the containers that look like Java. See [Which containers look like Java](#which-containers-look-like-java) |
 | `collectionInterval` | `30s` | How often to read the cluster |
 | `kubelet.insecureSkipVerify` | `false` | Do not check the kubelet's certificate before sending it the service account token. See [The kubelet's certificate](#the-kubelets-certificate) |
 | `resources`, `goMemLimit` | see [`values.yaml`](../charts/qloudpulse-agent/values.yaml) | Raise them together for clusters of more than about 100 nodes |
@@ -220,21 +221,54 @@ that names a kubelet is [the kubelet's certificate](#the-kubelets-certificate).
 
 ## What it sends
 
-Seven metrics, every 30 seconds, for each pod and node, and one more if you turn `images` on. Nothing else leaves the
-cluster, because a filter in the config drops everything else.
+Eight metrics, every 30 seconds, for each pod and node, and two more for the containers that
+[look like Java](#which-containers-look-like-java). Nothing else leaves the cluster, because a filter in the config
+drops everything else.
 
 | Metric | From | Says |
 |---|---|---|
 | `k8s_container_cpu_request`, `k8s_container_memory_request_bytes` | Kubernetes API | What each container requested |
+| `k8s_container_memory_limit_bytes` | Kubernetes API | The memory limit of each container that has one, from chart 0.5.0 on |
 | `k8s_pod_phase` | Kubernetes API | Whether each pod is running |
 | `k8s_node_allocatable_cpu`, `k8s_node_allocatable_memory_bytes` | Kubernetes API | What each node has to give |
 | `k8s_pod_cpu_usage`, `k8s_pod_memory_working_set_bytes` | Kubelet | What each pod used |
-| `k8s_container_ready` | Kubernetes API | Which image each container runs, only if `images` is on |
+| `k8s_container_ready` | Kubernetes API | That a container's image is one that runs Java, for those containers alone. With `images` on, which image each container runs, for all of them |
+| `k8s_container_runtime_hint` | Kubernetes API | That a container sets a variable that Java programs use, for those containers alone, every four minutes |
 
 Each carries the names of its cluster, namespace, pod, container, node and owning workload. Pod and namespace labels are
 sent only if you list them, on `k8s_pod_phase` alone. Image names and tags are sent only if `images` is on, on
-`k8s_container_ready` alone. The two node metrics also say [what each node is](#what-each-node-is). No logs, traces,
+`k8s_container_ready` alone. What says Java is one label, `runtime_hint="java"`. The two node metrics also say [what each node is](#what-each-node-is). No logs, traces,
 environment variables or Secrets are sent.
+
+### Which containers look like Java
+
+From chart 0.5.0 on, the agent marks the containers that look like Java, so that qloudpulse can say where a JVM may be
+given more memory than it needs. It decides inside your cluster and sends the answer, `runtime_hint="java"`, never what
+it drew it from. It looks at two things:
+
+| What it looks at | How | Sent on |
+|---|---|---|
+| The last part of the image's name | Whether it has the name of a Java runtime, or of a program that runs on one, as a whole word: `eclipse-temurin`, `java17`, `tomcat`, `cp-kafka`. The list is `qloudpulse-agent.javaImage` in [`_helpers.tpl`](../charts/qloudpulse-agent/templates/_helpers.tpl) | `k8s_container_ready` |
+| The names of the environment variables in the pod spec | Whether one is `JAVA_TOOL_OPTIONS`, `JDK_JAVA_OPTIONS`, `_JAVA_OPTIONS`, `JAVA_OPTS`, `JAVA_HOME`, `CATALINA_OPTS` or `SPRING_PROFILES_ACTIVE` | `k8s_container_runtime_hint` |
+
+A container can match both ways and have both series. One that matches neither has neither, so only the containers that
+look like Java add any.
+
+- **It is a guess.** It misses a program whose image has a name of its own and that sets none of the variables in its
+  pod spec: they may come from a ConfigMap (`envFrom`) or be set in the image. It can also be wrong the other way, for a
+  service of yours that is named after what it talks to, such as `elasticsearch-sync`. Names such as `kafka-exporter`,
+  which is not Java, are left out by a second list.
+- **One pipeline reads the pod spec for it.** Every four minutes `k8s_objects/runtime_hint` lists the pods that have not
+  finished, with their whole specs, in two halves two minutes apart. Its first step, `redaction/runtime_hint`, drops
+  everything but the names of the pod, its containers and their variables, and masks each variable's name that is
+  neither one of the seven nor written in lower case. The pipeline ends in a connector that makes the one metric, and
+  has no exporter.
+  [`scripts/check-runtime-hint.py`](../scripts/check-runtime-hint.py) fails the Agent checks if any of that stops being true.
+- **It needs no new permission.** The [ClusterRole](#what-it-may-read) is what it was before.
+- **It takes memory** on a large cluster: see [What it uses](#what-it-uses).
+- **With it on, the agent does not start while the Kubernetes API is away.** It exits, and Kubernetes starts it again
+  until the API answers, waiting longer each time, up to five minutes. With it off the agent starts and waits.
+- **`--set runtimeHint=false` turns it off**, all of it. In the plain YAML, which has it on, use the chart instead.
 
 ### What each node is
 
@@ -294,22 +328,46 @@ workloads it lists.
 
 So what the agent's service account can read is wider than what the agent sends. From a pod, the config puts these on
 a metric and nothing else: the names of its namespace, node, containers and owning workload, its own name, its phase,
-each container's CPU and memory request, the labels you listed, and each container's image if `images` is on. From a
+each container's CPU and memory request and its memory limit, that a container looks like Java, the labels you listed,
+and each container's image if `images` is on. From a
 node it puts on a metric its name, the CPU and memory it has to give, and the ten labels under
 [What each node is](#what-each-node-is); its other labels and its annotations stay in the cluster too.
-Environment values, command lines, annotations, and images unless `images` is on, stay in the agent's memory and
-never leave the cluster: no receiver or processor in the config copies them onto a metric, the filter drops every
-metric but the ones above, and the exporter sends data points, not the
-resource attributes the Collector keeps beside them (`target_info` is off, and resource attributes are not turned
-into labels). What follows is that whoever can use the agent's service account, by reading its token from the pod or
+Environment variables, command lines, annotations, and images unless `images` is on, never leave the cluster. What
+does leave, unless you turn `runtimeHint` off, is the answer drawn from the variables' names and the image's:
+[that a container looks like Java](#which-containers-look-like-java). No receiver or processor in the config copies the
+names or values themselves onto a metric. The one pipeline that reads the pod spec drops the values in its first step
+and ends in a connector, not in an exporter. The filter drops every metric but the ones above, and the exporter sends
+data points, not the resource attributes the Collector keeps beside them (`target_info` is off, and resource
+attributes are not turned into labels).
+
+The agent's own log, which stays in the cluster with your other pods' logs, holds none of this at the level the chart
+sets, `info`. If you change the config to `debug`, the Collector writes the images' names to it, whether `runtimeHint`
+is on or off, those it cannot parse among them. With `runtimeHint` on it also writes the variables' names that the
+first step let through, and never a value.
+
+What follows is that whoever can use the agent's service account, by reading its token from the pod or
 by running a pod with it, can read every pod spec. Give the `qloudpulse` namespace to the people you would give that
 to.
 
 ## What it uses
 
 It asks for 25m CPU and 96 Mi of memory, with a memory limit of 512 Mi and no CPU limit. On a one-node test cluster with
-six pods it used 4m CPU and 51 Mi of memory. It has not been measured on a large cluster yet, and it grows with the number
-of nodes and pods.
+six pods it used 4m CPU and 51 Mi of memory. It grows with the number of nodes and pods.
+
+It has not been measured on a large cluster yet. These are the highest memory use of the same Collector version run
+against a stand-in for the Kubernetes API, with no kubelets to read and about 8 KB for each pod, `runtimeHint` off and
+on:
+
+| Pods | Off | On |
+|---|---|---|
+| 3,000 | 251 MiB | 277 MiB |
+| 5,000 | 396 MiB | 385 to 427 MiB |
+| 8,000 | 436 MiB | 487 to 523 MiB |
+| 10,000 | 554 MiB | 563 MiB |
+
+So with more than about 5,000 pods, raise `resources.limits.memory` and `goMemLimit` together, whether `runtimeHint`
+is on or off: a pod that reaches its limit is restarted, and sends nothing until it is back. `runtimeHint=false` saves
+some of it. Most of the memory is needed for a moment only, when the agent starts and each time it lists the pods.
 
 ## An optional NetworkPolicy
 
@@ -458,6 +516,16 @@ version may lay the same objects out differently.
 [What each node is](#what-each-node-is) and the names `scripts/check-chart.sh` expects change with it, in the same
 commit, since qloudpulse reads the labels by those names.
 
+**Which containers look like Java** comes from two lists in the same file: `qloudpulse-agent.javaImage`, whose names
+`scripts/check-java-images.py` tries on images people run, and `qloudpulse-agent.javaVariables`, which
+`scripts/check-runtime-hint.py` holds a copy of. Try a change to either, or to the pipeline that reads the pod spec, in
+a cluster too. This makes one in Docker, puts a known value in every pod, looks for it in all that the agent sends and
+logs, and measures what the agent uses:
+
+```bash
+PODS="3000 5000" scripts/try-runtime-hint.sh
+```
+
 **A new Collector version** changes two lines of [`Chart.yaml`](../charts/qloudpulse-agent/Chart.yaml) in one commit,
 `appVersion` and the digest under `annotations`, with the manifest rendered again:
 
@@ -474,6 +542,9 @@ commit, since qloudpulse reads the labels by those names.
    ```
 
 3. Put the version and the digest in `Chart.yaml`, run `scripts/render-manifest.sh`, and commit.
+
+4. Run `scripts/try-runtime-hint.sh`. Three of the parts `runtimeHint` uses are alpha, and what one of them writes to the
+   log is not something a config check can see.
 
 The Agent checks ask the registry on every pull request and once a week whether the tag still has the pinned digest:
 `scripts/image-digest.sh --check`.

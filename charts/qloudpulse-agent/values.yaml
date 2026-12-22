@@ -43,11 +43,13 @@ labels:
 # container, so it does not multiply the others.
 images: false
 
-# A prototype, off by default. Marks the containers that look like Java, by the names of the environment variables
-# their pod spec sets (JAVA_TOOL_OPTIONS and six others, in templates/_helpers.tpl). It sends one series for each such
-# container, k8s_container_runtime_hint with runtime_hint="java", and never a variable's name or value. To find them
-# the agent lists every pod with its spec, in a pipeline of its own that drops the values first and has no exporter.
-runtimeHint: false
+# Marks the containers that look like Java with runtime_hint="java", so that qloudpulse can say where a JVM may hold more
+# memory than it needs. Only that answer is sent. It is drawn from the image's name, against a list in
+# templates/_helpers.tpl, and from the names of the environment variables the pod spec sets (JAVA_TOOL_OPTIONS and six
+# others): neither name is sent, and no variable's value is looked at. To find the variables the agent lists the pods
+# with their specs every four minutes, in a pipeline of its own that drops the values first and has no exporter.
+# That takes memory: see "What it uses" in docs/agent.md for a large cluster. false turns all of it off.
+runtimeHint: true
 
 kubelet:
   # The agent reads CPU and memory use from each node's kubelet, and sends its service account token to do so. It
