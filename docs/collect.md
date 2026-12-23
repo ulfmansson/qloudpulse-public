@@ -597,8 +597,10 @@ after each run and apart from the sync: [When it runs next, on qloudpulse](#when
   is to list the organization's accounts is refused when it cannot. When one new role is to do both, both are written or
   neither. When AWS cannot be asked, the change waits for the next sync.
 - **The rest of the file stays as it is**: comments, order, `external_id`, `exclude`, `scope_tag_keys` and everything
-  above. An account taken off the web goes with its `[[accounts]]` entry. A new organization is listed through
-  `arn:aws:iam::<management account>:role/qloudpulse-collect`, unless the web names another role there.
+  above. `exclude` is not synced, so the web cannot start the reading of an account it leaves out: that is done in
+  the file, or with **Read account** in the [local UI](#aws-accounts-and-the-setup), and the account then reaches the
+  web as any other. An account taken off the web goes with its `[[accounts]]` entry. A new organization is listed
+  through `arn:aws:iam::<management account>:role/qloudpulse-collect`, unless the web names another role there.
   The last account is never taken out: without one the client would read the account of its own credentials.
 - **A file that cannot be written is left alone**, such as a Kubernetes ConfigMap or a file that is read-only. What it
   says still reaches the web, which cannot change it. The log says what to change by hand. A read-only file is
@@ -790,8 +792,8 @@ that need a change come first. **Check all roles** tries them without collecting
 
 The accounts that `[organization] exclude` leaves out are on the list too, last and as **Not read**, so every account of
 the organization is on the page. The line under the heading counts both, such as "6 accounts read, 8 not read", and the
-**Not read** filter shows them alone. To read one, take its id out of `exclude` in the config file. An account that
-`exclude` names and `[[accounts]]` lists is read, through its role there.
+**Not read** filter shows them alone. An account that `exclude` names and `[[accounts]]` lists is read, through its
+role there.
 
 | Role status | What it means |
 |---|---|
@@ -807,6 +809,14 @@ A check assumes each role and calls nothing else through it, so missing reads sh
 `.roles.json` in the output directory, with the accounts' names, and stay on this machine.
 
 - **Change role** tries the new role first. When AWS refuses it, the file keeps the old one, and the page says why.
+- **Read account**, on a **Not read** account that the organization lists, starts reading it: through the default
+  role, or through a role you enter for that account alone. The role is tried first and nothing is collected. When it
+  works, the id is taken out of `exclude` in the config file, with the other ids, their comments and the list's layout
+  kept, and a role of its own is written as the account's `[[accounts]]` entry; the next run reads the account. When
+  AWS refuses the role, nothing is written, the account stays **Not read**, and its row says what AWS answered. When
+  AWS cannot be asked, nothing changes either. An id the organization does not list has no such button, and neither
+  has any account while the config file cannot be written: take the id out of `exclude` by hand then. The page does
+  not stop the reading of an account; put its id in `exclude` in the file for that.
 - **Change setup** opens the six steps with your answers. Saving changes only what is different in the file, so your
   comments stay, and [syncs with the web](#one-aws-setup-here-and-on-the-web) at once. The page says what the sync did,
   also when the file's value replaced one from the web. If the file changed after you opened the page, nothing is

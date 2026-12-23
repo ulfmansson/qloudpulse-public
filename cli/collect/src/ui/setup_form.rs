@@ -1,7 +1,7 @@
 //! The AWS setup as the UI's six steps ask for it, and the saving of it: the form becomes settings
 //! ([`crate::aws_setup`]), each new role is tried, the file is edited in place and synced with qloudpulse.
 
-use crate::aws_setup::{self, AwsSetup, Setting, edited, settle};
+use crate::aws_setup::{self, AwsSetup, Included, Setting, edited, settle};
 use crate::check::Check;
 use crate::config::{Config, IdAction, ORGANIZATION_ROLE, is_account_id, member_role_error};
 use crate::config_file;
@@ -389,6 +389,8 @@ pub struct Saved {
     /// The file as it would be, for one that cannot be written here.
     pub by_hand: Option<String>,
     pub wrote: bool,
+    /// An account that was to be read and is still left out, with why: for its row.
+    pub not_read: Option<(String, String)>,
 }
 
 impl Saved {
@@ -521,6 +523,74 @@ pub fn save(
     }
     if saved.lines.is_empty() {
         saved.say("ok", "Saved.");
+    }
+    Ok(saved)
+}
+
+/// Starts reading account `id`, which `[organization] exclude` left out, in the config that had the hash `base`:
+/// through the default role, or through `own`, the ARN of a role for it alone. The role is tried first
+/// ([`aws_setup::include`]); one that AWS refuses writes nothing, and the account stays left out.
+pub fn read_account(
+    path: &Path,
+    base: &str,
+    id: &str,
+    own: Option<&str>,
+    others: &[String],
+    check: &dyn Fn(Config) -> Result<Check>,
+    name: &dyn Fn(&str) -> String,
+) -> Result<Saved> {
+    let mut saved = Saved::default();
+    let bytes = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
+    anyhow::ensure!(
+        sha(&bytes) == base,
+        "The setup changed after you opened the page, here or on the web. Nothing was saved. Open it again to see what \
+         it is now."
+    );
+    anyhow::ensure!(
+        config_file::writable(path),
+        "The config file can't be written here. Take the account out of exclude where the file is made."
+    );
+    let text = std::str::from_utf8(&bytes).context("the config is not UTF-8")?;
+    let default = Config::parse_at(&bytes, path)?
+        .organization
+        .map(|o| o.member_role_name().to_string())
+        .unwrap_or_default();
+    match aws_setup::include(text, path, id, own, others, check)? {
+        Included::Read(text) => {
+            config_file::save(path, &bytes, &text)?;
+            saved.wrote = true;
+            crate::log::info("account taken out of exclude in the UI", &[("account", id.to_string())]);
+            let through = match own {
+                Some(role) => format!("the role {}, which is its own", role_name(role)),
+                None => format!("the default role, {default}"),
+            };
+            saved.say(
+                "ok",
+                format!("{} is now read, through {through}. The next run reads it.", name(id)),
+            );
+        }
+        Included::Refused { role, error } => {
+            let role = role_name(&role);
+            saved.say(
+                "bad",
+                format!(
+                    "AWS refused the role {role} in {}, so the account is still not read. Check that the role exists \
+                     and trusts the collector. AWS said: {error}",
+                    name(id)
+                ),
+            );
+            saved.not_read = Some((id.to_string(), format!("AWS refused the role {role}: {error}")));
+        }
+        Included::Waiting(why) => {
+            let why = match why.as_str() {
+                "" => String::new(),
+                why => format!(": {why}"),
+            };
+            saved.say(
+                "warn",
+                format!("{} is still not read, as its role could not be tried{why}.", name(id)),
+            );
+        }
     }
     Ok(saved)
 }
@@ -734,6 +804,65 @@ mod tests {
 
         let stale = save(&path, &sha(list().as_bytes()), &want, None, &|c| aws.check(c), &id).unwrap_err();
         assert!(stale.to_string().contains("changed after you opened"), "{stale}");
+    }
+
+    #[test]
+    fn an_excluded_account_is_read_once_its_role_works() {
+        let text = format!(
+            "source_id = \"main\"\n[organization]\nrole_arn = \"{}\"\nmember_role = \"reader\"\n# Not ours to \
+             read.\nexclude = [\n  \"{B}\", # sandbox\n  \"{C}\", # the auditors'\n]\n",
+            role(A, "hub")
+        );
+        let (_d, path) = file(&text);
+        let others = [id(A)];
+        let now = || std::fs::read_to_string(&path).unwrap();
+        let try_it = |aws: &Aws, account: &str, own: Option<&str>| {
+            read_account(&path, &base_of(&path), account, own, &others, &|c| aws.check(c), &id)
+        };
+
+        // A refused role writes nothing, and AWS's words are kept for the account's row.
+        let saved = try_it(&Aws::refusing(&[role(B, "reader")]), B, None).unwrap();
+        assert!(!saved.wrote && saved.lines[0].0 == "bad", "{saved:?}");
+        assert!(saved.lines[0].1.contains("is still not read") && saved.lines[0].1.contains("jane may not"));
+        let (account, why) = saved.not_read.unwrap();
+        assert!(
+            account == B && why.starts_with("AWS refused the role reader: "),
+            "{why}"
+        );
+        assert_eq!(now(), text);
+        // Without an answer it waits, as other settings do.
+        let offline = Aws {
+            offline: true,
+            ..Aws::default()
+        };
+        let saved = try_it(&offline, B, None).unwrap();
+        assert!(!saved.wrote && saved.not_read.is_none(), "{saved:?}");
+        assert!(saved.lines[0].0 == "warn" && saved.lines[0].1.starts_with(&format!("{B} is still not read, as")));
+        assert_eq!(now(), text);
+
+        // The default role works: the id leaves the list, and the other id and every comment stay.
+        let aws = Aws::default();
+        let saved = try_it(&aws, B, None).unwrap();
+        let said = format!("{B} is now read, through the default role, reader. The next run reads it.");
+        assert_eq!((saved.wrote, saved.lines), (true, vec![("ok", said)]));
+        let without = text.replace(&format!("  \"{B}\", # sandbox\n"), "");
+        assert_eq!(now(), without);
+        // A role of its own is the account's entry, and the list is empty.
+        let saved = try_it(&aws, C, Some(&role(C, "audit"))).unwrap();
+        assert!(
+            saved.lines[0].1.contains("through the role audit, which is its own"),
+            "{saved:?}"
+        );
+        let both = now();
+        assert!(both.contains("# Not ours to read.\nexclude = []\n"), "{both}");
+        let config = parse(&both);
+        assert_eq!(config.account(C).unwrap().role_arn, role(C, "audit"));
+
+        // An account that is read is not one to turn on, and neither is one in a file that changed meanwhile.
+        assert!(try_it(&aws, B, None).is_err());
+        let stale = read_account(&path, &sha(text.as_bytes()), B, None, &others, &|c| aws.check(c), &id).unwrap_err();
+        assert!(stale.to_string().contains("changed after you opened"), "{stale}");
+        assert_eq!(now(), both);
     }
 
     #[cfg(unix)]
