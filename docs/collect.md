@@ -514,25 +514,25 @@ qloudpulse shows when `run` runs next, and a `run --once` as a single run with n
   - a role works that did not, as **Check access** in the UI then saw, or the account is read through another role;
   - a role is refused fewer reads than it was, as a `collect` since then saw.
 
-  The new bundle takes the first one's place under the same name and is sent to every delivery target again. One change
-  is one more collection, whatever it could read and whatever became of its bundle; an account fewer, or a role that
-  does worse, is none. Only the hour packed last is collected again: when the last full hour has no bundle yet, as
-  hours into a wait with `--every 6h`, the change waits for the next cycle. So does a change made on the web, which
-  the client learns of before its next cycle. The daily part is not read a second time for it: see
-  [The daily part](#the-daily-part).
-- **What qloudpulse does with the second bundle of an hour.** It takes it when it holds more than qloudpulse has of
-  that hour: another account, or another collector's file. What such a bundle lacks stays as the first left it. One
-  that adds neither is taken only when it holds every account and every file the hour already has, with fewer
-  failures. Otherwise qloudpulse answers 409, as one from before this does to every second bundle, such as a
-  self-hosted one that is not updated yet. The client then logs `not taken`, with "qloudpulse already has this hour
-  and took nothing more from this bundle" and the reason qloudpulse gave, counts the bundle as delivered and does not
-  send it again: the change counts from the next hour.
-- **A role put right in the hour that carried the daily part counts from the next hour.** The hour's first bundle
-  holds the daily part, and the second one does not, since the bill is not read twice. So the second is not as wide
-  as the hour already is, and fewer failures do not get it taken. An account that is read for the first time is taken
-  in that hour as in any other.
-- **`run --once` collects the last full hour each time it is run**, also one it has packed before, and sends it. Run
-  twice in an hour with nothing changed, its second bundle is not taken.
+  Every account is read again, not only the one that changed, so the new bundle holds all that the first one did.
+  It takes the first one's place under the same name and is sent to every delivery target again. One change is one
+  more collection, whatever it could read and whatever became of its bundle; an account fewer, or a role that does
+  worse, is none. Only the hour packed last is collected again: when the last full hour has no bundle yet, as hours
+  into a wait with `--every 6h`, the change waits for the next cycle. So does a change made on the web, which the
+  client learns of before its next cycle.
+- **The hour whose bundle holds the daily part is not collected again.** The bill is not read twice, so a second
+  bundle of that hour would hold less than the first, and qloudpulse takes none that does. `.last-packed` says
+  whether its bundle holds the daily part. When more can be read in that hour, the client logs
+  `counts from the next hour` with what changed, once, and the next cycle reads it. With the default `daily_hour`
+  that is the hour of the day's first cycle.
+- **What qloudpulse does with the second bundle of an hour.** It takes it only when it holds every account and every
+  collector's file that it has of that hour, and more: another account, another file, or fewer failures. Otherwise
+  it answers 409, as a qloudpulse from before this does to every second bundle, such as a self-hosted one that is not
+  updated yet. The client then logs `not taken`, with "qloudpulse already has this hour and took nothing more from
+  this bundle" and the reason qloudpulse gave, counts the bundle as delivered and does not send it again: the change
+  counts from the next hour.
+- **`run --once` collects the last full hour each time it is run**, also one it has packed before, and sends it. Its
+  second bundle of an hour is not taken when nothing changed, nor when the first one holds the daily part.
 - **On a laptop that sleeps**, a cycle that came due meanwhile starts within a minute after it wakes. It collects the
   last full hour before that; the hours slept through are not made up for.
 - **The bill and what goes with it are read once a day**, also when the machine slept at that hour: see
@@ -586,10 +586,11 @@ the day and whether it is done.
   that ended without a daily part is not made up for before the next `daily_hour`.
 - **To read it again the same day**, such as after you changed a role, delete `output_dir/.last-daily`: the next cycle
   that collects reads it, at the price of the query.
-- **An hour that is collected again does not read it again**, since the day has had it. An account that is read for
-  the first time in the middle of a day gets its hourly reads at once. The inventory of its resources on the bill is
-  made from the bill's rows, so it comes with the next day's daily part, or the same day after you delete
-  `.last-daily`.
+- **An hour that is collected again does not read it again**, since the day has had it, and the hour whose bundle
+  holds it is not collected again at all: see [Every hour](#every-hour). An account that is read for the first time
+  in the middle of a day gets its hourly reads at once, or from the next hour when the change falls in that hour. The
+  inventory of its resources on the bill is made from the bill's rows, so it comes with the next day's daily part, or
+  the same day after you delete `.last-daily`.
 - **`run --once` needs `output_dir` to last** to know what the day has had. With nothing there from an earlier run, as in
   a CronJob whose pod has no volume, it reads the daily part only in the hour `daily_hour`: it would pay for the bill
   every hour otherwise. `run` in a pod without a volume reads it again each time the pod is replaced.

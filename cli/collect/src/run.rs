@@ -959,6 +959,7 @@ impl Client {
         let started = (daily || self.force_daily)
             .then(|| daily::start(&self.config, now))
             .transpose()?;
+        let with_daily = started.is_some();
         let read = self.read_and_keep_roles(now, started.is_some());
         if read.is_err()
             && let Some(s) = &started
@@ -978,7 +979,7 @@ impl Client {
         // An hour packed again has another bundle under the same name: no target has this one.
         self.deliverer().forget(&bundle)?;
         // Before delivering, which may delete the bundle.
-        self.mark_packed(&bundle)?;
+        packed::save(&self.config, &bundle, with_daily)?;
         let missing = self.missing().lines();
         if !missing.is_empty() {
             log::error(
@@ -1020,9 +1021,10 @@ impl Client {
             .join(bundle::file_name(&self.config.source_id, &Window::last_full_hour(now)))
     }
 
-    /// Notes `bundle` as the last one packed, with how the accounts stand ([`crate::packed`]).
+    /// Notes `bundle` as the last one packed, with how the accounts stand ([`crate::packed`]), as a cycle without
+    /// the daily part does.
     pub fn mark_packed(&self, bundle: &Path) -> Result<()> {
-        packed::save(&self.config, bundle)
+        packed::save(&self.config, bundle, false)
     }
 
     /// Whether `bundle` was packed already: it is in the output directory (as its plaintext, or with `[encrypt]` as
@@ -1037,19 +1039,27 @@ impl Client {
     /// what is owed.
     ///
     /// A packed window is collected once more when more is read now than when it was packed ([`packed::again`]): an
-    /// account that was not read then, or a role that does better. The new bundle takes the first one's place and
-    /// is delivered as any other. The daily parts are read with it only when the day's are not read yet, as in any
-    /// cycle: never a second time.
+    /// account that was not read then, or a role that does better. Every account is read again, so the new bundle
+    /// holds all that the first one did; it takes the first one's place and is delivered as any other.
+    ///
+    /// Not so a window whose bundle holds the day's daily part: the bill is not read twice, so its second bundle would
+    /// hold less than the first, and qloudpulse takes none that does. The change then counts from the next hour,
+    /// which the log says.
     pub fn turn(&self, now: Timestamp) -> Result<Turn> {
         let path = self.bundle_path(now);
         let window = ("window", Window::last_full_hour(now).label());
         if self.already_packed(&path) {
-            let Some((_, why)) = packed::again(&self.config, &path) else {
-                log::info("already collected", &[window, ("bundle", path.display().to_string())]);
-                self.deliver_pending()?;
-                return Ok(Turn::AlreadyCollected(path));
-            };
-            log::info("collecting the hour again", &[window, ("why", why)]);
+            match packed::again(&self.config, &path) {
+                Some(more) if !more.daily => log::info("collecting the hour again", &[window, ("why", more.why)]),
+                more => {
+                    if let Some(more) = more {
+                        from_the_next_hour(&more, now);
+                    }
+                    log::info("already collected", &[window, ("bundle", path.display().to_string())]);
+                    self.deliver_pending()?;
+                    return Ok(Turn::AlreadyCollected(path));
+                }
+            }
         }
         self.cycle_with(now, daily::due(&self.config, now)).map(Turn::Packed)
     }
@@ -1169,12 +1179,33 @@ pub fn next_run(now: Timestamp, every_hours: u32, minute: u32) -> Timestamp {
 /// How long the `run` loop waits at most before it reads the clock again.
 const CLOCK_STEP: SignedDuration = SignedDuration::from_mins(1);
 
+/// Says that there is more to read in the last full hour before `now`, and that it is read from the next hour on:
+/// that hour's bundle holds the day's daily part.
+fn from_the_next_hour(more: &packed::More, now: Timestamp) {
+    log::info(
+        "counts from the next hour",
+        &[
+            ("window", Window::last_full_hour(now).label()),
+            ("why", more.why.clone()),
+            (
+                "since",
+                "this hour's bundle holds the day's daily part, which is not read twice, and qloudpulse takes a \
+                 second bundle of an hour only when it holds all of the first"
+                    .into(),
+            ),
+        ],
+    );
+}
+
 /// What the `run` loop watches for while it waits: more to read in the hour it packed last ([`packed::again`]), by
 /// the config as it is on disk, which the loop itself reads only before a cycle. Someone has let it read another
 /// account, in the file or in the local UI, or a check has seen a role work that did not.
 ///
 /// It says so once for each such state of things. A cycle that fails leaves the reason standing, and must not start
 /// again at every look: neither the cycle the watch asked for, nor one the loop ran by itself ([`Watch::tried`]).
+///
+/// An hour whose bundle holds the day's daily part is not collected again ([`Client::turn`]). The watch then only
+/// logs, once, that the change counts from the next hour.
 pub(crate) struct Watch {
     config: PathBuf,
     /// How the accounts stood when the hour was last found worth collecting again.
@@ -1204,9 +1235,12 @@ impl Watch {
             return false;
         };
         match Self::more(&config, now) {
-            Some(held) if self.asked.as_ref() != Some(&held) => {
-                self.asked = Some(held);
-                true
+            Some(more) if self.asked.as_ref() != Some(&more.held) => {
+                if more.daily {
+                    from_the_next_hour(&more, now);
+                }
+                self.asked = Some(more.held);
+                !more.daily
             }
             _ => false,
         }
@@ -1215,13 +1249,13 @@ impl Watch {
     /// Notes that a cycle of `config` that started at `now` has ended: what is left to read in its hour, as after
     /// a cycle that failed, was tried and is not asked for again.
     pub(crate) fn tried(&mut self, config: &Config, now: Timestamp) {
-        self.asked = Self::more(config, now);
+        self.asked = Self::more(config, now).map(|more| more.held);
     }
 
-    /// How the accounts of `config` stand, when that is better than when the last full hour before `now` was packed.
-    fn more(config: &Config, now: Timestamp) -> Option<packed::Held> {
+    /// What more there is to read by `config` than when the last full hour before `now` was packed.
+    fn more(config: &Config, now: Timestamp) -> Option<packed::More> {
         let name = bundle::file_name(&config.source_id, &Window::last_full_hour(now));
-        Some(packed::again(config, &config.output_dir.join(name))?.0)
+        packed::again(config, &config.output_dir.join(name))
     }
 }
 

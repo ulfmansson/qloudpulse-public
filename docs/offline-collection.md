@@ -232,13 +232,15 @@ retry and then deleted. What stays is the data in the reports, not the files.
   report says which client version adds it.
 - Each bundle is processed as of its own window, once per window, so a late bundle fills in a missed hour. A bundle
   more than 13 days old is refused at upload: qloudpulse keeps hourly data for 14 days.
-- A second bundle of a window it already has is taken when it holds an account or a collector's file that the
-  window's earlier bundles do not hold together. One that adds neither is taken only when it holds every account
-  and every file they hold together, and has fewer failures than each earlier bundle that is itself that wide. The
-  bundles of a window are processed in the order they were taken, so what a later, narrower one lacks stays as the
-  earlier one left it. Any other second bundle is answered 409, with the reason in its `detail`: the same bundle sent
-  again, a window from before qloudpulse took second bundles, another pseudonym key, or nothing more in it. The
-  client counts a 409 as delivered, logs the reason, and does not send that bundle again.
+- A second bundle of a window it already has is taken only when it holds every account and every collector's file
+  that the window's earlier bundles hold together, and more: an account they lack, a file they lack, or fewer
+  failures than each earlier bundle that is itself that wide. Each replay writes the run's status and the month
+  projection whole, so the last bundle of a window has to be a whole picture of it. The bundles of a window are
+  processed in the order they were taken. Any other second bundle is answered 409, with the reason in its `detail`:
+  the same bundle sent again, a window from before qloudpulse took second bundles, another pseudonym key, something
+  missing that the window has, or nothing more in it. The client counts a 409 as delivered, logs the reason, and
+  does not send that bundle again. It makes no second bundle of the window that holds the daily part, which could
+  only hold less.
 - An AWS account is either connected live or fed by bundles, never both. A company may run several clients, each with
   its own `source_id`, but an account belongs to exactly one source, and CUR comes only from the payer's source.
 - The current and the previous major schema are accepted for at least 6 months.

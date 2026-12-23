@@ -8,6 +8,10 @@
 //! then, or a role does better now than it did. Both are read from the config and from what is known of each role
 //! ([`crate::role_status`]), so asking costs no call to AWS. The cycle that collects the hour again writes how they
 //! stand then, whatever it could read and whatever became of its bundle, so one change is one more collection.
+//!
+//! qloudpulse takes a second bundle of an hour only when it holds all that the first one held, and more. A bundle
+//! with the day's daily part ([`crate::daily`]) cannot be followed by such a one, since the bill is not read twice.
+//! So the mark also says whether its bundle holds the daily part, and that hour is not collected again.
 
 use crate::config::Config;
 use crate::role_status::{Roles, State};
@@ -26,6 +30,21 @@ struct Mark {
     bundle: String,
     #[serde(default)]
     held: Option<Held>,
+    /// The bundle holds the day's daily part.
+    #[serde(default)]
+    daily: bool,
+}
+
+/// More to read in an hour than when its bundle was packed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct More {
+    /// How the accounts stand now.
+    pub held: Held,
+    /// What got better, as a line for the log.
+    pub why: String,
+    /// The hour's bundle holds the day's daily part, so a second bundle of the hour would hold less than the first
+    /// and no qloudpulse would take it: the hour is not collected again, and the change counts from the next one.
+    pub daily: bool,
 }
 
 /// How the accounts a config reads stand, as far as is known.
@@ -88,11 +107,13 @@ fn name(bundle: &Path) -> Option<String> {
     Some(bundle.file_name()?.to_string_lossy().into_owned())
 }
 
-/// Notes `bundle` as the last one packed, with how the accounts of `config` stand.
-pub fn save(config: &Config, bundle: &Path) -> Result<()> {
+/// Notes `bundle` as the last one packed, with how the accounts of `config` stand, and whether it holds the day's
+/// `daily` part.
+pub fn save(config: &Config, bundle: &Path, daily: bool) -> Result<()> {
     let mark = Mark {
         bundle: name(bundle).context("a bundle path ends in a file name")?,
         held: Some(Held::of(config)),
+        daily,
     };
     let path = config.output_dir.join(FILE);
     crate::private::write(&path, &serde_json::to_vec(&mark)?).with_context(|| format!("writing {}", path.display()))
@@ -114,17 +135,21 @@ pub fn is_last(config: &Config, bundle: &Path) -> bool {
     }
 }
 
-/// Why the window of `bundle`, the last one packed, is worth collecting again, with how the accounts stand now.
-/// `None` when it is not: another bundle was the last, nothing is known of what it held, or nothing got better.
-pub fn again(config: &Config, bundle: &Path) -> Option<(Held, String)> {
+/// What more there is to read in the window of `bundle`, the last one packed, than when it was packed. `None` when
+/// there is nothing: another bundle was the last, nothing is known of what it held, or nothing got better.
+pub fn again(config: &Config, bundle: &Path) -> Option<More> {
     let bytes = std::fs::read(config.output_dir.join(FILE)).ok()?;
     let mark: Mark = serde_json::from_slice(&bytes).ok()?;
     if Some(&mark.bundle) != name(bundle).as_ref() {
         return None;
     }
-    let now = Held::of(config);
-    let why = now.more_than(&mark.held?)?;
-    Some((now, why))
+    let held = Held::of(config);
+    let why = held.more_than(&mark.held?)?;
+    Some(More {
+        held,
+        why,
+        daily: mark.daily,
+    })
 }
 
 #[cfg(test)]
@@ -193,11 +218,29 @@ mod tests {
         let (bundle, other) = (dir.path().join("a.tgz"), dir.path().join("b.tgz"));
         assert!(!known(&config) && !is_last(&config, &bundle));
 
-        save(&config, &bundle).unwrap();
+        save(&config, &bundle, false).unwrap();
         assert!(known(&config) && is_last(&config, &bundle) && !is_last(&config, &other));
         assert_eq!(again(&config, &bundle), None, "nothing changed");
         #[cfg(unix)]
         assert_eq!(crate::private::mode(&dir.path().join(FILE)), 0o600);
+
+        // More to read, and whether the bundle holds the day's daily part, which says that no second one is made.
+        let more: Config = toml::from_str(&format!(
+            "source_id = \"main\"\n[[accounts]]\nid = \"{A}\"\nrole_arn = \"arn:aws:iam::{A}:role/reader\"\n"
+        ))
+        .unwrap();
+        let more = Config {
+            output_dir: dir.path().to_path_buf(),
+            ..more
+        };
+        assert_eq!(again(&more, &other), None, "another bundle was the last");
+        let found = again(&more, &bundle).unwrap();
+        assert_eq!(
+            (found.why.as_str(), found.daily),
+            (format!("account {A} is read now").as_str(), false)
+        );
+        save(&config, &bundle, true).unwrap();
+        assert!(again(&more, &bundle).unwrap().daily);
 
         // As an earlier version wrote it: the window is done, and what its bundle held is not known.
         std::fs::write(dir.path().join(FILE), b"a.tgz").unwrap();
