@@ -10,6 +10,8 @@ whose section has no date, or while Unreleased still has lines.
 
 ## [Unreleased]
 
+## [0.4.1] - 2026-12-23
+
 - **A bill in a workgroup, database or table of your own name reaches qloudpulse.** With `workgroup`, `database` or
   `table` set under `[cur]` to anything but the defaults, the bundle held the bill's requests under your names, and
   qloudpulse, which asks for the bill under `qloudpulse-cost`, `qloudpulse_cur` and `cur2` and matches the whole
