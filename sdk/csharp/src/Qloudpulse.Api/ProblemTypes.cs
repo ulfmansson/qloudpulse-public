@@ -90,7 +90,7 @@ namespace Qloudpulse.Api
         /// <summary>403 Not one company: In work: it is for sign-in to the cost MCP server from an AI app, which is not available yet. The sign-in names no company, or more than one. A read is for one company.</summary>
         public const string NotOneCompany = "https://qloudpulse.com/api-reference.html#problem-not-one-company";
 
-        /// <summary>403 Sign-in from AI apps is off: In work: it is for sign-in to the cost MCP server from an AI app, which is not available yet. The person's company has not turned sign-in from AI apps on.</summary>
+        /// <summary>403 Sign-in from AI apps is off: In work: it is for sign-in to the cost MCP server from an AI app, which is not available yet. Sign-in from AI apps is off for the person's company.</summary>
         public const string AiAppSignInOff = "https://qloudpulse.com/api-reference.html#problem-ai-app-sign-in-off";
 
         /// <summary>403 Single sign-on required: In work: it is for sign-in to the cost MCP server from an AI app, which is not available yet. The person's company requires single sign-on, and the person signed in another way.</summary>

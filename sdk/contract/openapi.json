@@ -6250,7 +6250,7 @@
         "type": "https://qloudpulse.com/api-reference.html#problem-ai-app-sign-in-off",
         "status": 403,
         "title": "Sign-in from AI apps is off",
-        "description": "In work: it is for sign-in to the cost MCP server from an AI app, which is not available yet. The person's company has not turned sign-in from AI apps on."
+        "description": "In work: it is for sign-in to the cost MCP server from an AI app, which is not available yet. Sign-in from AI apps is off for the person's company."
       },
       "single-sign-on-required": {
         "type": "https://qloudpulse.com/api-reference.html#problem-single-sign-on-required",
