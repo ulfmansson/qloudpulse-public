@@ -16,6 +16,14 @@ whose section has no date, or while Unreleased still has lines.
   listed, the line under the heading says "6 accounts read, 8 not read", and a **Not read** filter shows them alone.
   An id in `exclude` that the organization does not list as an active account says so. Which accounts are read is
   unchanged, and so is the config file. [AWS accounts and the setup](../../docs/collect.md#aws-accounts-and-the-setup).
+- **The local UI and qloudpulse say the same of an account's missing reads.** The local page said "1 read missing" while
+  qloudpulse said "Works", for two reasons. A daily run reported only what it had looked at itself, so what an earlier
+  run lacked was gone from qloudpulse when the account's role could not be used that day, or the bill, which says what
+  to look up, could not be read. It is now reported until a run makes the same call again. And a read that AWS named
+  for another call, such as `sqs:GetQueueAttributes` for Cloud Control, stayed on the local page for ever, also once the
+  role allowed it. It now goes with the next daily run. Neither page keeps a read that no run has tried for seven days,
+  and qloudpulse is no longer told of an account that has left the organization.
+  [What to change in AWS](../../docs/collect.md#what-to-change-in-aws).
 
 ## [0.4.1] - 2026-12-23
 

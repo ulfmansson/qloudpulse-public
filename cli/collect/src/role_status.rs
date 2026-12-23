@@ -4,7 +4,7 @@
 //!
 //! What was seen of a role says nothing of another: after a role changed, its account is not checked yet.
 
-use crate::access::{Access, Kind, Problem, Purpose};
+use crate::access::{Access, Found, Kind, Problem, Purpose};
 use crate::config::Config;
 use crate::log;
 use crate::run::Client;
@@ -37,6 +37,9 @@ pub struct Seen {
     /// The IAM actions it was refused.
     #[serde(default)]
     pub missing: BTreeSet<String>,
+    /// How each of them was found. Not there for what 0.4.1 or an earlier version kept.
+    #[serde(default)]
+    found: BTreeMap<String, Found>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -151,17 +154,16 @@ impl Roles {
                 role: Some(role.to_string()),
                 action: Some(action.clone()),
             };
-            // A daily read that this hour did not try is still missing.
-            let mut missing: BTreeSet<String> = old
+            // A read that this run did not try is still missing, by the rule the report to qloudpulse has.
+            let mut missing: BTreeMap<String, Option<Found>> = old
                 .iter()
-                .flat_map(|s| &s.missing)
-                .filter(|a| !access.checked_again(&permission(a)))
-                .cloned()
+                .flat_map(|s| s.missing.iter().map(|a| (a.clone(), s.found.get(a).cloned())))
+                .filter(|(a, found)| access.still(&permission(a), found.as_ref(), now))
                 .collect();
             let now_missing = access.problems.iter().filter(|p| {
                 p.kind == Kind::Permission && p.purpose == Some(purpose) && p.role.as_deref() == Some(role)
             });
-            missing.extend(now_missing.filter_map(|p| p.action.clone()));
+            missing.extend(now_missing.filter_map(|p| Some((p.action.clone()?, Some(access.found(p, now))))));
             Some(Seen {
                 role: role.to_string(),
                 state,
@@ -171,7 +173,8 @@ impl Roles {
                 } else {
                     old.and_then(|s| s.read_at)
                 },
-                missing,
+                missing: missing.keys().cloned().collect(),
+                found: missing.into_iter().filter_map(|(a, f)| Some((a, f?))).collect(),
             })
         };
 
@@ -284,6 +287,68 @@ mod tests {
 
         // Another role: nothing is known of it.
         assert!(roles.account(&config("other"), A).is_none());
+    }
+
+    /// What a run that read account A through `role(A, "reader")` saw of one call.
+    fn called(collector: &str, service: &str, operation: &str, refusal: Option<&str>) -> Access {
+        let mut access = Access::default();
+        access.finished = true;
+        access.roles.insert(A.into(), role(A, "reader"));
+        let record = serde_json::from_value(serde_json::json!({
+            "collector": collector, "account": A, "region": "eu-west-1", "service": service,
+            "operation": operation, "page": 1,
+            "request": {"method": "POST", "host": "h", "path": "/", "query": [], "headers": [], "body": ""},
+            "response": {"status": 200, "headers": [], "body": refusal.unwrap_or_default()},
+            "error_code": refusal.map(|_| "AccessDeniedException"),
+        }))
+        .unwrap();
+        access.refused_calls(&[record], crate::callplan::CallPlan::embedded());
+        access
+    }
+
+    #[test]
+    fn a_read_that_aws_named_goes_once_the_call_that_asked_for_it_works() {
+        let (c, at) = (config("reader"), |n| Timestamp::from_second(n).unwrap());
+        let members = [A.to_string()];
+        let mut roles = Roles::default();
+        // Cloud Control reads the queue for the caller, and AWS names the action it wanted.
+        let named = "User: x is not authorized to perform: sqs:GetQueueAttributes on resource: q";
+        let refused = called("aws-infra-collect", "cloudcontrol", "GetResource", Some(named));
+        roles.add(&c, &refused, Some(&members), at(10));
+        let missing = |roles: &Roles| {
+            roles
+                .account(&c, A)
+                .unwrap()
+                .missing
+                .iter()
+                .cloned()
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(missing(&roles), ["sqs:GetQueueAttributes"]);
+        // An hour that asks for something else says nothing of it.
+        let mut other = called("aws-cost-collect", "ec2", "DescribeVolumes", None);
+        roles.add(&c, &other, Some(&members), at(20));
+        assert_eq!(missing(&roles), ["sqs:GetQueueAttributes"]);
+        let works = called("aws-infra-collect", "cloudcontrol", "GetResource", None);
+        roles.add(&c, &works, Some(&members), at(30));
+        assert!(missing(&roles).is_empty(), "{:?}", missing(&roles));
+
+        // What the call was for may be gone, and then no run ever makes it again.
+        roles.add(&c, &refused, Some(&members), at(40));
+        let week = 7 * 24 * 3600;
+        roles.add(&c, &other, Some(&members), at(39 + week));
+        assert_eq!(missing(&roles), ["sqs:GetQueueAttributes"]);
+        roles.add(&c, &other, Some(&members), at(40 + week));
+        assert!(missing(&roles).is_empty());
+
+        // 0.4.1 did not keep which call it was: a daily run makes them all.
+        roles.add(&c, &refused, Some(&members), at(50));
+        roles.accounts.get_mut(A).unwrap().found.clear();
+        roles.add(&c, &other, Some(&members), at(60));
+        assert_eq!(missing(&roles), ["sqs:GetQueueAttributes"]);
+        other.daily = true;
+        roles.add(&c, &other, Some(&members), at(70));
+        assert!(missing(&roles).is_empty());
     }
 
     #[test]
