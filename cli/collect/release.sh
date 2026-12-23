@@ -4,14 +4,19 @@
 #
 # Releases are built by .github/workflows/cli-collect-release.yml on GitHub's runners, which runs this script per target and
 # signs build provenance for every archive and binary, so anyone can check which public commit and workflow made a
-# binary. The builds are reproducible: the same commit built again, here or on another runner, gives the same bytes,
-# which --reproduce checks against a published release. With --publish this script builds nothing: it checks that the
-# commit may be released and pushes the tag qloudpulse-collect-<version>, which starts that workflow.
+# binary. The Linux and Windows builds are reproducible: they run at fixed paths in pinned images, so the same commit
+# built again, here or on another runner, gives the same bytes, which --reproduce checks against a published release. A
+# macOS build is not that independent: measured with qloudpulse-api-cli on one Mac, the same commit gave the same bytes
+# in the same folder with the same Xcode, which --twice checks, and different ones in another folder.
+#
+# With --publish this script builds nothing: it checks that the commit may be released and pushes the tag
+# qloudpulse-collect-<version>, which starts that workflow.
 set -euo pipefail
 
 usage() {
   cat <<'EOF'
-Usage: cli/collect/release.sh [--targets "<target> ..."] [--out <dir>] [--skip-tests] [--compare <SHA256SUMS> | --reproduce]
+Usage: cli/collect/release.sh [--targets "<target> ..."] [--out <dir>] [--skip-tests]
+                              [--twice | --compare <SHA256SUMS> | --reproduce]
        cli/collect/release.sh --bump [--bump-as breaking|feature|fix]
        cli/collect/release.sh --publish
        cli/collect/release.sh --finish <dir>
@@ -20,10 +25,15 @@ Usage: cli/collect/release.sh [--targets "<target> ..."] [--out <dir>] [--skip-t
   --targets     build only these targets (default: all six below)
   --out         where the files go (default: cli/collect/target/dist/<version>)
   --skip-tests  build without running cargo test first (the release workflow tests in a job of its own)
-  --compare     after building, compare each binary with its line in this SHA256SUMS, a file or an https URL: the
-                same commit built again has to give the same bytes (the release workflow builds every target twice)
+  --twice       build each target twice from nothing, in this folder with this CARGO_HOME, and compare the binaries: the
+                same commit has to give the same bytes. On a pull request the release workflow builds
+                aarch64-apple-darwin once, so this is how to check it before a release, on a Mac with Apple silicon:
+                --skip-tests --targets aarch64-apple-darwin --twice
+  --compare     after building, compare each binary with its line in this SHA256SUMS, a file or an https URL. Expect
+                a macOS binary to be the same only if both were built in the same folder with the same Xcode
   --reproduce   --compare with the SHA256SUMS of the published release of this version; HEAD has to be its tag
-                (git switch --detach qloudpulse-collect-<version>), and cli/collect/ unchanged
+                (git switch --detach qloudpulse-collect-<version>), and cli/collect/ unchanged. For the Linux
+                and Windows targets: do not expect a macOS binary built in another folder than GitHub's to match
   --bump        build nothing; raise the version for the next release. Claude Code (claude -p) reads what changed
                 since the newest release tag (the lines under Unreleased, the commits and the diff of cli/collect/ and
                 cli/stack/) and says whether it is breaking, a feature or a fix; the script works out the version from
@@ -81,10 +91,12 @@ SKIP_TESTS=0
 OUT=""
 COMPARE=""
 REPRODUCE=0
+TWICE=0
 RUST_IMAGE=${RUST_IMAGE:-rust:1.91.1-alpine@sha256:45c1c35cd364b8055e9e86f8ecd3e8c874b2dcb658d8a4f94b5d111aa0d651a2}
 WINDOWS_IMAGE=${WINDOWS_IMAGE:-rust:1.91.1-bookworm@sha256:c1e5f19e773b7878c3f7a805dd00a495e747acbdc76fb2337a4ebf0418896b33}
 LLVM_MINGW_IMAGE=${LLVM_MINGW_IMAGE:-mstorsjo/llvm-mingw:20261104@sha256:b2a697af8fc50c5cc56011143453d02168ccfcff635d12ca76a1c363f5f6b0c6}
-# The macOS builds use the Rust of the images, so a release built again on a Mac gives the same bytes.
+# The macOS builds use the Rust of the images. That alone does not make a release built again on a Mac give the
+# same bytes: it also takes the same folder and the same Xcode (see the top of this file).
 MACOS_TOOLCHAIN=${RUSTUP_TOOLCHAIN:-1.91.1}
 # Pinned by version, as the images are by digest: cargo auditable writes the dependency list into each binary, and
 # rust-audit-info reads it back to check that it is there.
@@ -105,6 +117,7 @@ while [ $# -gt 0 ]; do
     --out) OUT=${2:?--out needs a directory}; shift ;;
     --compare) COMPARE=${2:?--compare needs a SHA256SUMS file or URL}; shift ;;
     --reproduce) REPRODUCE=1 ;;
+    --twice) TWICE=1 ;;
     -h|--help) usage; exit 0 ;;
     *) echo "Unknown argument: $1" >&2; usage >&2; exit 2 ;;
   esac
@@ -158,10 +171,16 @@ case "$BUMP_AS" in
   *) fail "--bump-as takes breaking, feature or fix, not $BUMP_AS" ;;
 esac
 [ -z "$COMPARE" ] || [ $REPRODUCE -eq 0 ] || fail "--reproduce compares with the release; it takes no --compare"
+if [ $TWICE -eq 1 ]; then
+  [ $PUBLISH -eq 0 ] && [ $BUMP -eq 0 ] && [ -z "$FINISH" ] && [ $CHECK_CHANGELOG -eq 0 ] \
+    || fail "--twice builds; --publish, --bump, --finish and --check-changelog build nothing, so it goes with none of them"
+  [ -z "$COMPARE" ] && [ $REPRODUCE -eq 0 ] \
+    || fail "--twice compares two builds made here with each other; it takes no --compare or --reproduce"
+fi
 OUT=${OUT:-$CLI/target/dist/$VERSION}
 COMMIT=$(git -C "$ROOT" rev-parse HEAD)
 # What a binary's --version names (build.rs): the commit, marked when cli/collect/ has changes, and the commit's date in UTC.
-# Both come from git and not the clock, so the same commit gives the same binary.
+# Both come from git and not the clock, so they are the same whenever a commit is built.
 COMMIT_DATE=$(TZ=UTC git -C "$ROOT" log -1 --format=%cd --date=format-local:%Y-%m-%d "$COMMIT")
 MODIFIED=""
 # cli/stack is built in too (its sign-in), so a change there marks the binary as well.
@@ -286,22 +305,22 @@ write_sums() { # dir: the archives, the binary in each, the install scripts, the
   done
 }
 
-compare_sums() { # theirs ours: each binary built here against its line in theirs
-  local theirs=$1 ours=$2 t exe name want got differ=0
+compare_sums() { # theirs ours name: each binary built here against its line in theirs, called name in what is said
+  local theirs=$1 ours=$2 from=$3 t exe name want got differ=0
   for t in $TARGETS; do
     case "$t" in *-windows-*) exe=qloudpulse-collect.exe ;; *) exe=qloudpulse-collect ;; esac
     name="qloudpulse-collect-$VERSION-$t/$exe"
     want=$(awk -v f="$name" '$2 == f || $2 == "*" f { print $1 }' "$theirs")
     got=$(awk -v f="$name" '$2 == f { print $1 }' "$ours")
-    [ -n "$want" ] || fail "$COMPARE names no $name (releases up to 0.3.1 list their archives only)"
+    [ -n "$want" ] || fail "$from names no $name (releases up to 0.3.1 list their archives only)"
     if [ "$got" = "$want" ]; then
       echo "  the same:  $name  $got"
     else
-      echo "  DIFFERENT: $name  built here $got, $COMPARE has $want"
+      echo "  DIFFERENT: $name  built here $got, $from has $want"
       differ=1
     fi
   done
-  [ $differ -eq 0 ] || fail "the binaries built here are not the ones in $COMPARE"
+  [ $differ -eq 0 ] || fail "the binaries built here are not the ones in $from"
 }
 
 CHANGELOG="$CLI/CHANGELOG.md"
@@ -784,8 +803,6 @@ fi
 
 rm -rf "$OUT"
 mkdir -p "$OUT"
-BUILD="$OUT/.build"
-mkdir -p "$BUILD"
 
 # The builds read these from the environment; the Docker ones are passed them by name (docker run -e).
 export QLOUDPULSE_COMMIT="$COMMIT$MODIFIED" QLOUDPULSE_COMMIT_DATE="$COMMIT_DATE" CARGO_AUDITABLE_VERSION
@@ -946,14 +963,25 @@ EOF
 }
 
 build_macos() { # target
-  local t=$1
+  local t=$1 rust
   [ "$(uname -s)" = Darwin ] || fail "$t is built on macOS only"
+  command -v rustup >/dev/null || fail "$t is built with rustup's Rust $MACOS_TOOLCHAIN: install rustup (https://rustup.rs)"
   rustup toolchain list | grep -q "^$MACOS_TOOLCHAIN-" || rustup toolchain install "$MACOS_TOOLCHAIN" --profile minimal
   rustup +"$MACOS_TOOLCHAIN" target list --installed | grep -qx "$t" || rustup +"$MACOS_TOOLCHAIN" target add "$t"
   host_tool cargo-auditable "$CARGO_AUDITABLE_VERSION"
-  (cd "$CLI" && PATH="$TOOLS/bin:$PATH" RUSTUP_TOOLCHAIN="$MACOS_TOOLCHAIN" RUSTFLAGS="$REMAP" \
-    CARGO_TARGET_DIR="$CLI/target/release-build" cargo auditable build --release --locked --quiet --target "$t")
+  # The toolchain's own cargo and rustc, by path. Another Rust ahead of rustup's on PATH, such as Homebrew's, ignores
+  # RUSTUP_TOOLCHAIN, and with rustup run too the pinned cargo takes that rustc from PATH. No rustc wrapper: sccache
+  # would answer --twice's second build from its cache.
+  rust=$(rustup which --toolchain "$MACOS_TOOLCHAIN" rustc) || fail "rustup has no rustc for Rust $MACOS_TOOLCHAIN"
+  rust=$(dirname "$rust")
+  [ -x "$rust/cargo" ] || fail "Rust $MACOS_TOOLCHAIN has no cargo in $rust: rustup component add cargo --toolchain $MACOS_TOOLCHAIN"
+  (cd "$CLI" && PATH="$rust:$TOOLS/bin:$PATH" RUSTC="$rust/rustc" RUSTC_WRAPPER="" RUSTUP_TOOLCHAIN="$MACOS_TOOLCHAIN" \
+    RUSTFLAGS="$REMAP" CARGO_TARGET_DIR="$CLI/target/release-build" \
+    "$rust/cargo" auditable build --release --locked --quiet --target "$t")
   mkdir -p "$BUILD/$t"
+  # What the binary depends on besides its source and folder, printed beside it as the Docker builds' packages are.
+  printf '%s; %s; macOS SDK %s\n' "$("$rust/rustc" --version)" "$(/usr/bin/cc --version | sed -n 1p)" \
+    "$(/usr/bin/xcrun --show-sdk-version 2>/dev/null || echo unknown)" >"$BUILD/$t/packages"
   cp "$CLI/target/release-build/$t/release/qloudpulse-collect" "$BUILD/$t/qloudpulse-collect"
   case "$t" in
     "$(uname -m | sed 's/arm64/aarch64/')"-apple-darwin) "$BUILD/$t/qloudpulse-collect" --version >"$BUILD/$t/version" ;;
@@ -967,49 +995,76 @@ build_macos() { # target
   esac
 }
 
-for t in $TARGETS; do
-  say "Build $t"
-  case "$t" in
-    *-linux-musl) build_linux "$t" ;;
-    *-apple-darwin) build_macos "$t" ;;
-    x86_64-pc-windows-gnu) build_windows "$t" ;;
-    aarch64-pc-windows-gnullvm) build_windows_arm64 "$t" ;;
-  esac
-  case "$t" in *-windows-*) exe=qloudpulse-collect.exe ;; *) exe=qloudpulse-collect ;; esac
-  check_binary "$t" "$BUILD/$t/$exe"
-  [ "$(cat "$BUILD/$t/version")" = "qloudpulse-collect $LONG_VERSION" ] \
-    || fail "$t says $(cat "$BUILD/$t/version"), not qloudpulse-collect $LONG_VERSION"
-  if [ -s "$BUILD/$t/packages" ]; then
-    echo "  built with $(tr '\n' ' ' <"$BUILD/$t/packages")"
-  fi
-  chmod 755 "$BUILD/$t/$exe"
-  TZ=UTC touch -t "$STAMP" "$BUILD/$t/$exe"
-  # No user name, extended attributes or build time in the archive.
-  case "$t" in
-    *-windows-*)
-      (cd "$BUILD/$t" && TZ=UTC zip -q -X "$OUT/qloudpulse-collect-$VERSION-$t.zip" "$exe")
-      echo "  qloudpulse-collect-$VERSION-$t.zip"
-      ;;
-    *)
-      # gzip -n: tar -z would write the time of packing into the gzip header.
-      COPYFILE_DISABLE=1 tar -cf - $TAR_OWNER -C "$BUILD/$t" "$exe" | gzip -n >"$OUT/qloudpulse-collect-$VERSION-$t.tar.gz"
-      echo "  qloudpulse-collect-$VERSION-$t.tar.gz"
-      ;;
-  esac
-done
+build_targets() { # builds, checks and packs every target of $TARGETS into $OUT
+  local t exe
+  BUILD="$OUT/.build"
+  mkdir -p "$BUILD"
+  for t in $TARGETS; do
+    say "Build $t"
+    case "$t" in
+      *-linux-musl) build_linux "$t" ;;
+      *-apple-darwin) build_macos "$t" ;;
+      x86_64-pc-windows-gnu) build_windows "$t" ;;
+      aarch64-pc-windows-gnullvm) build_windows_arm64 "$t" ;;
+    esac
+    case "$t" in *-windows-*) exe=qloudpulse-collect.exe ;; *) exe=qloudpulse-collect ;; esac
+    check_binary "$t" "$BUILD/$t/$exe"
+    [ "$(cat "$BUILD/$t/version")" = "qloudpulse-collect $LONG_VERSION" ] \
+      || fail "$t says $(cat "$BUILD/$t/version"), not qloudpulse-collect $LONG_VERSION"
+    if [ -s "$BUILD/$t/packages" ]; then
+      echo "  built with $(tr '\n' ' ' <"$BUILD/$t/packages")"
+    fi
+    chmod 755 "$BUILD/$t/$exe"
+    TZ=UTC touch -t "$STAMP" "$BUILD/$t/$exe"
+    # No user name, extended attributes or build time in the archive.
+    case "$t" in
+      *-windows-*)
+        (cd "$BUILD/$t" && TZ=UTC zip -q -X "$OUT/qloudpulse-collect-$VERSION-$t.zip" "$exe")
+        echo "  qloudpulse-collect-$VERSION-$t.zip"
+        ;;
+      *)
+        # gzip -n: tar -z would write the time of packing into the gzip header.
+        COPYFILE_DISABLE=1 tar -cf - $TAR_OWNER -C "$BUILD/$t" "$exe" | gzip -n >"$OUT/qloudpulse-collect-$VERSION-$t.tar.gz"
+        echo "  qloudpulse-collect-$VERSION-$t.tar.gz"
+        ;;
+    esac
+  done
+  write_installers "$OUT"
+  write_assets "$OUT"
+  write_sums "$OUT"
+  rm -rf "$BUILD"
+}
 
-write_installers "$OUT"
-write_assets "$OUT"
-write_sums "$OUT"
-rm -rf "$BUILD"
+if [ $TWICE -eq 1 ]; then
+  # The same folder and CARGO_HOME for both, as a macOS binary depends on them, and nothing of the first build left for
+  # the second to take: the macOS builds keep theirs in target/release-build, the Docker ones in a container that is
+  # gone. The first build's files are kept until the two are the same, to look into when they are not.
+  say "The first of two builds"
+  rm -rf "$CLI/target/release-build"
+  build_targets
+  FIRST=$(mktemp -d "$CLI/target/first-build.XXXXXX")
+  mv "$OUT"/* "$FIRST"
+  say "The second, from nothing again"
+  rm -rf "$CLI/target/release-build"
+  build_targets
+  say "Compare the two builds"
+  (compare_sums "$FIRST/SHA256SUMS" "$OUT/SHA256SUMS" "the first build") \
+    || fail "the same commit gave different binaries; the first build's files are in $FIRST, the second's in $OUT"
+  rm -rf "$FIRST"
+else
+  build_targets
+fi
 
 if [ -n "$COMPARE" ]; then
   say "Compare with $COMPARE"
+  case "$TARGETS" in
+    *-apple-darwin*) echo "Note: expect a macOS binary to be the same only if it was built in the same folder with the same Xcode as here." ;;
+  esac
   case "$COMPARE" in
     https://*) curl -fsSL --proto '=https' -o "$OUT/.compare" "$COMPARE" || fail "could not download $COMPARE" ;;
     *) cp "$COMPARE" "$OUT/.compare" || fail "no $COMPARE" ;;
   esac
-  compare_sums "$OUT/.compare" "$OUT/SHA256SUMS"
+  compare_sums "$OUT/.compare" "$OUT/SHA256SUMS" "$COMPARE"
   rm -f "$OUT/.compare"
 fi
 write_notes "$OUT" "on a maintainer's machine, for trying only: no release is built here, and these files have no provenance"

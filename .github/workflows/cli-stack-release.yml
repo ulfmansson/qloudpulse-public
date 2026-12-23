@@ -9,7 +9,9 @@
 #
 # The tag is pushed by `cli/stack/release.sh --publish`, which checks first that the commit is origin/main. The same
 # targets are built on a pull request that changes the client, so a release never finds the build broken; nothing
-# is attested or published then. Every action is pinned by commit, every image (in cli/stack/release.sh) by digest.
+# is attested or published then. A release builds every target twice and compares the two; a pull request does so for
+# every target but aarch64-apple-darwin, which it builds once. Every action is pinned by commit, every image (in
+# cli/stack/release.sh) by digest.
 name: CLI release
 
 on:
@@ -123,7 +125,8 @@ jobs:
           path: ${{ runner.temp }}/dist/qloudpulse-stack-*
           if-no-files-found: error
           retention-days: 7
-      # This build's sums, which the Reproduce job's build of the same target has to match.
+      # This build's sums, which the Reproduce job's build of the same target has to match (a pull request builds
+      # aarch64-apple-darwin once, so there it has none).
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: sums-${{ matrix.target }}
@@ -203,10 +206,12 @@ jobs:
         run: qloudpulse-stack --version
 
   reproduce:
-    # Every target built a second time, on a runner of its own, has to give the same binary byte for byte: a release
-    # is reproducible (https://reproducible-builds.org), so anyone can build its tag and check the files they were
-    # given against SHA256SUMS (cli/stack/release.sh --reproduce). It builds at the same time as the Build job, not
-    # after it, and the Compare job holds the two side by side: nothing is signed or published until they agree.
+    # Every target built a second time, on a runner of its own, has to give the same binary byte for byte
+    # (https://reproducible-builds.org). For Linux and Windows, built at fixed paths in pinned images, anyone can then
+    # build the tag and check the files they were given against SHA256SUMS (cli/stack/release.sh --reproduce). A macOS
+    # binary can differ with the folder it is built in and the Xcode; the runners here share both, another Mac does not.
+    # It builds at the same time as the Build job, not after it, and the Compare job holds the two side by side:
+    # nothing is signed or published until all six agree. On a pull request aarch64-apple-darwin is not built again.
     name: Reproduce ${{ matrix.target }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
@@ -215,13 +220,24 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { target: x86_64-unknown-linux-musl, os: ubuntu-24.04 }
-          - { target: aarch64-unknown-linux-musl, os: ubuntu-24.04-arm }
-          - { target: aarch64-apple-darwin, os: macos-15 }
-          - { target: x86_64-apple-darwin, os: macos-15-intel }
-          - { target: x86_64-pc-windows-gnu, os: ubuntu-24.04 }
-          - { target: aarch64-pc-windows-gnullvm, os: ubuntu-24.04 }
+        # A pull request leaves out aarch64-apple-darwin, every other event builds all six: GitHub runs at most
+        # five macOS jobs at a time, and this job has waited 15 minutes for a macos-15 runner and been cancelled. The
+        # list is worked out here, since a job's own if cannot read matrix; any event but pull_request gets the second.
+        include: >-
+          ${{ fromJSON(github.event_name == 'pull_request' && '[
+          {"target": "x86_64-unknown-linux-musl", "os": "ubuntu-24.04"},
+          {"target": "aarch64-unknown-linux-musl", "os": "ubuntu-24.04-arm"},
+          {"target": "x86_64-apple-darwin", "os": "macos-15-intel"},
+          {"target": "x86_64-pc-windows-gnu", "os": "ubuntu-24.04"},
+          {"target": "aarch64-pc-windows-gnullvm", "os": "ubuntu-24.04"}
+          ]' || '[
+          {"target": "x86_64-unknown-linux-musl", "os": "ubuntu-24.04"},
+          {"target": "aarch64-unknown-linux-musl", "os": "ubuntu-24.04-arm"},
+          {"target": "aarch64-apple-darwin", "os": "macos-15"},
+          {"target": "x86_64-apple-darwin", "os": "macos-15-intel"},
+          {"target": "x86_64-pc-windows-gnu", "os": "ubuntu-24.04"},
+          {"target": "aarch64-pc-windows-gnullvm", "os": "ubuntu-24.04"}
+          ]') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -245,7 +261,8 @@ jobs:
 
   compare:
     # Each binary from the Build job against the same target's from the Reproduce job, by its line in SHA256SUMS, as
-    # cli/stack/release.sh --compare does: the binaries are compared, not the archives they are packed in.
+    # cli/stack/release.sh --compare does: the binaries are compared, not the archives they are packed in. Every target
+    # has to be there twice; only on a pull request may aarch64-apple-darwin have been built once.
     name: Compare the two builds
     needs: [build, reproduce]
     runs-on: ubuntu-24.04
@@ -265,9 +282,19 @@ jobs:
           # The binary's line ends in -<target>/<exe>: qloudpulse-stack-<version>-<target>/<exe>.
           binary='{ e = "-" t "/" exe; if (substr($2, length($2) - length(e) + 1) == e) print $1 }'
           differ=0 n=0
+          # The one target a pull request builds once. Empty on every other event, so a tag compares all of them.
+          once=""
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            once=aarch64-apple-darwin
+            [ -f "$RUNNER_TEMP/first/sums-$once/SHA256SUMS" ] || { echo "::error::the Build job has no SHA256SUMS for $once"; exit 1; }
+          fi
           for first in "$RUNNER_TEMP"/first/sums-*/SHA256SUMS; do
             t=${first%/SHA256SUMS}; t=${t##*/sums-}
             again=$RUNNER_TEMP/again/reproduced-sums-$t/SHA256SUMS
+            if [ "$t" = "$once" ] && [ ! -f "$again" ]; then
+              echo "::notice::NOT COMPARED: $t was built once, as this is a pull request; a release builds it twice"
+              continue
+            fi
             [ -f "$again" ] || { echo "::error::the Reproduce job has no SHA256SUMS for $t"; exit 1; }
             case "$t" in *-windows-*) exe=qloudpulse-stack.exe ;; *) exe=qloudpulse-stack ;; esac
             want=$(awk -v t="$t" -v exe="$exe" "$binary" "$first")
@@ -281,9 +308,9 @@ jobs:
             fi
             n=$((n + 1))
           done
-          # Every target of one job in the other: the loop above went through Build's, and as many came from Reproduce.
+          # Every target of one job in the other: the loop above compared Build's, and as many came from Reproduce.
           reproduced=$(find "$RUNNER_TEMP/again" -name SHA256SUMS | wc -l)
-          [ "$n" -gt 0 ] && [ "$n" -eq "$reproduced" ] || { echo "::error::$n targets from Build, $reproduced from Reproduce"; exit 1; }
+          [ "$n" -gt 0 ] && [ "$n" -eq "$reproduced" ] || { echo "::error::$n targets of Build compared, $reproduced from Reproduce"; exit 1; }
           exit "$differ"
 
   sbom:
