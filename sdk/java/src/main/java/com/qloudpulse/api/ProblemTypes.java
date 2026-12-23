@@ -90,7 +90,7 @@ public final class ProblemTypes {
     /** 403 Not one company: In work: it is for sign-in to the cost MCP server from an AI app, which is not available yet. The sign-in names no company, or more than one. A read is for one company. */
     public static final String NOT_ONE_COMPANY = "https://qloudpulse.com/api-reference.html#problem-not-one-company";
 
-    /** 403 Sign-in from AI apps is off: In work: it is for sign-in to the cost MCP server from an AI app, which is not available yet. The person's company has not turned sign-in from AI apps on. */
+    /** 403 Sign-in from AI apps is off: In work: it is for sign-in to the cost MCP server from an AI app, which is not available yet. Sign-in from AI apps is off for the person's company. */
     public static final String AI_APP_SIGN_IN_OFF = "https://qloudpulse.com/api-reference.html#problem-ai-app-sign-in-off";
 
     /** 403 Single sign-on required: In work: it is for sign-in to the cost MCP server from an AI app, which is not available yet. The person's company requires single sign-on, and the person signed in another way. */
@@ -135,7 +135,7 @@ public final class ProblemTypes {
     /** 422 Statement too large: More accounts, services and tag values than a read takes. Ask for fewer months. */
     public static final String STATEMENT_TOO_LARGE = "https://qloudpulse.com/api-reference.html#problem-statement-too-large";
 
-    /** 404 Connections not kept here: This install keeps no connections that the API can read, as an on-prem install without offline collection does not. */
+    /** 404 Connections not kept here: This install keeps no connections that the API can read, as a self-hosted install without offline collection does not. */
     public static final String CONNECTIONS_NOT_KEPT_HERE = "https://qloudpulse.com/api-reference.html#problem-connections-not-kept-here";
 
     /** 503 Connections unavailable: Your connections could not be read just now. Ask again in a minute. */
