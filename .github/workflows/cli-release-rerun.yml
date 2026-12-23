@@ -1,0 +1,53 @@
+# Re-runs what GitHub had no runner for in a pull request's run of a command-line client's release workflow
+# (cli-{api,collect,stack,term}-release.yml, all four named "CLI release"). A macOS job that gets no runner for 15
+# minutes is cancelled and turns the pull request red, with nothing wrong in it. scripts/cli-release-rerun.sh decides,
+# and its first lines say when it re-runs: never when a job really failed, never a run that a person or a newer push
+# cancelled, never a tag's run, and three attempts at most.
+#
+# The job stays until the last attempt is over, waits included, because GitHub starts no workflow for what a
+# GITHUB_TOKEN did: the end of a re-run made here may not start this workflow again. What it did is on its summary page.
+#
+# workflow_run takes this file and the script from main, whatever the pull request changed. The job has a token that
+# can write to Actions, so nothing of the pull request is checked out or run here, and the run's id is all it is given.
+name: CLI release re-run
+
+on:
+  workflow_run:
+    workflows: [CLI release]
+    types: [completed]
+
+# Nothing by default; the job asks for what it needs.
+permissions: {}
+
+# One at a time for a run: if a re-run does start this again, that one waits, and then finds nothing left to do.
+concurrency:
+  group: cli-release-rerun-${{ github.event.workflow_run.id }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  rerun:
+    name: Re-run jobs without a runner
+    # The script checks both again. Here they keep a runner from starting for every run that needs nothing.
+    if: github.event.workflow_run.event == 'pull_request' && github.event.workflow_run.conclusion == 'failure'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 330 # under six hours, when the token ends: 75 minutes of waiting, and two more attempts
+    permissions:
+      actions: write # to re-run the jobs
+      checks: read # the annotation that says no runner took a job
+      contents: read # scripts/cli-release-rerun.sh, from main
+      pull-requests: read # whether the run's commit is still the pull request's newest
+    steps:
+      # main's commit: for workflow_run, github.sha is the default branch's, never the pull request's.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Look at the run, and re-run it if no runner was the only trouble
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+        run: scripts/cli-release-rerun.sh "$RUN_ID"
