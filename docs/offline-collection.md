@@ -212,6 +212,10 @@ delivered, never raw snapshots.
 A delivery that fails is retried at the next `run` cycle; the bundle stays in the output directory until every
 configured target has it, and retention never deletes an undelivered bundle.
 
+A bundle is named by its source and its hour. When the client collects an hour again, since more can be read than
+when it packed that hour ([Every hour](collect.md#every-hour)), the new bundle takes the first one's place and every
+target is sent it again: S3 gets the object anew, the command runs again, and qloudpulse decides whether it takes it.
+
 qloudpulse **keeps at most one bundle per source: the newest it has ingested**. Each bundle is deleted once a newer one
 from the same source has been ingested; the newest stays so it can be replayed again after a late, older bundle, which
 keeps the latest figures (such as the month projection) current. One that fails ingest is kept at most 7 days for a
@@ -228,6 +232,10 @@ retry and then deleted. What stays is the data in the reports, not the files.
   report says which client version adds it.
 - Each bundle is processed as of its own window, once per window, so a late bundle fills in a missed hour. A bundle
   more than 13 days old is refused at upload: qloudpulse keeps hourly data for 14 days.
+- A second bundle of a window it already has is taken when it holds more than qloudpulse has of that window: an
+  account, a collector's file, or fewer failures with every account and file the earlier ones had. It is processed
+  over the first, and what it lacks stays. Any other second bundle is answered 409, and so is every second bundle by
+  a qloudpulse from before this. The client counts a 409 as delivered and does not send that bundle again.
 - An AWS account is either connected live or fed by bundles, never both. A company may run several clients, each with
   its own `source_id`, but an account belongs to exactly one source, and CUR comes only from the payer's source.
 - The current and the previous major schema are accepted for at least 6 months.

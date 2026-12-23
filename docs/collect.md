@@ -502,10 +502,32 @@ qloudpulse shows when `run` runs next, and a `run --once` as a single run with n
 
 - **At the start** it collects the hour that just ended, so you need not wait for the next 5 past. Started before 5
   past (`[run] minute`), it waits for that minute first: until then AWS may not have the whole hour.
-- **No hour is collected twice.** When the bundle of that hour is already in `output_dir`, or was the last one packed
-  and has been delivered and deleted since (`output_dir/.last-packed` names it), as after a restart within the hour,
-  `run` collects nothing and only delivers what is still owed. With `--every 6h` the cycle at the start is the only
-  one off the 6-hour grid.
+- **No hour is collected twice while nothing changes.** When the bundle of that hour is already in `output_dir`, or
+  was the last one packed and has been delivered and deleted since (`output_dir/.last-packed` names it), as after a
+  restart within the hour, `run` collects nothing and only delivers what is still owed. With `--every 6h` the cycle at
+  the start is the only one off the 6-hour grid.
+- **An hour is collected once more when more can be read in the middle of it.** `output_dir/.last-packed` also holds
+  how each account stood when the hour was packed: the role it was read through, whether that role worked, and the
+  reads it was refused. While `run` waits for its next cycle it looks at the config file every minute, and `run` that
+  starts again within the hour looks too. It collects the last full hour again, at once, when:
+  - an account is read that was not, such as one added to the file or let in from the local UI;
+  - a role works that did not, as **Check access** in the UI then saw, or the account is read through another role;
+  - a role is refused fewer reads than it was, as a `collect` since then saw.
+
+  The new bundle takes the first one's place under the same name and is sent to every delivery target again. One change
+  is one more collection, whatever it could read and whatever became of its bundle; an account fewer, or a role that
+  does worse, is none. Only the hour packed last is collected again: when the last full hour has no bundle yet, as
+  hours into a wait with `--every 6h`, the change waits for the next cycle. So does a change made on the web, which
+  the client learns of before its next cycle. The daily part is not read a second time for it: see
+  [The daily part](#the-daily-part).
+- **What qloudpulse does with the second bundle of an hour.** It takes it when it holds more than qloudpulse has of
+  that hour: another account, another collector's file, or fewer failures with nothing missing. What the second
+  bundle lacks stays as the first left it. Otherwise it answers 409, as a qloudpulse from before this does to every
+  second bundle, such as a self-hosted one that is not updated yet. The client then logs `not taken`, with "qloudpulse
+  already has this hour and took nothing more from this bundle", counts the bundle as delivered and does not send it
+  again: the change counts from the next hour.
+- **`run --once` collects the last full hour each time it is run**, also one it has packed before, and sends it. Run
+  twice in an hour with nothing changed, its second bundle is not taken.
 - **On a laptop that sleeps**, a cycle that came due meanwhile starts within a minute after it wakes. It collects the
   last full hour before that; the hours slept through are not made up for.
 - **The bill and what goes with it are read once a day**, also when the machine slept at that hour: see
@@ -559,6 +581,10 @@ the day and whether it is done.
   that ended without a daily part is not made up for before the next `daily_hour`.
 - **To read it again the same day**, such as after you changed a role, delete `output_dir/.last-daily`: the next cycle
   that collects reads it, at the price of the query.
+- **An hour that is collected again does not read it again**, since the day has had it. An account that is read for
+  the first time in the middle of a day gets its hourly reads at once. The inventory of its resources on the bill is
+  made from the bill's rows, so it comes with the next day's daily part, or the same day after you delete
+  `.last-daily`.
 - **`run --once` needs `output_dir` to last** to know what the day has had. With nothing there from an earlier run, as in
   a CronJob whose pod has no volume, it reads the daily part only in the hour `daily_hour`: it would pay for the bill
   every hour otherwise. `run` in a pod without a volume reads it again each time the pod is replaced.

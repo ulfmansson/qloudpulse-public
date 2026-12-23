@@ -24,6 +24,7 @@ pub mod derive;
 pub mod encrypt;
 pub mod identifiers;
 pub mod log;
+pub mod packed;
 pub mod paths;
 pub mod policy;
 pub mod private;

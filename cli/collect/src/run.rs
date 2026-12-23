@@ -13,6 +13,7 @@ use crate::daily;
 use crate::deliver::Deliverer;
 use crate::identifiers::hide_arn_emails;
 use crate::log;
+use crate::packed;
 use crate::pseudonym::Pseudonymizer;
 use crate::record::Record;
 use crate::snapshot::{Snapshot, SnapshotMeta};
@@ -22,10 +23,6 @@ use crate::window::{HOUR, trunc_hour, utc_hour};
 use anyhow::{Context, Result};
 use jiff::{SignedDuration, Timestamp};
 use std::path::{Path, PathBuf};
-
-/// In `output_dir`: the file name of the last bundle a cycle packed. Delivery may delete the bundle itself
-/// (`[run] delete_delivered`), and a `run` that starts again within the hour must still know its window is done.
-const LAST_PACKED: &str = ".last-packed";
 
 pub struct Client {
     pub config: Config,
@@ -154,10 +151,10 @@ impl std::fmt::Display for Phase {
 /// What a turn of the `run` loop did.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Turn {
-    /// Collected and packed this bundle.
+    /// Collected and packed this bundle: for the first time, or again since more is read now ([`packed::again`]).
     Packed(PathBuf),
-    /// The window's bundle was packed already (this process started again within the hour): nothing was collected.
-    /// Deliveries still owed were tried. The bundle may be gone, delivered and deleted.
+    /// The window's bundle was packed already (this process started again within the hour) and nothing more is read
+    /// now: nothing was collected. Deliveries still owed were tried. The bundle may be gone, delivered and deleted.
     AlreadyCollected(PathBuf),
 }
 
@@ -952,7 +949,7 @@ impl Client {
     /// With nothing in `output_dir` from an earlier cycle, the daily parts are read in their own hour alone: a CronJob
     /// whose pod has no volume starts like that every hour, and would pay for the bill each time.
     pub fn cycle(&self, now: Timestamp) -> Result<PathBuf> {
-        let earlier = daily::known(&self.config) || self.config.output_dir.join(LAST_PACKED).exists();
+        let earlier = daily::known(&self.config) || packed::known(&self.config);
         let hour = earlier || self.in_daily_hour(now);
         self.cycle_with(now, hour && daily::due(&self.config, now))
     }
@@ -978,6 +975,8 @@ impl Client {
         let bundle = self
             .pack(&snapshot, false)
             .with_context(|| format!("raw snapshot kept in {}", snapshot.dir.display()))?;
+        // An hour packed again has another bundle under the same name: no target has this one.
+        self.deliverer().forget(&bundle)?;
         // Before delivering, which may delete the bundle.
         self.mark_packed(&bundle)?;
         let missing = self.missing().lines();
@@ -1021,40 +1020,38 @@ impl Client {
             .join(bundle::file_name(&self.config.source_id, &Window::last_full_hour(now)))
     }
 
-    /// Notes `bundle` as the last one packed (see [`LAST_PACKED`]).
+    /// Notes `bundle` as the last one packed, with how the accounts stand ([`crate::packed`]).
     pub fn mark_packed(&self, bundle: &Path) -> Result<()> {
-        let name = bundle.file_name().context("a bundle path ends in a file name")?;
-        let mark = self.config.output_dir.join(LAST_PACKED);
-        crate::private::write(&mark, name.as_encoded_bytes()).with_context(|| format!("writing {}", mark.display()))
+        packed::save(&self.config, bundle)
     }
 
     /// Whether `bundle` was packed already: it is in the output directory (as its plaintext, or with `[encrypt]` as
     /// its `.jwe` alone), or it is the last one packed, delivered and deleted since.
     pub fn already_packed(&self, bundle: &Path) -> bool {
-        bundle::exists(bundle)
-            || bundle.file_name().is_some_and(|name| {
-                std::fs::read(self.config.output_dir.join(LAST_PACKED)).is_ok_and(|m| m == name.as_encoded_bytes())
-            })
+        bundle::exists(bundle) || packed::is_last(&self.config, bundle)
     }
 
     /// A cycle of the `run` loop, with the daily parts when the day's are not read yet ([`crate::daily`]), unless the
     /// window's bundle was packed already. A process that starts again within the hour (a pod that restarts) then
     /// collects nothing a second time, even when the bundle was delivered and deleted meanwhile; it still delivers
     /// what is owed.
+    ///
+    /// A packed window is collected once more when more is read now than when it was packed ([`packed::again`]): an
+    /// account that was not read then, or a role that does better. The new bundle takes the first one's place and
+    /// is delivered as any other. The daily parts are read with it only when the day's are not read yet, as in any
+    /// cycle: never a second time.
     pub fn turn(&self, now: Timestamp) -> Result<Turn> {
         let path = self.bundle_path(now);
-        if !self.already_packed(&path) {
-            return self.cycle_with(now, daily::due(&self.config, now)).map(Turn::Packed);
+        let window = ("window", Window::last_full_hour(now).label());
+        if self.already_packed(&path) {
+            let Some((_, why)) = packed::again(&self.config, &path) else {
+                log::info("already collected", &[window, ("bundle", path.display().to_string())]);
+                self.deliver_pending()?;
+                return Ok(Turn::AlreadyCollected(path));
+            };
+            log::info("collecting the hour again", &[window, ("why", why)]);
         }
-        log::info(
-            "already collected",
-            &[
-                ("window", Window::last_full_hour(now).label()),
-                ("bundle", path.display().to_string()),
-            ],
-        );
-        self.deliver_pending()?;
-        Ok(Turn::AlreadyCollected(path))
+        self.cycle_with(now, daily::due(&self.config, now)).map(Turn::Packed)
     }
 
     /// Takes the config at `path` when its text is another than the one this client runs on.
@@ -1081,11 +1078,15 @@ impl Client {
     /// Before each cycle after the first the config at `path` is synced with qloudpulse
     /// ([`crate::source_setup`]), and read again when it changed, whoever changed it; one that no longer loads keeps
     /// the last good one running.
+    ///
+    /// While it waits it watches for more to read in the hour it packed last ([`Watch`]), and then runs a cycle at
+    /// once, which collects that hour again ([`Client::turn`]).
     pub fn run_until_stopped(mut self, path: &Path, every: Option<u32>) {
         let stop = &crate::stop::STOP;
         let mut last = None;
+        let mut watch = Watch::new(path);
         while stop.asked().is_none() {
-            if wait_until_due(stop, last, self.schedule(), |_| ()) {
+            if wait_until_due(stop, last, self.schedule(), &mut watch, |_| ()) {
                 break;
             }
             // The window is the last full hour before this moment, however long the sync takes.
@@ -1099,6 +1100,7 @@ impl Client {
             if let Err(e) = self.turn(started) {
                 log::error("cycle failed", &[("error", format!("{e:#}"))]);
             }
+            watch.tried(&self.config, started);
             self.tell_access();
             // The config the next wait runs on is this one: it is read again only after that wait.
             if stop.asked().is_none() {
@@ -1167,8 +1169,65 @@ pub fn next_run(now: Timestamp, every_hours: u32, minute: u32) -> Timestamp {
 /// How long the `run` loop waits at most before it reads the clock again.
 const CLOCK_STEP: SignedDuration = SignedDuration::from_mins(1);
 
+/// What the `run` loop watches for while it waits: more to read in the hour it packed last ([`packed::again`]), by
+/// the config as it is on disk, which the loop itself reads only before a cycle. Someone has let it read another
+/// account, in the file or in the local UI, or a check has seen a role work that did not.
+///
+/// It says so once for each such state of things. A cycle that fails leaves the reason standing, and must not start
+/// again at every look: neither the cycle the watch asked for, nor one the loop ran by itself ([`Watch::tried`]).
+pub(crate) struct Watch {
+    config: PathBuf,
+    /// How the accounts stood when the hour was last found worth collecting again.
+    asked: Option<packed::Held>,
+}
+
+impl Watch {
+    pub(crate) fn new(config: &Path) -> Watch {
+        Watch {
+            config: config.to_path_buf(),
+            asked: None,
+        }
+    }
+
+    /// When the loop's wait ends, seen at `now`: at the start of the cycle after the one at `last`, or now when
+    /// there is more to read in the hour packed last. Before a run's first cycle there is nothing to watch.
+    pub(crate) fn next(&mut self, now: Timestamp, last: Option<Timestamp>, schedule: Schedule) -> Timestamp {
+        match last.is_some() && self.again(now) {
+            true => now,
+            false => schedule.next(now, last),
+        }
+    }
+
+    /// Whether to collect the last full hour before `now` again. A config that does not load says nothing.
+    pub(crate) fn again(&mut self, now: Timestamp) -> bool {
+        let Ok((config, _)) = Config::load(&self.config) else {
+            return false;
+        };
+        match Self::more(&config, now) {
+            Some(held) if self.asked.as_ref() != Some(&held) => {
+                self.asked = Some(held);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Notes that a cycle of `config` that started at `now` has ended: what is left to read in its hour, as after
+    /// a cycle that failed, was tried and is not asked for again.
+    pub(crate) fn tried(&mut self, config: &Config, now: Timestamp) {
+        self.asked = Self::more(config, now);
+    }
+
+    /// How the accounts of `config` stand, when that is better than when the last full hour before `now` was packed.
+    fn more(config: &Config, now: Timestamp) -> Option<packed::Held> {
+        let name = bundle::file_name(&config.source_id, &Window::last_full_hour(now));
+        Some(packed::again(config, &config.output_dir.join(name))?.0)
+    }
+}
+
 /// Waits until the `run` loop's next cycle is [`due`], and logs and tells `waiting` when that is, unless it is now.
-/// True when a stop was asked meanwhile, which ends the wait at once.
+/// True when a stop was asked meanwhile, which ends the wait at once. After a first cycle the wait also ends, as if
+/// the cycle were due, once `watch` finds more to read in the hour packed last.
 ///
 /// The time is read from the system's clock at least every [`CLOCK_STEP`]: the clock a sleep is timed by stands still
 /// while a laptop sleeps (on macOS and Linux), so one long sleep would end as much too late as the laptop slept. A
@@ -1177,12 +1236,13 @@ pub(crate) fn wait_until_due(
     stop: &Stop,
     last: Option<Timestamp>,
     schedule: Schedule,
+    watch: &mut Watch,
     mut waiting: impl FnMut(Timestamp),
 ) -> bool {
     wait_by(
         Timestamp::now,
         |step| stop.sleep(step),
-        |now| schedule.next(now, last),
+        |now| watch.next(now, last, schedule),
         |next| {
             waiting(next);
             log::info("waiting", &[("next", next.to_string())]);
@@ -1195,7 +1255,7 @@ pub(crate) fn wait_until_due(
 fn wait_by(
     clock: impl Fn() -> Timestamp,
     mut sleep: impl FnMut(std::time::Duration) -> bool,
-    next: impl Fn(Timestamp) -> Timestamp,
+    mut next: impl FnMut(Timestamp) -> Timestamp,
     mut waiting: impl FnMut(Timestamp),
 ) -> bool {
     let mut told = None;
@@ -1374,7 +1434,8 @@ mod tests {
                 every_hours: 1,
                 minute: 5,
             };
-            assert!(wait_until_due(&stop, Some(last), schedule, |_| waits += 1));
+            let mut watch = Watch::new(Path::new("no-such-config.toml"));
+            assert!(wait_until_due(&stop, Some(last), schedule, &mut watch, |_| waits += 1));
             assert_eq!(waits, 1);
         });
         assert!(begun.elapsed() < Duration::from_secs(30));
@@ -1490,7 +1551,10 @@ mod tests {
         std::fs::write(&bundle, b"packed at 17:27").unwrap();
         client.mark_packed(&bundle).unwrap();
         #[cfg(unix)]
-        assert_eq!(crate::private::mode(&client.config.output_dir.join(LAST_PACKED)), 0o600);
+        assert_eq!(
+            crate::private::mode(&client.config.output_dir.join(packed::FILE)),
+            0o600
+        );
         std::fs::remove_file(&bundle).unwrap();
         let now = at("2026-11-26T17:40:00Z");
         assert_eq!(client.turn(now).unwrap(), Turn::AlreadyCollected(bundle.clone()));

@@ -204,6 +204,9 @@ pub fn progress_page(endpoint: &str) -> Result<String> {
     Ok(format!("{}{PROGRESS_PAGE}", login::origin(endpoint)?))
 }
 
+/// How the answer starts when qloudpulse kept nothing of a bundle (409).
+pub const HAS_HOUR: &str = "qloudpulse already has this hour";
+
 pub fn request(target: &QloudpulseTarget, token: &str, name: &str, bytes: &[u8]) -> Result<HttpRequest> {
     let endpoint = target.endpoint.trim_end_matches('/');
     send::check_endpoint(endpoint)?;
@@ -246,7 +249,12 @@ pub fn upload_with(
                 .unwrap_or_default();
             Ok(format!("{name} accepted, reference {reference}{follow}"))
         }
-        409 => Ok(format!("{name} was already delivered{follow}")),
+        // Not an error, and not sent again: qloudpulse has this very bundle, or one of the hour that holds as much.
+        // It takes a second bundle of an hour only when that one holds more, and an older qloudpulse takes none.
+        409 => Ok(format!(
+            "{name}: {HAS_HOUR} and took nothing more from this bundle; if it was read after a change, such as \
+             another account, the change counts from the next hour{follow}"
+        )),
         // A member's own token: the bundle waits for an admin to confirm it. Not delivered yet, so it is sent
         // again at the next cycle, as are the hours after it, which qloudpulse refuses (403) until then.
         202 => {
@@ -326,7 +334,13 @@ mod tests {
             sent.headers
                 .contains(&("authorization".into(), format!("Bearer {TOKEN}")))
         );
-        assert!(upload_with(&Answer(409, "", Mutex::new(vec![])), &target(), TOKEN, "b.tgz", b"x").is_ok());
+        let again = upload_with(&Answer(409, "", Mutex::new(vec![])), &target(), TOKEN, "b.tgz", b"x").unwrap();
+        assert_eq!(
+            again,
+            "b.tgz: qloudpulse already has this hour and took nothing more from this bundle; if it was read after a \
+             change, such as another account, the change counts from the next hour; follow it at \
+             https://api.example.test/account/aws#aws-offline"
+        );
         assert!(
             upload_with(
                 &Answer(422, "bad schema", Mutex::new(vec![])),
