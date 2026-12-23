@@ -9,7 +9,8 @@
 mod accounts;
 mod diff;
 mod pages;
-mod rules;
+// For the bill's tests (collect/cur.rs), which check that the preview shows what `pack` writes.
+pub(crate) mod rules;
 mod server;
 mod setup_form;
 mod state;

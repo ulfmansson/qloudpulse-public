@@ -241,6 +241,8 @@ pub struct CurConfig {
     pub external_id: Option<String>,
     #[serde(default = "default_region")]
     pub region: String,
+    /// The Athena workgroup, Glue database and table, as they are named in AWS. The bundle names them
+    /// [`CUR_WORKGROUP`], [`CUR_DATABASE`] and [`CUR_TABLE`] whatever these say.
     #[serde(default = "default_workgroup")]
     pub workgroup: String,
     #[serde(default = "default_database")]
@@ -458,14 +460,20 @@ fn default_region() -> String {
 fn yes() -> bool {
     true
 }
+/// The bill's Athena workgroup, Glue database and table as qloudpulse's setup makes them in a payer account: `[cur]`'s
+/// defaults, and what every bundle names them, whatever they are called in AWS ([`crate::bill_names`]).
+pub const CUR_WORKGROUP: &str = "qloudpulse-cost";
+pub const CUR_DATABASE: &str = "qloudpulse_cur";
+pub const CUR_TABLE: &str = "cur2";
+
 fn default_workgroup() -> String {
-    "qloudpulse-cost".into()
+    CUR_WORKGROUP.into()
 }
 fn default_database() -> String {
-    "qloudpulse_cur".into()
+    CUR_DATABASE.into()
 }
 fn default_table() -> String {
-    "cur2".into()
+    CUR_TABLE.into()
 }
 fn default_key_file() -> PathBuf {
     "qloudpulse-collect.key".into()
@@ -842,6 +850,8 @@ encrypt = []        # e.g. ["Owner"]: sent encrypted; whoever has the view token
 # The bill: CUR 2.0 through Athena in the payer account, once a day ([run] daily_hour). Only query results are
 # recorded, never the CUR files. The role needs Athena on the workgroup, Glue on the database and table, read on the
 # CUR export bucket and write on the workgroup's results location.
+# workgroup, database and table may be your own: AWS is asked with them, and the bundle names them as below, which is
+# what qloudpulse asks for, so your names stay on this machine.
 # [cur]
 # account = "111122223333"
 # role_arn = "arn:aws:iam::111122223333:role/qloudpulse-collect-bill"
