@@ -1,6 +1,7 @@
 //! `run` and `run --ui` through the binary, against an AWS on 127.0.0.1 that refuses the one role: exit status 1
 //! before the loop, though the hour's bundle is there already. And with the role, the loop starts and SIGTERM ends it
-//! with 0. Before that, the setup is synced with a qloudpulse on 127.0.0.1.
+//! with 0. Before that, the setup is synced with a qloudpulse on 127.0.0.1, which is told after a cycle when the next
+//! one starts.
 #![cfg(unix)]
 
 use std::io::{BufRead, BufReader, Read, Write};
@@ -110,6 +111,7 @@ fn web(member: Option<&'static str>) -> (String, Arc<Mutex<Vec<String>>>) {
                     let answer = serde_json::json!({"setup": setup, "changes": changes, "replaced": [], "url": ""});
                     respond(&mut reader, 200, &answer.to_string());
                 }
+                _ if path == "/v1/collect-source-schedule" => respond(&mut reader, 204, ""),
                 _ => respond(&mut reader, 404, "{}"),
             }
         }
@@ -293,6 +295,90 @@ fn the_setup_is_synced_before_the_access_is_checked() {
             }
         }
     }
+}
+
+/// What qloudpulse was told of the next run, in the order it was told.
+#[cfg(feature = "upload")]
+fn schedules(asked: &Mutex<Vec<String>>) -> Vec<serde_json::Value> {
+    asked
+        .lock()
+        .unwrap()
+        .iter()
+        .filter_map(|l| l.strip_prefix("/v1/collect-source-schedule "))
+        .map(|body| serde_json::from_str(body).unwrap())
+        .collect()
+}
+
+/// The config of [`client`] in `root`, uploading to the qloudpulse at `web`, with `more` before it.
+#[cfg(feature = "upload")]
+fn uploading(root: &Path, web: &str, more: &str) {
+    let config = root.join("qloudpulse-collect.toml");
+    let text = std::fs::read_to_string(&config).unwrap();
+    std::fs::write(
+        &config,
+        format!("{text}{more}[deliver.qloudpulse]\nendpoint = \"{web}\"\n"),
+    )
+    .unwrap();
+}
+
+#[cfg(feature = "upload")]
+#[test]
+fn qloudpulse_is_told_when_the_next_run_starts_and_run_once_that_none_is_scheduled() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let (web, asked) = web(None);
+    let aws = aws(false);
+    let token = "qpev_acme.0a1b2c3d.abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQ";
+    // The loop, at the start of each hour so its first cycle is now: the start it waits for next.
+    let mut run = client(&root, &aws);
+    uploading(&root, &web, "[run]\nminute = 0\n");
+    let log = root.join("run.log");
+    let before = jiff::Timestamp::now();
+    let mut running = run
+        .env("QLOUDPULSE_TOKEN", token)
+        .arg("run")
+        .stderr(std::fs::File::create(&log).unwrap())
+        .spawn()
+        .unwrap();
+    let begun = std::time::Instant::now();
+    while schedules(&asked).is_empty() && begun.elapsed() < Duration::from_secs(60) {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let kill = Command::new("kill")
+        .args(["-TERM", &running.id().to_string()])
+        .status()
+        .unwrap();
+    assert!(kill.success());
+    let status = running.wait().unwrap();
+    let said = std::fs::read_to_string(&log).unwrap();
+    assert_eq!(status.code(), Some(0), "{said}");
+    let told = schedules(&asked);
+    assert_eq!(told.len(), 1, "after the cycle, not on the stop: {told:?} {said}");
+    let next: jiff::Timestamp = told[0]["nextRun"].as_str().unwrap().parse().unwrap();
+    assert_eq!(next.as_second() % 3600, 0, "on the hour: {next}");
+    assert!(
+        next > before && next <= jiff::Timestamp::now() + jiff::SignedDuration::from_hours(1),
+        "{next}"
+    );
+    assert_eq!(
+        told[0],
+        serde_json::json!({"provider": "aws", "sourceId": "main", "nextRun": told[0]["nextRun"], "everyHours": 1})
+    );
+    // `run --once`: whatever starts it again is not known to it.
+    asked.lock().unwrap().clear();
+    let mut once = client(&root, &aws);
+    uploading(&root, &web, "");
+    let Output { stderr, .. } = once
+        .env("QLOUDPULSE_TOKEN", token)
+        .args(["run", "--once"])
+        .output()
+        .unwrap();
+    assert_eq!(
+        schedules(&asked),
+        [serde_json::json!({"provider": "aws", "sourceId": "main", "nextRun": null, "everyHours": null})],
+        "{}",
+        String::from_utf8_lossy(&stderr)
+    );
 }
 
 /// `run` until it has checked its access; then SIGTERM ends it with 0. What it logged.

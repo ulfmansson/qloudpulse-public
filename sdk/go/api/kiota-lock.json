@@ -33,6 +33,7 @@
     "/v1/collection-bundles",
     "/v1/collect-setup-progress",
     "/v1/collect-source-access",
+    "/v1/collect-source-schedule",
     "/v1/collect-source-setup",
     "/v1/collection-sources/{sourceId}"
   ],
