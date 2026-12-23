@@ -78,6 +78,18 @@ pub const EXPORT_NOT_READY: &str = "https://qloudpulse.com/api-reference.html#pr
 /// 403 Whole company only.
 pub const WHOLE_COMPANY_ONLY: &str = "https://qloudpulse.com/api-reference.html#problem-whole-company-only";
 
+/// 403 Not one company.
+pub const NOT_ONE_COMPANY: &str = "https://qloudpulse.com/api-reference.html#problem-not-one-company";
+
+/// 403 Sign-in from AI apps is off.
+pub const AI_APP_SIGN_IN_OFF: &str = "https://qloudpulse.com/api-reference.html#problem-ai-app-sign-in-off";
+
+/// 403 Single sign-on required.
+pub const SINGLE_SIGN_ON_REQUIRED: &str = "https://qloudpulse.com/api-reference.html#problem-single-sign-on-required";
+
+/// 503 Sign-in not checked.
+pub const SIGN_IN_NOT_CHECKED: &str = "https://qloudpulse.com/api-reference.html#problem-sign-in-not-checked";
+
 /// 400 Invalid report query.
 pub const INVALID_REPORT_QUERY: &str = "https://qloudpulse.com/api-reference.html#problem-invalid-report-query";
 
@@ -165,6 +177,10 @@ pub const ALL: &[&str] = &[
     EXPORT_BUSY,
     EXPORT_NOT_READY,
     WHOLE_COMPANY_ONLY,
+    NOT_ONE_COMPANY,
+    AI_APP_SIGN_IN_OFF,
+    SINGLE_SIGN_ON_REQUIRED,
+    SIGN_IN_NOT_CHECKED,
     INVALID_REPORT_QUERY,
     REPORT_NOT_FOUND,
     SCOPE_TOO_WIDE,

@@ -87,6 +87,18 @@ public final class ProblemTypes {
     /** 403 Whole company only: The key is narrowed to one group, and the answer holds data the group cannot be applied to: every export holds the whole company's; allocation does when the group grants whole accounts rather than tag values, since a value's shares depend on the whole company's cost; and `/v1/costs` cannot narrow the bill by tag, so a group that grants by tag is refused there. Use a key that reads everything, or one whose group grants what the route can narrow by; an admin makes one under Settings, API keys. */
     public static final String WHOLE_COMPANY_ONLY = "https://qloudpulse.com/api-reference.html#problem-whole-company-only";
 
+    /** 403 Not one company: In work: it is for sign-in to the cost MCP server from an AI app, which is not available yet. The sign-in names no company, or more than one. A read is for one company. */
+    public static final String NOT_ONE_COMPANY = "https://qloudpulse.com/api-reference.html#problem-not-one-company";
+
+    /** 403 Sign-in from AI apps is off: In work: it is for sign-in to the cost MCP server from an AI app, which is not available yet. The person's company has not turned sign-in from AI apps on. */
+    public static final String AI_APP_SIGN_IN_OFF = "https://qloudpulse.com/api-reference.html#problem-ai-app-sign-in-off";
+
+    /** 403 Single sign-on required: In work: it is for sign-in to the cost MCP server from an AI app, which is not available yet. The person's company requires single sign-on, and the person signed in another way. */
+    public static final String SINGLE_SIGN_ON_REQUIRED = "https://qloudpulse.com/api-reference.html#problem-single-sign-on-required";
+
+    /** 503 Sign-in not checked: In work: it is for sign-in to the cost MCP server from an AI app, which is not available yet. The sign-in could not be checked just now. Try again in a minute. */
+    public static final String SIGN_IN_NOT_CHECKED = "https://qloudpulse.com/api-reference.html#problem-sign-in-not-checked";
+
     /** 400 Invalid report query: The query was refused, such as a window that ends before it starts or a `limit` over 10,000; `detail` says why. */
     public static final String INVALID_REPORT_QUERY = "https://qloudpulse.com/api-reference.html#problem-invalid-report-query";
 
@@ -175,6 +187,10 @@ public final class ProblemTypes {
                     EXPORT_BUSY,
                     EXPORT_NOT_READY,
                     WHOLE_COMPANY_ONLY,
+                    NOT_ONE_COMPANY,
+                    AI_APP_SIGN_IN_OFF,
+                    SINGLE_SIGN_ON_REQUIRED,
+                    SIGN_IN_NOT_CHECKED,
                     INVALID_REPORT_QUERY,
                     REPORT_NOT_FOUND,
                     SCOPE_TOO_WIDE,

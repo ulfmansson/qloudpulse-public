@@ -6240,6 +6240,30 @@
         "title": "Whole company only",
         "description": "The key is narrowed to one group, and the answer holds data the group cannot be applied to: every export holds the whole company's; allocation does when the group grants whole accounts rather than tag values, since a value's shares depend on the whole company's cost; and `/v1/costs` cannot narrow the bill by tag, so a group that grants by tag is refused there. Use a key that reads everything, or one whose group grants what the route can narrow by; an admin makes one under Settings, API keys."
       },
+      "not-one-company": {
+        "type": "https://qloudpulse.com/api-reference.html#problem-not-one-company",
+        "status": 403,
+        "title": "Not one company",
+        "description": "In work: it is for sign-in to the cost MCP server from an AI app, which is not available yet. The sign-in names no company, or more than one. A read is for one company."
+      },
+      "ai-app-sign-in-off": {
+        "type": "https://qloudpulse.com/api-reference.html#problem-ai-app-sign-in-off",
+        "status": 403,
+        "title": "Sign-in from AI apps is off",
+        "description": "In work: it is for sign-in to the cost MCP server from an AI app, which is not available yet. The person's company has not turned sign-in from AI apps on."
+      },
+      "single-sign-on-required": {
+        "type": "https://qloudpulse.com/api-reference.html#problem-single-sign-on-required",
+        "status": 403,
+        "title": "Single sign-on required",
+        "description": "In work: it is for sign-in to the cost MCP server from an AI app, which is not available yet. The person's company requires single sign-on, and the person signed in another way."
+      },
+      "sign-in-not-checked": {
+        "type": "https://qloudpulse.com/api-reference.html#problem-sign-in-not-checked",
+        "status": 503,
+        "title": "Sign-in not checked",
+        "description": "In work: it is for sign-in to the cost MCP server from an AI app, which is not available yet. The sign-in could not be checked just now. Try again in a minute."
+      },
       "invalid-report-query": {
         "type": "https://qloudpulse.com/api-reference.html#problem-invalid-report-query",
         "status": 400,

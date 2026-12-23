@@ -7,6 +7,8 @@ package qloudpulse
 const (
 	// ProblemAdminsOnly: 403 Admins only.
 	ProblemAdminsOnly = "https://qloudpulse.com/api-reference.html#problem-admins-only"
+	// ProblemAiAppSignInOff: 403 Sign-in from AI apps is off.
+	ProblemAiAppSignInOff = "https://qloudpulse.com/api-reference.html#problem-ai-app-sign-in-off"
 	// ProblemAlreadyDelivered: 409 Already delivered.
 	ProblemAlreadyDelivered = "https://qloudpulse.com/api-reference.html#problem-already-delivered"
 	// ProblemArchiveBusy: 503 Report archive busy.
@@ -65,6 +67,8 @@ const (
 	ProblemNotHandedOn = "https://qloudpulse.com/api-reference.html#problem-not-handed-on"
 	// ProblemNotInYourScope: 403 Not in your data scope.
 	ProblemNotInYourScope = "https://qloudpulse.com/api-reference.html#problem-not-in-your-scope"
+	// ProblemNotOneCompany: 403 Not one company.
+	ProblemNotOneCompany = "https://qloudpulse.com/api-reference.html#problem-not-one-company"
 	// ProblemNotTakingBundles: 404 Not taking bundles.
 	ProblemNotTakingBundles = "https://qloudpulse.com/api-reference.html#problem-not-taking-bundles"
 	// ProblemNotThisSource: 403 Not this token's source.
@@ -77,6 +81,10 @@ const (
 	ProblemReportNotFound = "https://qloudpulse.com/api-reference.html#problem-report-not-found"
 	// ProblemScopeTooWide: 409 Your groups' tags match too many resources.
 	ProblemScopeTooWide = "https://qloudpulse.com/api-reference.html#problem-scope-too-wide"
+	// ProblemSignInNotChecked: 503 Sign-in not checked.
+	ProblemSignInNotChecked = "https://qloudpulse.com/api-reference.html#problem-sign-in-not-checked"
+	// ProblemSingleSignOnRequired: 403 Single sign-on required.
+	ProblemSingleSignOnRequired = "https://qloudpulse.com/api-reference.html#problem-single-sign-on-required"
 	// ProblemStatementTooLarge: 422 Statement too large.
 	ProblemStatementTooLarge = "https://qloudpulse.com/api-reference.html#problem-statement-too-large"
 	// ProblemStorageUnreachable: 503 Your storage cannot be reached.
@@ -100,6 +108,7 @@ const (
 // problemTypes is every constant above, by its key in components.x-problems.
 var problemTypes = map[string]string{
 	"admins-only":               ProblemAdminsOnly,
+	"ai-app-sign-in-off":        ProblemAiAppSignInOff,
 	"already-delivered":         ProblemAlreadyDelivered,
 	"archive-busy":              ProblemArchiveBusy,
 	"bundle-refused":            ProblemBundleRefused,
@@ -129,12 +138,15 @@ var problemTypes = map[string]string{
 	"not-an-export":             ProblemNotAnExport,
 	"not-handed-on":             ProblemNotHandedOn,
 	"not-in-your-scope":         ProblemNotInYourScope,
+	"not-one-company":           ProblemNotOneCompany,
 	"not-taking-bundles":        ProblemNotTakingBundles,
 	"not-this-source":           ProblemNotThisSource,
 	"not-your-token":            ProblemNotYourToken,
 	"rate-limited":              ProblemRateLimited,
 	"report-not-found":          ProblemReportNotFound,
 	"scope-too-wide":            ProblemScopeTooWide,
+	"sign-in-not-checked":       ProblemSignInNotChecked,
+	"single-sign-on-required":   ProblemSingleSignOnRequired,
 	"statement-too-large":       ProblemStatementTooLarge,
 	"storage-unreachable":       ProblemStorageUnreachable,
 	"too-large":                 ProblemTooLarge,

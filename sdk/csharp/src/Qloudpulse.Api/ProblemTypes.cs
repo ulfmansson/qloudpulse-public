@@ -87,6 +87,18 @@ namespace Qloudpulse.Api
         /// <summary>403 Whole company only: The key is narrowed to one group, and the answer holds data the group cannot be applied to: every export holds the whole company's; allocation does when the group grants whole accounts rather than tag values, since a value's shares depend on the whole company's cost; and `/v1/costs` cannot narrow the bill by tag, so a group that grants by tag is refused there. Use a key that reads everything, or one whose group grants what the route can narrow by; an admin makes one under Settings, API keys.</summary>
         public const string WholeCompanyOnly = "https://qloudpulse.com/api-reference.html#problem-whole-company-only";
 
+        /// <summary>403 Not one company: In work: it is for sign-in to the cost MCP server from an AI app, which is not available yet. The sign-in names no company, or more than one. A read is for one company.</summary>
+        public const string NotOneCompany = "https://qloudpulse.com/api-reference.html#problem-not-one-company";
+
+        /// <summary>403 Sign-in from AI apps is off: In work: it is for sign-in to the cost MCP server from an AI app, which is not available yet. The person's company has not turned sign-in from AI apps on.</summary>
+        public const string AiAppSignInOff = "https://qloudpulse.com/api-reference.html#problem-ai-app-sign-in-off";
+
+        /// <summary>403 Single sign-on required: In work: it is for sign-in to the cost MCP server from an AI app, which is not available yet. The person's company requires single sign-on, and the person signed in another way.</summary>
+        public const string SingleSignOnRequired = "https://qloudpulse.com/api-reference.html#problem-single-sign-on-required";
+
+        /// <summary>503 Sign-in not checked: In work: it is for sign-in to the cost MCP server from an AI app, which is not available yet. The sign-in could not be checked just now. Try again in a minute.</summary>
+        public const string SignInNotChecked = "https://qloudpulse.com/api-reference.html#problem-sign-in-not-checked";
+
         /// <summary>400 Invalid report query: The query was refused, such as a window that ends before it starts or a `limit` over 10,000; `detail` says why.</summary>
         public const string InvalidReportQuery = "https://qloudpulse.com/api-reference.html#problem-invalid-report-query";
 
@@ -175,6 +187,10 @@ namespace Qloudpulse.Api
             ExportBusy,
             ExportNotReady,
             WholeCompanyOnly,
+            NotOneCompany,
+            AiAppSignInOff,
+            SingleSignOnRequired,
+            SignInNotChecked,
             InvalidReportQuery,
             ReportNotFound,
             ScopeTooWide,
