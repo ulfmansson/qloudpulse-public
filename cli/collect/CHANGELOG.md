@@ -10,6 +10,13 @@ whose section has no date, or while Unreleased still has lines.
 
 ## [Unreleased]
 
+- **The local UI's AWS accounts page lists the accounts `exclude` leaves out.** The page listed only the accounts that
+  are read, so an organization of 14 accounts with eight in `[organization] exclude` read as "6 accounts", and nothing
+  said where the others were. They are now on the list as **Not read**, with their names once the organization was
+  listed, the line under the heading says "6 accounts read, 8 not read", and a **Not read** filter shows them alone.
+  An id in `exclude` that the organization does not list as an active account says so. Which accounts are read is
+  unchanged, and so is the config file. [AWS accounts and the setup](../../docs/collect.md#aws-accounts-and-the-setup).
+
 ## [0.4.1] - 2026-12-23
 
 - **A bill in a workgroup, database or table of your own name reaches qloudpulse.** With `workgroup`, `database` or
