@@ -166,8 +166,9 @@ pub fn pack(
         .into_iter()
         .filter(|r| r.collector != "client")
         .collect();
-    let mut stats = Redactor::new(config, pseudonyms).records(&mut records);
     let mut outcome = snapshot.meta.outcome.clone();
+    crate::bill_names::standardize(config.cur.as_ref(), &mut records, &mut outcome);
+    let mut stats = Redactor::new(config, pseudonyms).records(&mut records);
     let id_stats = Identifiers {
         accounts: config.identifiers.account_ids,
         resources: config.identifiers.resource_ids,

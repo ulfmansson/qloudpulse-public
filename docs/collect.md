@@ -354,6 +354,16 @@ The role needs the following besides what `policy` prints. `run` checks all but 
 - Glue `GetDatabase` and `GetTable` on the database and table (`policy` prints these),
 - read on the CUR export bucket, and write on the workgroup's results location.
 
+You may name your own workgroup, database and table (`workgroup`, `database`, `table`; `qloudpulse-cost`,
+`qloudpulse_cur` and `cur2` when left out). AWS is asked with your names, and the raw snapshot keeps them. The bundle
+does not: qloudpulse's replay asks for the bill under the standard names and matches the whole request, so `pack`
+writes every request of the bill, and the query, workgroup and database each answer repeats, as if yours were the
+standard ones. Where an answer has other text (why a query failed, where its result is) and in the bill's line of
+the manifest's `failures`, the workgroup's and the database's name are replaced wherever they stand alone, and the
+table's where it follows the database's (`database.table`). A table's name by itself stays, and so does a results
+bucket named after any of them. The rows are never touched. A bill under the standard names is packed exactly as it
+was read.
+
 `scope_tag_keys` must be the scope tag keys you set in qloudpulse: they are columns in the query, and qloudpulse's
 replay matches the query text. The bill's tag columns (`Name`, the EKS cluster tags and your scope keys) follow your
 tag rules like tags anywhere else; a dropped value is left empty. Use `collect --daily` to read the bill at any

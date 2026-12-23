@@ -10,6 +10,7 @@ pub mod access_report;
 pub mod analyze;
 pub mod aws;
 pub mod aws_setup;
+pub mod bill_names;
 pub mod body;
 pub mod bundle;
 pub mod callplan;
