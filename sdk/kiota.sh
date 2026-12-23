@@ -25,6 +25,7 @@ KIOTA_EXCLUDE_PATHS=(
   --exclude-path /v1/collection-bundles
   --exclude-path /v1/collect-setup-progress
   --exclude-path /v1/collect-source-access
+  --exclude-path /v1/collect-source-schedule
   --exclude-path /v1/collect-source-setup
   --exclude-path '/v1/collection-sources/{sourceId}'
 )

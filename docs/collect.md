@@ -354,6 +354,16 @@ The role needs the following besides what `policy` prints. `run` checks all but 
 - Glue `GetDatabase` and `GetTable` on the database and table (`policy` prints these),
 - read on the CUR export bucket, and write on the workgroup's results location.
 
+You may name your own workgroup, database and table (`workgroup`, `database`, `table`; `qloudpulse-cost`,
+`qloudpulse_cur` and `cur2` when left out). AWS is asked with your names, and the raw snapshot keeps them. The bundle
+does not: qloudpulse's replay asks for the bill under the standard names and matches the whole request, so `pack`
+writes every request of the bill, and the query, workgroup and database each answer repeats, as if yours were the
+standard ones. Where an answer has other text (why a query failed, where its result is) and in the bill's line of
+the manifest's `failures`, the workgroup's and the database's name are replaced wherever they stand alone, and the
+table's where it follows the database's (`database.table`). A table's name by itself stays, and so does a results
+bucket named after any of them. The rows are never touched. A bill under the standard names is packed exactly as it
+was read.
+
 `scope_tag_keys` must be the scope tag keys you set in qloudpulse: they are columns in the query, and qloudpulse's
 replay matches the query text. The bill's tag columns (`Name`, the EKS cluster tags and your scope keys) follow your
 tag rules like tags anywhere else; a dropped value is left empty. Use `collect --daily` to read the bill at any
@@ -483,7 +493,9 @@ qloudpulse-collect run
 `run` collects when it starts and then at 5 past each hour, packs, deletes the raw snapshot, delivers, and deletes
 each bundle once every delivery target has it (`[run] delete_delivered = false` keeps the newest `keep_bundles`
 instead). It never deletes a bundle a delivery target is still missing; a failed delivery is retried at the next run.
-Use `run --once` for cron, a systemd timer or a Kubernetes CronJob.
+Use `run --once` for cron, a systemd timer or a Kubernetes CronJob. With `[deliver.qloudpulse]` the Collection page in
+qloudpulse shows when `run` runs next, and a `run --once` as a single run with no next run of its own:
+[When it runs next, on qloudpulse](#when-it-runs-next-on-qloudpulse).
 
 - **Before the first cycle** it checks the access a whole run depends on, and ends with status 1 when AWS refuses it:
   see [Checked at the start](#checked-at-the-start).
@@ -570,8 +582,9 @@ bundles go.** Only these settings are sent and taken:
 | The bill's role | `[cur] role_arn` |
 
 `[identifiers]`, `[tags]`, `[fields]`, `[scan]`, `[encrypt]`, `[deliver]`, `[run]`, the key and the tokens are never
-sent, and an answer that holds any other setting, or a value that is not an account id or a role in that very account,
-is not used at all.
+sent by the sync, and an answer that holds any other setting, or a value that is not an account id or a role in that very
+account, is not used at all. Of `[run]`, only how many hours apart `run` runs and when it runs next go to qloudpulse,
+after each run and apart from the sync: [When it runs next, on qloudpulse](#when-it-runs-next-on-qloudpulse).
 
 - **When**: as `run` starts, before each later cycle, and when you save in the UI. The client always makes the
   connection (`POST /v1/collect-source-setup`, with the upload token); qloudpulse never connects to it. A config that
@@ -651,7 +664,8 @@ What to change: https://app.qloudpulse.com/account/offline?company=acme&source=m
 - **`run --once` is not checked first**: it is a cycle of its own each time, and should send what it can read. It ends
   with status 1 when the cycle failed, and also when the bundle was packed and delivered without the organization's
   listing, the management account or the bill, which it names. Keep a CronJob from running it again for that
-  (`backoffLimit: 0`): each try reads everything anew, and the bill too when the pod has no volume.
+  (`backoffLimit: 0`): each try reads everything anew, and the bill too when the pod has no volume. qloudpulse's
+  Collection page shows it as a single run with no next run of its own: what starts it again is not known to it.
 
 ### What to change in AWS
 
@@ -672,13 +686,39 @@ What to change: https://app.qloudpulse.com/account/offline?company=acme&source=m
   is sent as the account's root.
 - **When**: after every run, a failed one included, and before the first bundle is approved (`hold_first`). Each list
   replaces the source's last one, so an empty one says that nothing is missing. A run that failed for another reason,
-  such as no network, sends none.
+  such as no network, sends none. The same run also says when it runs next:
+  [When it runs next, on qloudpulse](#when-it-runs-next-on-qloudpulse).
 - **The bill, the forecast and carbon are read once a day.** What they lacked stays on the list until the next daily
   run, or until the config changes (`output_dir/.access-daily.json` keeps it). Every other hour checks the rest again.
 - **Who sends none**: a config without `[deliver.qloudpulse]`, one with `account_ids = "pseudonymize"` (roles and
   accounts would give the ids away), the build that cannot contact qloudpulse, and `collect` and the UI's sample, which
   only read. A qloudpulse without the page, or any refusal, is logged with `QLOUDPULSE_COLLECT_LOG=debug`: the run goes
   on as it was.
+
+### When it runs next, on qloudpulse
+
+With `[deliver.qloudpulse]`, `run` tells qloudpulse after each cycle when the next one starts. The **Collection** page
+in qloudpulse then says that this source's data comes from your collector, and when it runs next.
+
+- **What is sent** is a `POST /v1/collect-source-schedule` with the provider, the source, the start of the next cycle
+  in UTC, to the second (the time of the log's `waiting next=` line and of the local UI's next run), and how many hours
+  apart it runs (`[run] every_hours`, or `--every`, which wins). Nothing else of `[run]`, and no account, so it is sent
+  with `account_ids = "pseudonymize"` too:
+
+  ```json
+  {"provider": "aws", "sourceId": "main", "nextRun": "2026-12-23T11:05:00Z", "everyHours": 1}
+  ```
+
+- **When**: after every cycle of `run` and `run --ui`, a failed one included, and one that found the hour collected
+  already. Not when the client stops, which stays as fast as it was: the page says by itself when a collector is
+  overdue.
+- **`run --once` schedules no run itself.** Whatever starts it again (cron, a systemd timer, a CronJob) is not known to
+  it, so it sends `"nextRun": null` and `"everyHours": null`, and the page shows its last run as a single run with no
+  next run of its own.
+- **Who sends none**: a config without `[deliver.qloudpulse]` or a token for it, the build that cannot contact
+  qloudpulse, and `collect`, `pack`, `deliver`, `upload`, `approve`, `check` and `ui`, which do not both collect and
+  deliver. A qloudpulse without the route answers 404; that and any other refusal are logged with
+  `QLOUDPULSE_COLLECT_LOG=debug`, never retried, and the run goes on as it was.
 
 ## The local UI
 

@@ -10,6 +10,22 @@ whose section has no date, or while Unreleased still has lines.
 
 ## [Unreleased]
 
+- **A bill in a workgroup, database or table of your own name reaches qloudpulse.** With `workgroup`, `database` or
+  `table` set under `[cur]` to anything but the defaults, the bundle held the bill's requests under your names, and
+  qloudpulse, which asks for the bill under `qloudpulse-cost`, `qloudpulse_cur` and `cur2` and matches the whole
+  request, found none of them: no bill was stored, and the run said the bundle lacked
+  `athena:StartQueryExecution`. AWS is still asked with your names, and `pack` now writes the bill's requests and
+  what their answers repeat under the standard ones, so your names also stay on your machine. A bill under the
+  default names is packed as before, byte for byte. Nothing to change in the config; a raw snapshot collected before
+  this can be packed again. [The bill](../../docs/collect.md#the-bill).
+- **qloudpulse shows when your collector runs next.** With `[deliver.qloudpulse]`, `run` and `run --ui` now tell
+  qloudpulse after each cycle when the next one starts and how many hours apart they run
+  (`POST /v1/collect-source-schedule`), and the Collection page says that the data comes from your collector and when
+  it runs next. `run --once` says that it schedules no run itself, and shows as a single run. Nothing else of `[run]`
+  and no account is sent, so this is sent with `account_ids = "pseudonymize"` too. A qloudpulse without the route
+  answers 404, which changes nothing.
+  [When it runs next](../../docs/collect.md#when-it-runs-next-on-qloudpulse).
+
 ## [0.4.0] - 2026-12-23
 
 - **S3 answers again.** Every S3 and S3 Control request was sent with `x-amz-content-sha256` twice, and AWS refused it

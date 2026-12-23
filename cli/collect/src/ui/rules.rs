@@ -381,7 +381,8 @@ pub fn save(path: &Path, base_sha: &str, text: &str) -> Result<()> {
     crate::config_file::save(path, &current, text)
 }
 
-/// What `pack` does to records before it writes them: drop the planning calls, redact, rewrite identifiers.
+/// What `pack` does to records before it writes them: drop the planning calls, name the bill's workgroup, database
+/// and table as qloudpulse does, redact, rewrite identifiers.
 pub fn redact(
     config: &Config,
     pseudonyms: &Pseudonymizer,
@@ -392,8 +393,9 @@ pub fn redact(
         .into_iter()
         .filter(|r| r.collector != "client")
         .collect();
-    let mut stats = Redactor::new(config, pseudonyms).records(&mut records);
     let mut outcome = outcome.clone();
+    crate::bill_names::standardize(config.cur.as_ref(), &mut records, &mut outcome);
+    let mut stats = Redactor::new(config, pseudonyms).records(&mut records);
     let ids = Identifiers {
         accounts: config.identifiers.account_ids,
         resources: config.identifiers.resource_ids,

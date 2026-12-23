@@ -9,7 +9,8 @@
 mod accounts;
 mod diff;
 mod pages;
-mod rules;
+// For the bill's tests (collect/cur.rs), which check that the preview shows what `pack` writes.
+pub(crate) mod rules;
 mod server;
 mod setup_form;
 mod state;
@@ -87,7 +88,8 @@ where
 /// ([`crate::run::due`]), until [`crate::stop::STOP`] is asked (at once while it waits, after the running cycle
 /// otherwise). Each cycle after the first syncs the AWS setup with qloudpulse ([`crate::source_setup`]) and reads the
 /// config again, so what the rules editor saves applies from the next one; a config that no longer loads keeps the
-/// last good one running.
+/// last good one running. After each cycle qloudpulse is told when the next one starts, the time the page shows as
+/// the next run ([`Client::tell_next_run`]).
 pub fn run_with_ui(config_path: PathBuf, every: Option<u32>, options: Options) -> Result<()> {
     let mut current = Client::open(&config_path, every)?;
     current.pseudonyms()?;
@@ -105,11 +107,11 @@ pub fn run_with_ui(config_path: PathBuf, every: Option<u32>, options: Options) -
     let stop = &crate::stop::STOP;
     let mut last = None;
     while stop.asked().is_none() {
-        let (every_hours, minute) = (current.config.run.every_hours, current.config.run.minute);
-        let stopped = wait_until_due(stop, last, every_hours, minute, |next| {
+        let schedule = current.schedule();
+        let stopped = wait_until_due(stop, last, schedule, |next| {
             let mut log_ = lock(run);
             log_.next = Some(next);
-            log_.every_hours = every_hours;
+            log_.every_hours = schedule.every_hours;
         });
         if stopped {
             break;
@@ -163,6 +165,10 @@ pub fn run_with_ui(config_path: PathBuf, every: Option<u32>, options: Options) -
             log::error("cycle failed", &[("error", format!("{e:#}"))]);
         }
         current.tell_access();
+        // The config the next wait runs on is this one: it is read again only after that wait.
+        if stop.asked().is_none() {
+            current.tell_next_run(Some(current.next_run(Timestamp::now(), last)));
+        }
         let pending = pending_targets(&current);
         let mut log_ = lock(run);
         if let Some(c) = log_.cycles.front_mut() {
