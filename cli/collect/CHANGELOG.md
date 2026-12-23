@@ -10,6 +10,8 @@ whose section has no date, or while Unreleased still has lines.
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-23
+
 - **S3 answers again.** Every S3 and S3 Control request was sent with `x-amz-content-sha256` twice, and AWS refused it
   as `SignatureDoesNotMatch`: no bucket, bucket setting or account's public access block was read, and `[deliver.s3]`
   could not upload. The header is now sent and signed once.
