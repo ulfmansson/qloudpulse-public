@@ -135,7 +135,7 @@ namespace Qloudpulse.Api
         /// <summary>422 Statement too large: More accounts, services and tag values than a read takes. Ask for fewer months.</summary>
         public const string StatementTooLarge = "https://qloudpulse.com/api-reference.html#problem-statement-too-large";
 
-        /// <summary>404 Connections not kept here: This install keeps no connections that the API can read, as an on-prem install without offline collection does not.</summary>
+        /// <summary>404 Connections not kept here: This install keeps no connections that the API can read, as a self-hosted install without offline collection does not.</summary>
         public const string ConnectionsNotKeptHere = "https://qloudpulse.com/api-reference.html#problem-connections-not-kept-here";
 
         /// <summary>503 Connections unavailable: Your connections could not be read just now. Ask again in a minute.</summary>

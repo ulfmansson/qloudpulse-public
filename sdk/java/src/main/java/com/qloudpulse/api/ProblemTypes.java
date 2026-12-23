@@ -135,7 +135,7 @@ public final class ProblemTypes {
     /** 422 Statement too large: More accounts, services and tag values than a read takes. Ask for fewer months. */
     public static final String STATEMENT_TOO_LARGE = "https://qloudpulse.com/api-reference.html#problem-statement-too-large";
 
-    /** 404 Connections not kept here: This install keeps no connections that the API can read, as an on-prem install without offline collection does not. */
+    /** 404 Connections not kept here: This install keeps no connections that the API can read, as a self-hosted install without offline collection does not. */
     public static final String CONNECTIONS_NOT_KEPT_HERE = "https://qloudpulse.com/api-reference.html#problem-connections-not-kept-here";
 
     /** 503 Connections unavailable: Your connections could not be read just now. Ask again in a minute. */
