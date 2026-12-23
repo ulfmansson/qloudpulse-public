@@ -17,16 +17,17 @@ whose section has no date, or while Unreleased still has lines.
   not, a role works that did not, or a role is refused fewer reads, it collects the last full hour again at once, one
   time for each such change. The new bundle takes the first one's place and is sent to every target again. The
   daily part is not read a second time, so the bill is not paid for twice. qloudpulse takes the second bundle of an
-  hour when it holds more than it has; an older one answers 409, and the change then counts from the next hour.
-  [Every hour](../../docs/collect.md#every-hour).
+  hour when it holds more than it has; an older one answers 409, and the change then counts from the next hour. So
+  does a role put right in the hour that carried the daily part: the second bundle lacks that part, and fewer failures
+  alone get only a bundle as wide as the hour taken. [Every hour](../../docs/collect.md#every-hour).
 - **A bundle packed again is sent again with `delete_delivered = false`.** `.delivered.json` goes by the bundle's
   name, so an hour that `run --once` collected a second time kept its first delivery's mark, and the new bundle never
   left. A cycle that packs an hour again now forgets which targets had the earlier bundle.
 - **The line for a bundle qloudpulse did not take says so.** A 409 was logged as `delivered`, with "was already
   delivered", also when the bundle held an account the first one of that hour did not, and nothing of it was kept.
-  It is now logged as `not taken`: "qloudpulse already has this hour and took nothing more from this bundle; if it was
-  read after a change, such as another account, the change counts from the next hour". It still counts as delivered
-  and is not sent again.
+  It is now logged as `not taken`: "qloudpulse already has this hour and took nothing more from this bundle", with the
+  reason qloudpulse gives when it gives one, and "if it was read after a change, such as another account or a role put
+  right, the change counts from the next hour". It still counts as delivered and is not sent again.
 - **The local UI's AWS accounts page lists the accounts `exclude` leaves out.** The page listed only the accounts that
   are read, so an organization of 14 accounts with eight in `[organization] exclude` read as "6 accounts", and nothing
   said where the others were. They are now on the list as **Not read**, with their names once the organization was

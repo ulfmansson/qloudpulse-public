@@ -232,10 +232,13 @@ retry and then deleted. What stays is the data in the reports, not the files.
   report says which client version adds it.
 - Each bundle is processed as of its own window, once per window, so a late bundle fills in a missed hour. A bundle
   more than 13 days old is refused at upload: qloudpulse keeps hourly data for 14 days.
-- A second bundle of a window it already has is taken when it holds more than qloudpulse has of that window: an
-  account, a collector's file, or fewer failures with every account and file the earlier ones had. It is processed
-  over the first, and what it lacks stays. Any other second bundle is answered 409, and so is every second bundle by
-  a qloudpulse from before this. The client counts a 409 as delivered and does not send that bundle again.
+- A second bundle of a window it already has is taken when it holds an account or a collector's file that the
+  window's earlier bundles do not hold together. One that adds neither is taken only when it holds every account
+  and every file they hold together, and has fewer failures than each earlier bundle that is itself that wide. The
+  bundles of a window are processed in the order they were taken, so what a later, narrower one lacks stays as the
+  earlier one left it. Any other second bundle is answered 409, with the reason in its `detail`: the same bundle sent
+  again, a window from before qloudpulse took second bundles, another pseudonym key, or nothing more in it. The
+  client counts a 409 as delivered, logs the reason, and does not send that bundle again.
 - An AWS account is either connected live or fed by bundles, never both. A company may run several clients, each with
   its own `source_id`, but an account belongs to exactly one source, and CUR comes only from the payer's source.
 - The current and the previous major schema are accepted for at least 6 months.

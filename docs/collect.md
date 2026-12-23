@@ -521,11 +521,16 @@ qloudpulse shows when `run` runs next, and a `run --once` as a single run with n
   the client learns of before its next cycle. The daily part is not read a second time for it: see
   [The daily part](#the-daily-part).
 - **What qloudpulse does with the second bundle of an hour.** It takes it when it holds more than qloudpulse has of
-  that hour: another account, another collector's file, or fewer failures with nothing missing. What the second
-  bundle lacks stays as the first left it. Otherwise it answers 409, as a qloudpulse from before this does to every
-  second bundle, such as a self-hosted one that is not updated yet. The client then logs `not taken`, with "qloudpulse
-  already has this hour and took nothing more from this bundle", counts the bundle as delivered and does not send it
-  again: the change counts from the next hour.
+  that hour: another account, or another collector's file. What such a bundle lacks stays as the first left it. One
+  that adds neither is taken only when it holds every account and every file the hour already has, with fewer
+  failures. Otherwise qloudpulse answers 409, as one from before this does to every second bundle, such as a
+  self-hosted one that is not updated yet. The client then logs `not taken`, with "qloudpulse already has this hour
+  and took nothing more from this bundle" and the reason qloudpulse gave, counts the bundle as delivered and does not
+  send it again: the change counts from the next hour.
+- **A role put right in the hour that carried the daily part counts from the next hour.** The hour's first bundle
+  holds the daily part, and the second one does not, since the bill is not read twice. So the second is not as wide
+  as the hour already is, and fewer failures do not get it taken. An account that is read for the first time is taken
+  in that hour as in any other.
 - **`run --once` collects the last full hour each time it is run**, also one it has packed before, and sends it. Run
   twice in an hour with nothing changed, its second bundle is not taken.
 - **On a laptop that sleeps**, a cycle that came due meanwhile starts within a minute after it wakes. It collects the
