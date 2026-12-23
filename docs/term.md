@@ -135,8 +135,9 @@ gh attestation verify "$(command -v qloudpulse-term)" --repo ulfmansson/qloudpul
 ```
 
 `qloudpulse-term --version` names the commit it was built from and its date, such as `0.1.0 (1ab39062b 2026-12-19)`.
-The release workflow builds every target twice, on two runners, and checks that the binaries are the same;
-`cli/term/release.sh --reproduce`, run on the release's tag, builds it again on your machine and compares the sums.
+For a release the workflow builds every target twice, on two runners, and checks that the binaries are the same;
+`cli/term/release.sh --reproduce`, run on the release's tag, builds it again on your machine and compares the sums. That
+is for the Linux and Windows targets: a macOS binary built in another folder than GitHub's is not expected to match.
 [docs/stack.md](stack.md#verify-what-you-run) describes each check at length; they are the same for this client.
 
 ## Releasing
@@ -153,6 +154,14 @@ Claude Code whether the change is breaking, a feature or a fix, or `--bump-as`),
 `cli/term: release <version>` to `main`, and pushes it with the tag `qloudpulse-term-<version>`, which starts the
 workflow. The workflow tests, builds every target twice and compares them, writes the SBOM and `SHA256SUMS`, signs
 provenance, and publishes the release.
+
+The workflow also runs on each pull request that changes the client, without signing or publishing.
+On a pull request it builds `aarch64-apple-darwin` once, not twice, as GitHub runs few macOS jobs at a time; to build
+it twice and compare before a release, on a Mac with Apple silicon:
+
+```bash
+cli/term/release.sh --skip-tests --targets aarch64-apple-darwin --twice
+```
 
 When `https://api.qloudpulse.com/v1/costs` does not answer (401 without a key once it is live), `--publish` and the
 workflow say so and go on: such a release works with `--demo` and `--from`. `cli/term/release.sh` without `--publish`

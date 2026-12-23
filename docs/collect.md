@@ -1048,22 +1048,27 @@ there, so every run checks the same bytes:
 echo "<sha256 from SHA256SUMS>  qloudpulse-collect-$VERSION-$TARGET.tar.gz" | sha256sum -c -
 ```
 
-**3. Or build it yourself from the tag, and get the same bytes.** The builds are
+**3. Or build it yourself from the tag, and get the same bytes, for Linux and Windows.** Those builds are
 [reproducible](https://reproducible-builds.org): built again from the release's tag, with the images and the Rust that
 `release.sh` pins, a binary comes out byte for byte the one the release holds. Nothing in it depends on when or where
 it was built: no timestamps (the PE header has none, and archives carry the commit's time), and no paths of the
-machine. The release workflow itself builds every target twice, on two runners, and signs and publishes nothing unless
-the two agree. To check a release yourself, from a clone, with Docker for the Linux and Windows targets:
+machine. The release workflow itself builds every target twice, macOS too, on two runners, and signs and publishes
+nothing unless the two agree. To check a release yourself, from a clone, with Docker for the Linux and Windows targets:
 
 ```bash
 git switch --detach "qloudpulse-collect-$VERSION"
 cli/collect/release.sh --reproduce --targets x86_64-unknown-linux-musl
 ```
 
-It builds the target as the release workflow does and compares the binary with the release's `SHA256SUMS`. Two inputs are not pinned by digest. The Linux builds install Alpine's
+It builds the target as the release workflow does and compares the binary with the release's `SHA256SUMS`. One input is not pinned by digest. The Linux builds install Alpine's
 `musl-dev` when they run, as Alpine keeps only the newest build of a package; the version a build used is printed
-beside it. And a macOS binary is linked by the Mac's own Xcode tools, so it matches only on a Mac with the Xcode of
-GitHub's `macos-15` image.
+beside it.
+
+A macOS binary is not reproducible in that sense. It is compiled and linked by the Mac's own Xcode tools, and the
+folder it is built in can change it too: measured with `qloudpulse-api-cli` on one Mac, the same commit built twice in
+the same folder with the same Xcode gave the same bytes, and different ones in another folder. The two runners of a
+release share both; your Mac most likely does not, so do not expect `--reproduce` to match there. Check a macOS
+download by its provenance instead.
 
 To build one for yourself instead, with Rust 1.91.1 or later (`--locked` builds exactly the crate versions, with their
 checksums, in the tag's `Cargo.lock`; its `--version` names no commit):
@@ -1177,6 +1182,13 @@ The same workflow checks the chart on every pull request and weekly, including t
 pinned digest for its tag.
 
 The workflow also builds every target, without signing or publishing, on each pull request that changes `cli/collect/` or `cli/stack/`.
+On a pull request it builds `aarch64-apple-darwin` once, not twice, as GitHub runs few macOS jobs at a time; to build
+it twice and compare before a release, on a Mac with Apple silicon:
+
+```bash
+cli/collect/release.sh --skip-tests --targets aarch64-apple-darwin --twice
+```
+
 Every action in it is pinned by commit, and every build image (in `release.sh`) by digest.
 
 `release.sh` without `--publish` builds every target here and packs the same files, for trying a build; nothing leaves

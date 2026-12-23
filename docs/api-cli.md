@@ -154,8 +154,9 @@ gh attestation verify "$(command -v qloudpulse-api-cli)" --repo ulfmansson/qloud
 ```
 
 `qloudpulse-api-cli --version` names the commit it was built from and its date, such as `0.1.0 (1ab39062b 2026-12-20)`.
-The release workflow builds every target twice, on two runners, and checks that the binaries are the same;
-`cli/api/release.sh --reproduce`, run on the release's tag, builds it again on your machine and compares the sums.
+For a release the workflow builds every target twice, on two runners, and checks that the binaries are the same;
+`cli/api/release.sh --reproduce`, run on the release's tag, builds it again on your machine and compares the sums. That
+is for the Linux and Windows targets: a macOS binary built in another folder than GitHub's is not expected to match.
 [docs/stack.md](stack.md#verify-what-you-run) describes each check at length; they are the same for this client.
 
 ## Releasing
@@ -173,6 +174,14 @@ the changelog section, commits `cli/api: release <version>` to `main`, and pushe
 `qloudpulse-api-cli-<version>`, which starts the workflow. The workflow tests, builds every target twice and compares
 them, writes the SBOM and `SHA256SUMS`, signs provenance, and publishes the release. A change to `sdk/rust` or the
 contract counts as a change to the client, since it is built from them.
+
+The workflow also runs on each pull request that changes the client, without signing or publishing.
+On a pull request it builds `aarch64-apple-darwin` once, not twice, as GitHub runs few macOS jobs at a time; to build
+it twice and compare before a release, on a Mac with Apple silicon:
+
+```bash
+cli/api/release.sh --skip-tests --targets aarch64-apple-darwin --twice
+```
 
 `cli/api/release.sh` without `--publish` builds every target locally for a try (Docker for Linux and Windows, rustup
 for macOS) and releases nothing.
