@@ -10,7 +10,9 @@
 //! second sync says which. A file that cannot be written is left alone, and the log says what to change by hand.
 //!
 //! What is hidden (`[identifiers]`, `[tags]`, `[fields]`), where bundles go (`[deliver]`), the keys and `[run]` are
-//! never sent or taken. An answer that holds any other setting, or a value of the wrong shape, is not used at all.
+//! never sent or taken here. Of `[run]`, the interval in hours and the time of the next run are sent after each run of
+//! `run` ([`crate::schedule_report`]), nothing else of it, and nothing from the web changes them. An answer that holds
+//! any other setting, or a value of the wrong shape, is not used at all.
 //!
 //! Nothing is synced with `account_ids = "pseudonymize"`, since accounts and roles would give the ids away, nor
 //! without `[deliver.qloudpulse]` or a token. An answer other than 200, as from a qloudpulse without the route,

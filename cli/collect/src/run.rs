@@ -923,6 +923,30 @@ impl Client {
         }
     }
 
+    /// When the `run` loop of this client starts its cycles.
+    pub fn schedule(&self) -> Schedule {
+        Schedule::of(&self.config)
+    }
+
+    /// What the loop tells qloudpulse after a cycle that started at `last`, seen at `now`: the start it then waits for
+    /// ([`Schedule::next`]) and how often it runs.
+    pub fn next_run(&self, now: Timestamp, last: Option<Timestamp>) -> NextRun {
+        let schedule = self.schedule();
+        NextRun {
+            at: schedule.next(now, last),
+            every_hours: schedule.every_hours,
+        }
+    }
+
+    /// After a cycle of `run`, failed or not: tells qloudpulse when this process runs next, or with `None` (after
+    /// `run --once`) that it schedules no run itself ([`crate::schedule_report`]).
+    pub fn tell_next_run(&self, next: Option<NextRun>) {
+        #[cfg(feature = "upload")]
+        crate::schedule_report::after_run(&self.config, next);
+        #[cfg(not(feature = "upload"))]
+        let _ = next;
+    }
+
     /// The one cycle of `run --once`.
     ///
     /// With nothing in `output_dir` from an earlier cycle, the daily parts are read in their own hour alone: a CronJob
@@ -1051,7 +1075,8 @@ impl Client {
     }
 
     /// Runs a cycle when `run` starts, then one at each aligned time, until [`crate::stop::STOP`] is asked: at once
-    /// while it waits, after the running cycle otherwise. A failed cycle is logged and the loop goes on.
+    /// while it waits, after the running cycle otherwise. A failed cycle is logged and the loop goes on. After each
+    /// cycle qloudpulse is told when the next one starts ([`Client::tell_next_run`]), unless a stop was asked.
     ///
     /// Before each cycle after the first the config at `path` is synced with qloudpulse
     /// ([`crate::source_setup`]), and read again when it changed, whoever changed it; one that no longer loads keeps
@@ -1060,8 +1085,7 @@ impl Client {
         let stop = &crate::stop::STOP;
         let mut last = None;
         while stop.asked().is_none() {
-            let (every_hours, minute) = (self.config.run.every_hours, self.config.run.minute);
-            if wait_until_due(stop, last, every_hours, minute, |_| ()) {
+            if wait_until_due(stop, last, self.schedule(), |_| ()) {
                 break;
             }
             // The window is the last full hour before this moment, however long the sync takes.
@@ -1076,9 +1100,44 @@ impl Client {
                 log::error("cycle failed", &[("error", format!("{e:#}"))]);
             }
             self.tell_access();
+            // The config the next wait runs on is this one: it is read again only after that wait.
+            if stop.asked().is_none() {
+                self.tell_next_run(Some(self.next_run(Timestamp::now(), last)));
+            }
         }
         log::info("stopped", &[]);
     }
+}
+
+/// How the `run` loop is timed: `[run] every_hours` as it runs (`--every` wins over the file) and `[run] minute`.
+///
+/// The one place the next start is worked out ([`Schedule::next`]): the wait, its `waiting next=` log line, the local
+/// UI's next run and what qloudpulse is told ([`NextRun`]) all read it from here, so they cannot disagree.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Schedule {
+    pub every_hours: u32,
+    pub minute: u32,
+}
+
+impl Schedule {
+    pub fn of(config: &Config) -> Schedule {
+        Schedule {
+            every_hours: config.run.every_hours,
+            minute: config.run.minute,
+        }
+    }
+
+    /// When the cycle after the one that started at `last` starts, seen at `now` ([`next_start`]).
+    pub fn next(self, now: Timestamp, last: Option<Timestamp>) -> Timestamp {
+        next_start(now, last, self.every_hours, self.minute)
+    }
+}
+
+/// When the `run` loop starts its next cycle, and every how many hours it runs, as qloudpulse is told after a cycle.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NextRun {
+    pub at: Timestamp,
+    pub every_hours: u32,
 }
 
 /// When the `run` loop's next cycle starts. `last` is when its previous one started; `None` when `run` has just
@@ -1117,14 +1176,13 @@ const CLOCK_STEP: SignedDuration = SignedDuration::from_mins(1);
 pub(crate) fn wait_until_due(
     stop: &Stop,
     last: Option<Timestamp>,
-    every_hours: u32,
-    minute: u32,
+    schedule: Schedule,
     mut waiting: impl FnMut(Timestamp),
 ) -> bool {
     wait_by(
         Timestamp::now,
         |step| stop.sleep(step),
-        |now| next_start(now, last, every_hours, minute),
+        |now| schedule.next(now, last),
         |next| {
             waiting(next);
             log::info("waiting", &[("next", next.to_string())]);
@@ -1179,6 +1237,20 @@ mod tests {
     /// `jumps` the clock is moved by that many minutes beside it: forward as a laptop's sleep does, which no sleep's
     /// duration counts, or as someone sets it. Returns when the wait ended and what it said it waits for.
     fn wait(from: &str, last: Option<&str>, jumps: &[(&str, i64)]) -> (Timestamp, Vec<Timestamp>) {
+        let hourly = Schedule {
+            every_hours: 1,
+            minute: 5,
+        };
+        wait_on(hourly, from, last, jumps)
+    }
+
+    /// [`wait`] on `schedule`.
+    fn wait_on(
+        schedule: Schedule,
+        from: &str,
+        last: Option<&str>,
+        jumps: &[(&str, i64)],
+    ) -> (Timestamp, Vec<Timestamp>) {
         let clock = Cell::new(at(from));
         let jumps = RefCell::new(jumps.iter().map(|(t, m)| (at(t), *m)).collect::<Vec<_>>());
         let mut said = Vec::new();
@@ -1197,11 +1269,43 @@ mod tests {
                 clock.set(clock.get() + left);
                 false
             },
-            |now| next_start(now, last.map(at), 1, 5),
+            |now| schedule.next(now, last.map(at)),
             |next| said.push(next),
         );
         assert!(!stopped);
         (clock.get(), said)
+    }
+
+    #[test]
+    fn qloudpulse_is_told_the_start_the_loop_then_waits_for() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("qloudpulse-collect.toml");
+        std::fs::write(&path, "source_id = \"main\"\n[run]\nevery_hours = 1\nminute = 7\n").unwrap();
+        // The cycle started at 07:07 and ended at 07:31.
+        let (last, ended) = ("2026-11-26T07:07:00Z", "2026-11-26T07:31:00Z");
+        for (every, next, every_hours) in [
+            (None, "2026-11-26T08:07:00Z", 1),
+            // --every wins over the file.
+            (Some(6), "2026-11-26T12:07:00Z", 6),
+        ] {
+            let client = Client::open(&path, every).unwrap();
+            let told = client.next_run(at(ended), Some(at(last)));
+            assert_eq!(
+                told,
+                NextRun {
+                    at: at(next),
+                    every_hours
+                }
+            );
+            let (started, said) = wait_on(client.schedule(), ended, Some(last), &[]);
+            assert_eq!((started, said), (told.at, vec![told.at]), "--every {every:?}");
+        }
+        // A cycle that ran past the next start: told that start, and the loop goes on at once.
+        let client = Client::open(&path, None).unwrap();
+        let told = client.next_run(at("2026-11-26T08:09:00Z"), Some(at(last)));
+        assert_eq!(told.at, at("2026-11-26T08:07:00Z"));
+        let (started, said) = wait_on(client.schedule(), "2026-11-26T08:09:00Z", Some(last), &[]);
+        assert_eq!((started, said), (at("2026-11-26T08:09:00Z"), vec![]));
     }
 
     #[test]
@@ -1266,7 +1370,11 @@ mod tests {
                 stop.ask("SIGTERM");
             });
             let mut waits = 0;
-            assert!(wait_until_due(&stop, Some(last), 1, 5, |_| waits += 1));
+            let schedule = Schedule {
+                every_hours: 1,
+                minute: 5,
+            };
+            assert!(wait_until_due(&stop, Some(last), schedule, |_| waits += 1));
             assert_eq!(waits, 1);
         });
         assert!(begun.elapsed() < Duration::from_secs(30));

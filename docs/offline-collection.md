@@ -12,9 +12,11 @@ qloudpulse ingests it through the same collectors that read live accounts today.
 The client needs nothing from our servers. It contacts qloudpulse only when the customer tells it to upload a
 finished bundle (`upload`, or `deliver.qloudpulse` in config) or sets it up from a setup code. With
 `deliver.qloudpulse` it also says how far the setup got and, after each run, what access it lacked
-([What to change in AWS](collect.md#what-to-change-in-aws)), and keeps which accounts and roles it reads the same as on
-the web ([One AWS setup](collect.md#one-aws-setup-here-and-on-the-web)). The web can change those, and never what is
-hidden or where bundles go. With pseudonymized account ids they are not synced.
+([What to change in AWS](collect.md#what-to-change-in-aws)) and when it runs next
+([When it runs next](collect.md#when-it-runs-next-on-qloudpulse)), and keeps which accounts and roles it reads the same
+as on the web ([One AWS setup](collect.md#one-aws-setup-here-and-on-the-web)). The web can change those, and never what
+is hidden or where bundles go. With pseudonymized account ids they are not synced, and no access is reported; when it
+runs next is still said, since that names no account.
 
 Besides AWS and that upload, the only host the default build contacts is `api.github.com` (and GitHub's release
 downloads for `update`), to learn of a newer release: from the commands a person runs at a terminal and from `ui`, at

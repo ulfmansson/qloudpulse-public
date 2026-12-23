@@ -101,8 +101,8 @@ These examples are compiled with the tests (`test/readme-examples.ts`), so they 
 - A JSON `null` reads as `undefined`.
 - The contract's `Export` model is named `ExportEscaped`, since `export` is a TypeScript keyword.
 - The routes of offline collection (`/v1/collection-bundles`, `/v1/collect-setup-progress`,
-  `/v1/collect-source-access`, `/v1/collect-source-setup`, `/v1/collection-sources/{sourceId}`) are left out:
-  `qloudpulse-collect` calls them.
+  `/v1/collect-source-access`, `/v1/collect-source-schedule`, `/v1/collect-source-setup`,
+  `/v1/collection-sources/{sourceId}`) are left out: `qloudpulse-collect` calls them.
 - Amounts are decimal strings, never rounded, as the API sends them. Parse them with a decimal library, not `Number`.
 
 ## Regenerate

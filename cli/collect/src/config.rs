@@ -782,7 +782,8 @@ home_region = "eu-west-1"
 
 # Which accounts are read, through which roles, and the bill's account and role ([[accounts]], [organization], [cur])
 # are kept the same here and on qloudpulse's AWS accounts page while [deliver.qloudpulse] is set. Where both changed,
-# this file wins. Nothing else in this file is sent to the web or changed by it.
+# this file wins. After each run, `run` also tells the web how many hours apart it runs ([run] every_hours) and when
+# it runs next. Nothing else in this file is sent to the web, and nothing in it is changed by the web but the above.
 
 # Accounts to read through a role you created in each. Leave them and [organization] out to read the credentials'
 # own account.
