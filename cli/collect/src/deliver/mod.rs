@@ -124,8 +124,13 @@ impl Deliverer<'_> {
                     if target == "qloudpulse" {
                         crate::setup::reached(self.config, crate::setup::Step::BundleSent);
                     }
+                    // Counted as delivered either way: what qloudpulse did not take is not sent again.
+                    #[cfg(feature = "upload")]
+                    let taken = !detail.contains(qloudpulse::HAS_HOUR);
+                    #[cfg(not(feature = "upload"))]
+                    let taken = true;
                     log::info(
-                        "delivered",
+                        if taken { "delivered" } else { "not taken" },
                         &[
                             ("bundle", name.clone()),
                             ("target", target.into()),
@@ -156,6 +161,18 @@ impl Deliverer<'_> {
             );
         }
         self.settle(bundle, &name, &mut state, details)
+    }
+
+    /// Forgets which targets have `bundle`: a cycle has packed its window again, so the file is another bundle under
+    /// the same name, and what the targets have is the earlier one.
+    pub fn forget(&self, bundle: &Path) -> Result<()> {
+        let bundle = crate::encrypt::bundle_of(bundle);
+        let mut state = load_state(&self.config.output_dir);
+        let known = bundle.file_name().and_then(|n| state.remove(&*n.to_string_lossy()));
+        if known.is_some() {
+            save_state(&self.config.output_dir, &state)?;
+        }
+        Ok(())
     }
 
     /// Notes that `target` has `bundle`, delivered some other way (`upload`, which answered `detail`), then deletes it

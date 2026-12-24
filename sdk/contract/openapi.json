@@ -3469,6 +3469,233 @@
         }
       }
     },
+    "/v1/collect-source-schedule": {
+      "post": {
+        "operationId": "reportCollectSourceSchedule",
+        "summary": "Report when qloudpulse-collect runs next",
+        "description": "Lets qloudpulse-collect say after each run when its next one is due, so that the Collection page can say when the data that comes with your bundles is next collected. No released version of qloudpulse-collect sends it yet, and a version that does not send it works as before: the page then says that the collector has not said when it runs next. A client that runs in its own loop (`run`) is to send the time its next run starts and how often it runs. One that ran once (`run --once`, as under cron or a Kubernetes CronJob) is to send a `nextRun` of null: what starts it next is not known to it, and the page says so. Each report replaces the source's last one, and one from a source that has not reported for 14 days is no longer shown.\n\nThe body holds the source's id, a time and a number of hours: nothing collected, and no account, role or name, so a client set to pseudonymize account ids sends it too. Taken with any of your company's `qpev_` tokens, an event source's or a member's own; a token made from a setup code reports for its own source only. The body is read up to 1 KiB, and a token may send 10 reports a minute. The reports are a convenience: a client should go on with its run whatever this route answers.",
+        "tags": [
+          "Offline collection"
+        ],
+        "security": [
+          {
+            "sourceToken": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "provider",
+                  "sourceId"
+                ],
+                "properties": {
+                  "provider": {
+                    "type": "string",
+                    "description": "The provider the source collects from.",
+                    "x-extensible-enum": [
+                      "aws"
+                    ]
+                  },
+                  "sourceId": {
+                    "type": "string",
+                    "pattern": "^[A-Za-z0-9_-]{1,64}$",
+                    "description": "The `source_id` of the client's config."
+                  },
+                  "nextRun": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "format": "date-time",
+                    "description": "When the client's next run is due to start, in UTC, such as `2026-12-23T11:05:00Z`. Null, or left out, when it schedules no run itself: a single run. Not more than a day back or 367 days ahead."
+                  },
+                  "everyHours": {
+                    "type": [
+                      "integer",
+                      "null"
+                    ],
+                    "minimum": 1,
+                    "maximum": 8760,
+                    "description": "How often the client's own loop runs, in whole hours. Null, or left out, without a `nextRun`."
+                  }
+                }
+              },
+              "examples": {
+                "loop": {
+                  "summary": "A client that runs every hour",
+                  "value": {
+                    "provider": "aws",
+                    "sourceId": "main",
+                    "nextRun": "2026-12-23T11:05:00Z",
+                    "everyHours": 1
+                  }
+                },
+                "once": {
+                  "summary": "A single run, which schedules none itself",
+                  "value": {
+                    "provider": "aws",
+                    "sourceId": "main",
+                    "nextRun": null,
+                    "everyHours": null
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "The schedule is kept in place of the source's last one."
+          },
+          "400": {
+            "description": "The body is not JSON, or a field is not of its shape; `detail` says which.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                },
+                "examples": {
+                  "time": {
+                    "summary": "Not a time",
+                    "value": {
+                      "type": "https://qloudpulse.com/api-reference.html#problem-invalid-request",
+                      "title": "Invalid request",
+                      "status": 400,
+                      "detail": "nextRun is the UTC time the client runs next, such as 2026-12-23T11:05:00Z, or null when it schedules no run itself.",
+                      "instance": "/v1/collect-source-schedule"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No token, or one that is malformed, wrong, expired or removed, or whose owner left. The answer carries `WWW-Authenticate: Bearer` and does not say which.",
+            "headers": {
+              "WWW-Authenticate": {
+                "schema": {
+                  "type": "string",
+                  "examples": [
+                    "Bearer"
+                  ]
+                }
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                },
+                "examples": {
+                  "wrong": {
+                    "summary": "Not one of your company's tokens",
+                    "value": {
+                      "type": "https://qloudpulse.com/api-reference.html#problem-not-your-token",
+                      "title": "Not your token",
+                      "status": 401,
+                      "detail": "The token is not one of this company's: it may have expired, been removed, or its owner left. Run qloudpulse-collect login again, or make one under Your tokens.",
+                      "instance": "/v1/collect-source-schedule"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Offline collection bundles are not taken here, or your company is paused, deleted or a demo company.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                },
+                "examples": {
+                  "off": {
+                    "summary": "Not taken here",
+                    "value": {
+                      "type": "https://qloudpulse.com/api-reference.html#problem-not-taking-bundles",
+                      "title": "Not taking bundles",
+                      "status": 404,
+                      "detail": "Offline collection bundles are not taken here.",
+                      "instance": "/v1/collect-source-schedule"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The body is longer than 1 KiB.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                },
+                "examples": {
+                  "long": {
+                    "summary": "Too long",
+                    "value": {
+                      "type": "https://qloudpulse.com/api-reference.html#problem-too-large",
+                      "title": "Too large",
+                      "status": 413,
+                      "detail": "A schedule is provider, sourceId, nextRun and everyHours.",
+                      "instance": "/v1/collect-source-schedule"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Past 10 reports a minute from this token, or past the 50 sources a company's clients may report. This answer has no `Retry-After`.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                },
+                "examples": {
+                  "many": {
+                    "summary": "Too many reports",
+                    "value": {
+                      "type": "https://qloudpulse.com/api-reference.html#problem-rate-limited",
+                      "title": "Too many requests",
+                      "status": 429,
+                      "detail": "Past 10 schedules a minute from this token. Wait a minute and send again.",
+                      "instance": "/v1/collect-source-schedule"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "The schedule could not be kept just now. The run is not affected.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                },
+                "examples": {
+                  "later": {
+                    "summary": "Not kept",
+                    "value": {
+                      "type": "https://qloudpulse.com/api-reference.html#problem-not-handed-on",
+                      "title": "Try again",
+                      "status": 502,
+                      "detail": "The schedule could not be kept just now. The run is not affected.",
+                      "instance": "/v1/collect-source-schedule"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/collect-source-setup": {
       "post": {
         "operationId": "syncCollectSourceSetup",

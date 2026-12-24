@@ -106,9 +106,10 @@ pub fn run_with_ui(config_path: PathBuf, every: Option<u32>, options: Options) -
     let run = shared.run.as_ref().expect("run --ui keeps a run log");
     let stop = &crate::stop::STOP;
     let mut last = None;
+    let mut watch = crate::run::Watch::new(&config_path);
     while stop.asked().is_none() {
         let schedule = current.schedule();
-        let stopped = wait_until_due(stop, last, schedule, |next| {
+        let stopped = wait_until_due(stop, last, schedule, &mut watch, |next| {
             let mut log_ = lock(run);
             log_.next = Some(next);
             log_.every_hours = schedule.every_hours;
@@ -164,6 +165,7 @@ pub fn run_with_ui(config_path: PathBuf, every: Option<u32>, options: Options) -
         if let Err(e) = &result {
             log::error("cycle failed", &[("error", format!("{e:#}"))]);
         }
+        watch.tried(&current.config, started);
         current.tell_access();
         // The config the next wait runs on is this one: it is read again only after that wait.
         if stop.asked().is_none() {
