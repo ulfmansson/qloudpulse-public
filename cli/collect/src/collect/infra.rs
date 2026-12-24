@@ -1164,6 +1164,7 @@ mod tests {
             spot_history: false,
             progress: None,
             parallel: 1,
+            names: Default::default(),
         };
         let account = Account {
             id: "111122223333".into(),

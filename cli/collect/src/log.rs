@@ -57,7 +57,8 @@ pub fn text_line(now: &str, level: &str, message: &str, fields: &[(&str, String)
     )
 }
 
-/// `fields` must not carry customer values: names of operations, counts, paths and error codes only.
+/// `fields` must not carry customer values: names of operations, counts, paths and error codes only. The one exception
+/// is an account's name beside its ID, left out when account IDs are pseudonymized.
 pub fn event(level: &str, message: &str, fields: &[(&str, String)]) {
     let now = jiff::Timestamp::now().strftime("%Y-%m-%dT%H:%M:%SZ").to_string();
     if JSON.load(Ordering::Relaxed) {

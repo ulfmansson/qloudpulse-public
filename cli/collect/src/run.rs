@@ -524,6 +524,11 @@ impl Client {
             spot_history: daily,
             progress: self.progress.as_deref(),
             parallel: self.config.run.parallel,
+            // Hidden in the bundle, a name is not told in the log either.
+            names: match self.config.identifiers.account_ids {
+                crate::config::IdAction::Keep => access.names.clone(),
+                crate::config::IdAction::Pseudonymize => Default::default(),
+            },
         };
         log::info(
             "collecting",

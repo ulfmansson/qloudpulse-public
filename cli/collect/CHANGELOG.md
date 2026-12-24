@@ -10,6 +10,10 @@ whose section has no date, or while Unreleased still has lines.
 
 ## [Unreleased]
 
+- **`collector stopped` in the log has the account's name**, as `account_name` beside `account`, when the client reads an
+  organization. It is left out with `account_ids = "pseudonymize"`, and an account that only `[[accounts]]` names has
+  its ID alone. No new IAM action is needed.
+
 ## [0.3.0] - 2026-12-16
 
 - **The AWS setup is one, in the config and on the web, and is kept the same**: which accounts are read, through which
