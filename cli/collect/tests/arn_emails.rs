@@ -218,6 +218,7 @@ fn the_bill_is_packed_without_addresses_and_its_tags_are_still_found() {
         spot_history: true,
         progress: None,
         parallel: 1,
+        names: Default::default(),
     };
     let account = Account {
         id: ACCOUNT.into(),
