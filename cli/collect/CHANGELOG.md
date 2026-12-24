@@ -10,6 +10,15 @@ whose section has no date, or while Unreleased still has lines.
 
 ## [Unreleased]
 
+- **`--log-level` (`-l`) chooses how much the log says.** `debug`, `info` (the default), `warn` or `error`, on any
+  command: `qloudpulse-collect -l debug run`. `debug` was reachable only as `QLOUDPULSE_COLLECT_LOG=debug`, and
+  nothing made a run quieter. The variable still works and now takes the other levels too; the option wins over it,
+  and a value that names no level is ignored, as before. The line that says what to change in AWS and a failed
+  command's `error:` are written at every level. [Every hour](../../docs/collect.md#every-hour).
+- **The log says which days of the bill were read.** `reading the bill` named the months asked for, and nothing said
+  how far the export had come. A `bill read` line now follows it with the number of rows and the first and the last
+  day among them, such as `rows=18240 first_day=2026-11-01 last_day=2026-12-23`. Nothing in the bundle changes.
+  [The bill](../../docs/collect.md#the-bill).
 - **An hour is collected once more when more can be read in the middle of it.** An account added in the middle of an
   hour was read for the first time by the next cycle, for the next hour, and a `run` that started again within the
   hour collected nothing, whatever had changed. `output_dir/.last-packed` now also holds how each account stood when
