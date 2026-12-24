@@ -5,12 +5,13 @@
 //! would give the ids away. The list replaces the source's last one. A refusal, or a qloudpulse built before the
 //! report (404, or 502 from what stands in front of it), is logged at debug and changes nothing.
 
-use crate::access::{Access, Kind, Problem, runs_as};
+use crate::access::{Access, Kept, Kind, Problem, Purpose, runs_as};
 use crate::aws::{HttpRequest, Transport, UreqTransport};
 use crate::config::{Config, IdAction, QloudpulseTarget};
 use crate::log;
 use crate::run::Client;
 use anyhow::Result;
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
@@ -21,18 +22,34 @@ pub const ACCESS: &str = "/v1/collect-source-access";
 /// What qloudpulse takes at most.
 const MOST_PROBLEMS: usize = 500;
 const MOST_BYTES: usize = 256 * 1024;
-/// In `output_dir`: what the last daily run lacked. The bill, the forecast and carbon are read once a day, and the
-/// reports of the hours between would otherwise say that nothing is missing there.
+/// In `output_dir`: what the last run reported, for the next one, which does not look at everything
+/// ([`Access::with_earlier`]). Named for the daily runs, which alone wrote it up to 0.4.2.
 const DAILY: &str = ".access-daily.json";
 
 #[derive(Serialize, Deserialize)]
-struct Daily {
+struct Earlier {
     /// The config it ran with: after a change the next daily run says anew.
     config_sha256: String,
     problems: Vec<Problem>,
     /// For each of `problems`, in their order: the calls its action was named in ([`Access::named_in`]).
     #[serde(default)]
     named_in: Vec<BTreeSet<String>>,
+    /// For each of `problems`: when it was last found.
+    #[serde(default)]
+    found: Vec<Option<Timestamp>>,
+}
+
+impl Earlier {
+    fn kept(self) -> impl Iterator<Item = Kept> {
+        let named_in = self.named_in.into_iter().chain(std::iter::repeat(BTreeSet::new()));
+        let found = self.found.into_iter().chain(std::iter::repeat(None));
+        let all = self.problems.into_iter().zip(named_in).zip(found);
+        all.map(|((problem, named_in), found)| Kept {
+            problem,
+            named_in,
+            found,
+        })
+    }
 }
 
 /// Where this config's reports go; `None` when it sends none.
@@ -50,6 +67,7 @@ pub fn after_run(client: &Client) -> Option<String> {
         client,
         &std::env::var("AWS_ROLE_ARN").ok(),
         &crate::run::aws_config_text(),
+        Timestamp::now(),
     )
 }
 
@@ -58,6 +76,7 @@ fn after_run_with(
     client: &Client,
     known_role: &Option<String>,
     aws_config: &str,
+    now: Timestamp,
 ) -> Option<String> {
     let access = client.access.lock().ok()?.take()?;
     let target = target(&client.config)?;
@@ -66,7 +85,7 @@ fn after_run_with(
         not_sent("no token");
         return None;
     };
-    let problems = with_daily(client, &access);
+    let problems = with_earlier(client, &access, now);
     if problems.is_empty() && access.unknown {
         not_sent("the run failed for another reason");
         return None;
@@ -95,40 +114,52 @@ fn after_run_with(
     }
 }
 
-/// The run's problems, the first to fix first, with those of the last daily run that this one did not look at.
-fn with_daily(client: &Client, access: &Access) -> Vec<Problem> {
-    let mut problems = access.problems.clone();
-    let path = client.config.output_dir.join(DAILY);
-    if access.finished {
-        let config_sha256 = hex::encode(Sha256::digest(&client.config_bytes));
-        if access.daily {
-            let daily = Daily {
-                config_sha256,
-                named_in: problems.iter().map(|p| access.named_in(p)).collect(),
-                problems: problems.clone(),
-            };
-            let kept = crate::paths::create_data_dir(&client.config.output_dir)
-                .map_err(anyhow::Error::from)
-                .and_then(|()| Ok(crate::private::write(&path, &serde_json::to_vec(&daily)?)?));
-            if let Err(e) = kept {
-                log::debug("daily access not kept", &[("error", format!("{e:#}"))]);
-            }
-        } else if let Some(daily) = std::fs::read(&path)
-            .ok()
-            .and_then(|b| serde_json::from_slice::<Daily>(&b).ok())
-            .filter(|d| d.config_sha256 == config_sha256)
-        {
-            let none = BTreeSet::new();
-            for (n, p) in daily.problems.into_iter().enumerate() {
-                let named_in = daily.named_in.get(n).unwrap_or(&none);
-                if !access.checked_again(&p, named_in) && !problems.contains(&p) {
-                    problems.push(p);
-                }
-            }
-        }
+/// The run's problems, the first to fix first, with those of earlier runs that are there still
+/// ([`Access::with_earlier`]).
+fn with_earlier(client: &Client, access: &Access, now: Timestamp) -> Vec<Problem> {
+    if !access.finished {
+        let mut problems = access.problems.clone();
+        problems.sort();
+        return problems;
     }
-    problems.sort();
+    let path = client.config.output_dir.join(DAILY);
+    let config_sha256 = hex::encode(Sha256::digest(&client.config_bytes));
+    let earlier = std::fs::read(&path)
+        .ok()
+        .and_then(|b| serde_json::from_slice::<Earlier>(&b).ok())
+        .filter(|e| e.config_sha256 == config_sha256);
+    let earlier = earlier.into_iter().flat_map(Earlier::kept);
+    let earlier = earlier.filter(|k| is_read(client, &k.problem));
+    let all = access.with_earlier(access.problems.iter(), earlier, now);
+    let problems: Vec<Problem> = all.iter().map(|k| k.problem.clone()).collect();
+    let earlier = Earlier {
+        config_sha256,
+        problems: problems.clone(),
+        found: all.iter().map(|k| k.found).collect(),
+        named_in: all.into_iter().map(|k| k.named_in).collect(),
+    };
+    let kept = crate::paths::create_data_dir(&client.config.output_dir)
+        .map_err(anyhow::Error::from)
+        .and_then(|()| Ok(crate::private::write(&path, &serde_json::to_vec(&earlier)?)?));
+    if let Err(e) = kept {
+        log::debug("access not kept", &[("error", format!("{e:#}"))]);
+    }
     problems
+}
+
+/// Whether the account `problem` is in is still read, as far as this run knows: not one that has left the organization,
+/// where no run looks again.
+fn is_read(client: &Client, problem: &Problem) -> bool {
+    if problem.purpose != Some(Purpose::Account) {
+        return true;
+    }
+    let listed = client.organization.lock().ok().and_then(|o| o.clone());
+    listed.is_none_or(|o| problem.account_id.as_ref().is_some_and(|id| o.accounts.contains(id)))
+        || client
+            .config
+            .accounts
+            .iter()
+            .any(|a| Some(&a.role_arn) == problem.role.as_ref())
 }
 
 /// The request that reports `problems`, the first ones when they are more than qloudpulse takes.
@@ -233,30 +264,71 @@ mod tests {
         }
     }
 
-    /// AWS: whose credentials they are, and one refused call; everything else is empty.
-    struct Aws;
+    /// AWS: whose credentials they are, a bill with one instance of account 111122223333, and the calls it refuses, by
+    /// a word of their request, each with the IAM action its answer names, if any. Everything else is empty.
+    struct Aws(&'static [(&'static str, &'static str)]);
+    const NO_VOLUMES: Aws = Aws(&[("DescribeVolumes&", "")]);
     impl Transport for Aws {
         fn send(&self, r: &HttpRequest) -> Result<HttpResponse> {
             let body = String::from_utf8_lossy(&r.body);
+            let target = r.headers.iter().find(|(k, _)| k == "x-amz-target");
+            let target = target.map(|(_, v)| v.as_str()).unwrap_or_default();
+            let sends_json = |(k, v): &(String, String)| k == "content-type" && v.contains("json");
+            let json = !target.is_empty() || r.method == "GET" || r.headers.iter().any(sends_json);
+            let asks = |word: &str| body.contains(word) || target.ends_with(word) || r.url.contains(word);
             let (status, body) = if body.contains("GetCallerIdentity") {
                 (
                     200,
-                    "<R><GetCallerIdentityResult><Account>111122223333</Account><Arn>arn:aws:sts::111122223333:assumed-role/collector/jane@example.com</Arn></GetCallerIdentityResult></R>",
+                    "<R><GetCallerIdentityResult><Account>111122223333</Account><Arn>arn:aws:sts::111122223333:assumed-role/collector/jane@example.com</Arn></GetCallerIdentityResult></R>".to_string(),
                 )
-            } else if body.contains("DescribeVolumes&") {
-                (
-                    403,
-                    "<R><Errors><Error><Code>UnauthorizedOperation</Code><Message>jane@example.com may not</Message></Error></Errors></R>",
-                )
-            } else if r.headers.iter().any(|(k, _)| k == "x-amz-target") || r.method == "GET" {
-                (200, "{}")
+            } else if let Some((_, named)) = self.0.iter().find(|(word, _)| asks(word)) {
+                let message = match *named {
+                    "" => "jane@example.com may not".to_string(),
+                    action => format!("jane@example.com is not authorized to perform: {action} on x"),
+                };
+                let body = if json {
+                    serde_json::json!({"__type": "AccessDeniedException", "message": message}).to_string()
+                } else {
+                    format!(
+                        "<R><Errors><Error><Code>UnauthorizedOperation</Code><Message>{message}</Message></Error></Errors></R>"
+                    )
+                };
+                (403, body)
+            } else if json {
+                let row = |cells: [&str; 6]| serde_json::json!({"Data": cells.map(|c| serde_json::json!({"VarCharValue": c}))});
+                let names = [
+                    "day",
+                    "account_id",
+                    "line_item_type",
+                    "product_code",
+                    "resource_id",
+                    "region",
+                ];
+                let usage = [
+                    "2026-12-14",
+                    "111122223333",
+                    "Usage",
+                    "AmazonEC2",
+                    "i-0abc",
+                    "eu-west-1",
+                ];
+                let answer = match target.rsplit('.').next().unwrap_or_default() {
+                    "StartQueryExecution" => serde_json::json!({"QueryExecutionId": "q"}),
+                    "GetQueryExecution" => serde_json::json!({"QueryExecution": {"Status": {"State": "SUCCEEDED"}}}),
+                    "GetQueryResults" => serde_json::json!({"ResultSet": {
+                        "ResultSetMetadata": {"ColumnInfo": names.map(|n| serde_json::json!({"Name": n}))},
+                        "Rows": [row(names), row(usage)],
+                    }}),
+                    _ => serde_json::json!({}),
+                };
+                (200, answer.to_string())
             } else {
-                (200, "<R/>")
+                (200, "<R/>".to_string())
             };
             Ok(HttpResponse {
                 status,
                 headers: vec![],
-                body: body.into(),
+                body: body.into_bytes(),
             })
         }
     }
@@ -305,7 +377,7 @@ mod tests {
             config,
             config_bytes: text.into_bytes(),
             credentials: CredentialSource::from_roles(Box::new(fake)),
-            transport: Box::new(Aws),
+            transport: Box::new(NO_VOLUMES),
             force_daily: false,
             progress: None,
             organization: Default::default(),
@@ -319,7 +391,11 @@ mod tests {
     }
 
     fn report(to: &Qloudpulse, client: &Client) -> Option<String> {
-        after_run_with(to, client, &None, "")
+        report_at(to, client, at(7))
+    }
+
+    fn report_at(to: &Qloudpulse, client: &Client, now: Timestamp) -> Option<String> {
+        after_run_with(to, client, &None, "", now)
     }
 
     #[test]
@@ -402,6 +478,180 @@ mod tests {
         // Another process an hour later, as `run --once` is.
         assert!(has_bill(&client(dir.path(), refused.clone(), &cur), 7));
         assert!(!has_bill(&client(dir.path(), refused, &format!("{cur}# edited")), 8));
+    }
+
+    fn day(day: u8, hour: u8) -> Timestamp {
+        format!("2026-12-{day:02}T{hour:02}:05:00Z").parse().unwrap()
+    }
+
+    /// A client of the config `more`, whose AWS refuses the roles and the calls `refused`.
+    fn refusing(
+        dir: &std::path::Path,
+        more: &str,
+        refused: &'static [&'static str],
+        calls: &'static [(&'static str, &'static str)],
+    ) -> Client {
+        let fake = Fake {
+            refused,
+            ..Fake::default()
+        };
+        let mut client = client(dir, fake, more);
+        client.transport = Box::new(Aws(calls));
+        client
+    }
+
+    /// The reads that a run of `client` at `now` leaves missing in account 111122223333: the same ones on the local
+    /// UI's page of accounts and in the report.
+    fn missing(client: &Client, now: Timestamp) -> Vec<String> {
+        const ID: &str = "111122223333";
+        client.collect_in_memory(now).unwrap();
+        crate::role_status::keep(client, client.access.lock().unwrap().as_ref().unwrap(), now);
+        let to = Qloudpulse::ok();
+        report_at(&to, client, now);
+        let problems: Vec<Problem> = serde_json::from_value(to.sent()[0]["problems"].clone()).unwrap();
+        let there = |p: &Problem| p.purpose == Some(Purpose::Account) && p.account_id.as_deref() == Some(ID);
+        let reported: Vec<String> = problems.into_iter().filter(there).filter_map(|p| p.action).collect();
+        let roles = crate::role_status::Roles::load(&client.config);
+        let shown = &roles.account(&client.config, ID).unwrap().missing;
+        assert_eq!(
+            shown.iter().collect::<Vec<_>>(),
+            reported.iter().collect::<Vec<_>>(),
+            "at {now}"
+        );
+        reported
+    }
+
+    #[test]
+    fn a_day_whose_bill_cannot_be_read_forgets_nothing() {
+        const CUR: &str = "[cur]\naccount = \"111122223333\"\n";
+        const TAGS: (&str, &str) = ("GetResources", "");
+        const NO_BILL: (&str, &str) = ("StartQueryExecution", "");
+        let dir = tempfile::tempdir().unwrap();
+        let run = |calls| refusing(dir.path(), CUR, &[], calls);
+        // The inventory looks up what is on the bill.
+        assert_eq!(missing(&run(&[TAGS]), day(15, 6)), ["tag:GetResources"]);
+        assert_eq!(
+            missing(&run(&[TAGS]), day(15, 7)),
+            ["tag:GetResources"],
+            "not asked this hour"
+        );
+        // Without the bill it is not tried.
+        assert_eq!(missing(&run(&[TAGS, NO_BILL]), day(16, 6)), ["tag:GetResources"]);
+        assert_eq!(missing(&run(&[TAGS]), day(16, 7)), ["tag:GetResources"]);
+        // Allowed since: the next daily run that reads the bill says so.
+        assert!(missing(&run(&[]), day(17, 6)).is_empty());
+        assert!(missing(&run(&[]), day(17, 7)).is_empty());
+    }
+
+    #[test]
+    fn a_day_whose_role_cannot_be_used_forgets_nothing() {
+        const CARBON: (&str, &str) = ("estimated-carbon-emissions", "");
+        const READ: &str = "sustainability:GetEstimatedCarbonEmissions";
+        let dir = tempfile::tempdir().unwrap();
+        // The carbon estimate is read once a day.
+        let run = |roles, calls| refusing(dir.path(), "carbon = true\n", roles, calls);
+        assert_eq!(missing(&run(&[], &[CARBON]), day(15, 6)), [READ]);
+        assert_eq!(missing(&run(&[HUB], &[CARBON]), day(16, 6)), [READ]);
+        // The role works again, and the hours between do not ask.
+        assert_eq!(missing(&run(&[], &[CARBON]), day(16, 7)), [READ]);
+        assert!(missing(&run(&[], &[]), day(17, 6)).is_empty());
+        assert!(missing(&run(&[], &[]), day(17, 7)).is_empty());
+    }
+
+    #[test]
+    fn what_was_put_right_does_not_come_back() {
+        const VOLUMES: (&str, &str) = ("DescribeVolumes&", "");
+        let dir = tempfile::tempdir().unwrap();
+        let run = |roles, calls| refusing(dir.path(), "", roles, calls);
+        assert_eq!(missing(&run(&[], &[VOLUMES]), day(15, 6)), ["ec2:DescribeVolumes"]);
+        assert!(missing(&run(&[], &[]), day(15, 7)).is_empty());
+        // Nothing is read there in this hour, and what the daily run found is over all the same.
+        assert!(missing(&run(&[HUB], &[]), day(15, 8)).is_empty());
+        // Nor does what an hour between found wait for the next daily run to be kept.
+        assert_eq!(missing(&run(&[], &[VOLUMES]), day(15, 9)), ["ec2:DescribeVolumes"]);
+        assert_eq!(missing(&run(&[HUB], &[VOLUMES]), day(15, 10)), ["ec2:DescribeVolumes"]);
+    }
+
+    #[test]
+    fn what_no_run_looks_at_again_is_reported_for_a_week() {
+        const VOLUMES: (&str, &str) = ("DescribeVolumes&", "");
+        let dir = tempfile::tempdir().unwrap();
+        let run = |roles| refusing(dir.path(), "", roles, &[VOLUMES]);
+        assert_eq!(missing(&run(&[]), day(1, 6)).len(), 1);
+        for d in 2..8 {
+            assert_eq!(missing(&run(&[HUB]), day(d, 6)).len(), 1, "day {d}");
+        }
+        assert!(missing(&run(&[HUB]), day(8, 6)).is_empty());
+    }
+
+    /// Reports a run of `client` that found `problems` and looked at nothing else, and returns what it sent.
+    fn found(client: &Client, problems: &[Problem], daily: bool, now: Timestamp) -> Vec<Problem> {
+        let mut access = Access::default();
+        (access.finished, access.daily) = (true, daily);
+        access.problems = problems.to_vec();
+        *client.access.lock().unwrap() = Some(access);
+        let to = Qloudpulse::ok();
+        report_at(&to, client, now);
+        serde_json::from_value(to.sent()[0]["problems"].clone()).unwrap()
+    }
+
+    #[test]
+    fn an_account_that_left_the_organization_is_not_reported() {
+        const LEFT: &str = "arn:aws:iam::123456789012:role/qloudpulse-collect";
+        let dir = tempfile::tempdir().unwrap();
+        let more = format!("[organization]\nrole_arn = \"{HUB}\"\n");
+        let client = client(dir.path(), Fake::default(), &more);
+        let listed = |ids: Option<&[&str]>| {
+            *client.organization.lock().unwrap() = ids.map(|ids| crate::collect::OrganizationOutcome {
+                accounts: ids.iter().map(|id| id.to_string()).collect(),
+                ..Default::default()
+            });
+        };
+        let no_role = Problem {
+            kind: Kind::AssumeRole,
+            purpose: Some(Purpose::Account),
+            account_id: Some("123456789012".into()),
+            role: Some(LEFT.into()),
+            action: None,
+        };
+        listed(Some(&["111122223333", "123456789012"]));
+        let one = std::slice::from_ref(&no_role);
+        assert_eq!(found(&client, one, true, day(15, 6)), one);
+        // Not listed this time, so no role of the organization is tried.
+        listed(None);
+        assert_eq!(found(&client, &[], true, day(16, 6)), one);
+        listed(Some(&["111122223333"]));
+        assert!(found(&client, &[], false, day(16, 7)).is_empty());
+    }
+
+    #[test]
+    fn what_an_earlier_version_kept_is_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let client = client(dir.path(), Fake::default(), "");
+        let named = Problem {
+            kind: Kind::Permission,
+            purpose: Some(Purpose::Account),
+            account_id: Some("111122223333".into()),
+            role: Some(HUB.into()),
+            action: Some("sqs:GetQueueAttributes".into()),
+        };
+        let mut kept = serde_json::json!({
+            "config_sha256": hex::encode(Sha256::digest(&client.config_bytes)),
+            "problems": [&named],
+        });
+        let file = client.config.output_dir.join(DAILY);
+        std::fs::create_dir(&client.config.output_dir).unwrap();
+        let one = std::slice::from_ref(&named);
+        // As 0.4.1 wrote it, without the call: until a daily run.
+        std::fs::write(&file, kept.to_string()).unwrap();
+        assert_eq!(found(&client, &[], false, day(1, 7)), one);
+        assert!(found(&client, &[], true, day(2, 6)).is_empty());
+        // With the call and not the time: until the call is made, or for a week from now.
+        kept["named_in"] = serde_json::json!([["cloudcontrol:GetResource"]]);
+        std::fs::write(&file, kept.to_string()).unwrap();
+        assert_eq!(found(&client, &[], true, day(3, 6)), one);
+        assert_eq!(found(&client, &[], true, day(10, 5)), one);
+        assert!(found(&client, &[], true, day(10, 6)).is_empty());
     }
 
     #[test]

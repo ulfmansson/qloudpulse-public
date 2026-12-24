@@ -10,6 +10,15 @@ whose section has no date, or while Unreleased still has lines.
 
 ## [Unreleased]
 
+- **A missing read stays on the list until a run has tried it again.** The local UI's **AWS accounts** and the report to
+  qloudpulse took a daily run that finished for one that had made every call. On a day when the bill could not be read,
+  the inventory, which looks up what is on the bill, was not tried, and when an account's role could not be used,
+  nothing was tried there. What an earlier run had been refused was then gone from both, and they said "Works" until a
+  daily run was refused it again. A run now counts for the calls it made, on both alike. The two also differed after a
+  read was put right between two daily runs: the report named it again in an hour in which the role could not be used.
+  A read that no run has tried for seven days goes, since what it was for may be gone, and an account that has left the
+  organization is no longer reported. [What to change in AWS](../../docs/collect.md#what-to-change-in-aws).
+
 ## [0.4.2] - 2026-12-24
 
 - **`--log-level` (`-l`) chooses how much the log says.** `debug`, `info` (the default), `warn` or `error`, on any

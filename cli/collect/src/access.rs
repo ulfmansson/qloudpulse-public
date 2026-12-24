@@ -8,8 +8,10 @@
 use crate::aws::session::RenewalFailed;
 use crate::callplan::CallPlan;
 use crate::record::Record;
+use jiff::{SignedDuration, Timestamp};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
+use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::OnceLock;
 
@@ -50,6 +52,21 @@ pub struct Problem {
     pub account_id: Option<String>,
     pub role: Option<String>,
     pub action: Option<String>,
+}
+
+/// How long a problem is kept that no run looks at again. A run that cannot use a role, or could not read the bill that
+/// says what to look up, leaves its reads untried for a while. But what a read was for can also be gone, and then no
+/// run ever says that it is allowed by now.
+const KEPT_FOR: SignedDuration = SignedDuration::from_hours(7 * 24);
+
+/// A problem as it is kept for the runs after the one that found it ([`Access::with_earlier`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Kept {
+    pub problem: Problem,
+    /// What [`Access::named_in`] said of it, without the calls that a run has made since.
+    pub named_in: BTreeSet<String>,
+    /// When it was last found; `None` where it was kept without, as up to 0.4.2.
+    pub found: Option<Timestamp>,
 }
 
 /// Why credentials could not be had.
@@ -173,7 +190,7 @@ pub struct Access {
     pub bill: Option<String>,
     /// What the run asked for, refused or not.
     tried: BTreeSet<(Purpose, String, String)>,
-    /// Where AWS named another action than the call's own when it refused: the calls it said so of, by their own.
+    /// The calls each action was refused in, by their own actions. AWS often names another than the call's own.
     named_in: BTreeMap<Problem, BTreeSet<String>>,
 }
 
@@ -245,7 +262,14 @@ impl Access {
                 "aws-cur-collect" | "aws-forecast-collect" => (Purpose::Bill, self.bill.as_ref()),
                 _ => (Purpose::Account, self.roles.get(&r.account)),
             };
-            self.tried.insert((purpose, r.account.clone(), op.iam_action.clone()));
+            // As a problem has it: the role's, which for the bill can be another than the one read.
+            let account_id = match role {
+                Some(role) => role_account(role),
+                None => crate::config::is_account_id(&r.account).then(|| r.account.clone()),
+            };
+            if let Some(id) = &account_id {
+                self.tried.insert((purpose, id.clone(), op.iam_action.clone()));
+            }
             let refused = r.error_code.as_deref().is_some_and(|c| REFUSED.contains(&c));
             let action = if refused {
                 named_action(&r.response.body).unwrap_or_else(|| op.iam_action.clone())
@@ -263,10 +287,6 @@ impl Access {
             } else {
                 continue;
             };
-            let account_id = match role {
-                Some(role) => role_account(role),
-                None => crate::config::is_account_id(&r.account).then(|| r.account.clone()),
-            };
             let Some(account_id) = account_id else { continue };
             let problem = Problem {
                 kind: Kind::Permission,
@@ -275,39 +295,114 @@ impl Access {
                 role: role.cloned(),
                 action: Some(action),
             };
-            if problem.action.as_ref() != Some(&op.iam_action) {
-                self.named_in
-                    .entry(problem.clone())
-                    .or_default()
-                    .insert(op.iam_action.clone());
-            }
+            let calls = self.named_in.entry(problem.clone()).or_default();
+            calls.insert(op.iam_action.clone());
             self.add(problem);
         }
     }
 
     /// The calls AWS refused with `problem`'s action in its words, by their own actions; none when the action is the
-    /// call's own. Kept beside a problem that outlives the run, for [`Access::checked_again`]: once the role allows
-    /// the action nothing names it any more, and only those calls being made again says that it was looked at.
+    /// call's own and no other call was refused it. Kept beside a problem that outlives the run, for
+    /// [`Access::checked_again`]: once the role allows the action nothing names it any more, and only those calls being
+    /// made again says that it was looked at.
     pub fn named_in(&self, problem: &Problem) -> BTreeSet<String> {
-        self.named_in.get(problem).cloned().unwrap_or_default()
+        let calls = self.named_in.get(problem).cloned().unwrap_or_default();
+        named_in(problem, calls)
     }
 
     /// Whether this run looked again at what `earlier` says was missing, so that its own answer counts. `named_in`:
     /// what [`Access::named_in`] said of it in the run that found it.
     pub fn checked_again(&self, earlier: &Problem, named_in: &BTreeSet<String>) -> bool {
         match (earlier.kind, earlier.purpose, &earlier.account_id, &earlier.action) {
-            (Kind::Permission, Some(purpose), Some(account), Some(action)) => {
-                let tried = |action: &String| self.tried.contains(&(purpose, account.clone(), action.clone()));
-                if named_in.is_empty() {
-                    tried(action)
-                } else {
-                    named_in.iter().all(tried)
-                }
+            (Kind::Permission, Some(_), Some(_), Some(_)) => {
+                calls(earlier, named_in).iter().all(|call| self.tried(earlier, call))
             }
-            // Every run assumes the hub and the accounts' roles; only a daily one the bill's.
-            (Kind::AssumeRole, purpose, ..) => self.daily || purpose != Some(Purpose::Bill),
+            (Kind::AssumeRole, ..) => earlier.role.as_ref().is_none_or(|role| self.asked_for(role)),
             _ => true,
         }
+    }
+
+    /// Whether the run made `call` for the purpose of `problem` and in its account, refused or not.
+    fn tried(&self, problem: &Problem, call: &str) -> bool {
+        let (Some(purpose), Some(account)) = (problem.purpose, &problem.account_id) else {
+            return false;
+        };
+        self.tried.contains(&(purpose, account.clone(), call.to_string()))
+    }
+
+    /// Whether the run tried to assume `role`. Not every run does: the bill's is for a daily one, and an organization
+    /// that could not be listed leaves out its accounts'.
+    fn asked_for(&self, role: &String) -> bool {
+        let mut assumed = self.roles.values().chain(&self.hub).chain(&self.bill);
+        assumed.any(|r| r == role) || self.failures.iter().any(|f| f.role.as_ref() == Some(role))
+    }
+
+    /// The problems `own`, which this run found at `now`, with those of `earlier` runs that are there still. The local
+    /// UI's accounts ([`crate::role_status`]) and the report to qloudpulse ([`crate::access_report`]) both go by this,
+    /// so that they say the same.
+    ///
+    /// No run looks at everything, a daily one that finished no more than another: the inventory is tried only when the
+    /// bill could be read, and nothing is read through a role that cannot be used. So an earlier problem goes when the
+    /// calls it was found in were made again, in one run or in several, or when no run has made them for [`KEPT_FOR`].
+    pub fn with_earlier<'a>(
+        &self,
+        own: impl Iterator<Item = &'a Problem>,
+        earlier: impl Iterator<Item = Kept>,
+        now: Timestamp,
+    ) -> Vec<Kept> {
+        let own = own.map(|problem| Kept {
+            problem: problem.clone(),
+            named_in: self.named_in(problem),
+            found: Some(now),
+        });
+        let mut all: BTreeMap<Problem, Kept> = own.map(|k| (k.problem.clone(), k)).collect();
+        for mut k in earlier {
+            if self.checked_again(&k.problem, &k.named_in) || self.over(&mut k, now) {
+                continue;
+            }
+            let mut left = calls(&k.problem, &k.named_in);
+            left.retain(|call| !self.tried(&k.problem, call));
+            match all.entry(k.problem.clone()) {
+                Entry::Vacant(e) => {
+                    k.named_in = named_in(&k.problem, left);
+                    e.insert(k);
+                }
+                Entry::Occupied(mut e) => {
+                    let new = e.get_mut();
+                    left.extend(calls(&new.problem, &new.named_in));
+                    new.named_in = named_in(&k.problem, left);
+                }
+            }
+        }
+        all.into_values().collect()
+    }
+
+    /// Whether `kept`, which this run did not look at, is kept no longer. Only a run that got through its reading says
+    /// so: the UI's check reads nothing.
+    fn over(&self, kept: &mut Kept, now: Timestamp) -> bool {
+        if kept.found.is_none() && kept.problem.kind == Kind::Permission && kept.named_in.is_empty() {
+            // Up to 0.4.1 the call was not kept, and it may be another than the action's own, which no run then ever
+            // makes (0.4.2 keeps such a call). A daily run makes most of them: what it is still refused it finds anew.
+            return self.finished && self.daily;
+        }
+        let found = *kept.found.get_or_insert(now);
+        self.finished && now.duration_since(found) >= KEPT_FOR
+    }
+}
+
+/// The calls that `named_in` ([`Access::named_in`]) stands for: the action's own when it is empty.
+fn calls(problem: &Problem, named_in: &BTreeSet<String>) -> BTreeSet<String> {
+    match named_in.is_empty() {
+        true => problem.action.iter().cloned().collect(),
+        false => named_in.clone(),
+    }
+}
+
+/// `calls` as [`Access::named_in`] gives them.
+fn named_in(problem: &Problem, calls: BTreeSet<String>) -> BTreeSet<String> {
+    match calls.iter().eq(&problem.action) {
+        true => BTreeSet::new(),
+        false => calls,
     }
 }
 
@@ -639,6 +734,42 @@ mod tests {
         let other = run(&[volumes(None)]);
         assert!(!other.checked_again(named, &calls));
         assert!(other.checked_again(own, &BTreeSet::new()));
+    }
+
+    #[test]
+    fn an_action_two_calls_were_refused_is_there_until_both_were_made() {
+        let run = |records: &[Record]| {
+            // The bill is in another account than its role.
+            let mut access = Access {
+                bill: Some(ROLE.into()),
+                ..Access::default()
+            };
+            access.refused_calls(records, CallPlan::embedded());
+            access
+        };
+        // AWS names the action of the first call, also for the second.
+        let denied = "User: x is not authorized to perform: athena:StartQueryExecution on resource: r";
+        let call = |operation, code| Record {
+            account: "444455556666".into(),
+            ..record("aws-cur-collect", "athena", operation, code, denied)
+        };
+        let refused = Some("AccessDeniedException");
+        let (start, results) = ("StartQueryExecution", "GetQueryResults");
+        let after = |run: &Access, kept: &[Kept]| {
+            run.with_earlier(run.problems.iter(), kept.iter().cloned(), Timestamp::UNIX_EPOCH)
+        };
+        let own = after(&run(&[call(start, refused)]), &[]);
+        assert!(own[0].named_in.is_empty(), "the call's own action");
+        assert_eq!(own[0].problem.account_id.as_deref(), Some("111122223333"));
+        let both = after(&run(&[call(start, refused), call(results, refused)]), &[]);
+        assert_eq!((both.len(), both[0].named_in.len()), (1, 2));
+        // One gets through: the other is still to be made, whether or not the first is refused in between.
+        let one = after(&run(&[call(start, None)]), &both);
+        assert_eq!((one.len(), one[0].named_in.len()), (1, 1));
+        assert!(after(&run(&[call(results, None)]), &one).is_empty());
+        assert_eq!(after(&run(&[call(start, refused)]), &one), both);
+        assert_eq!(after(&run(&[call(results, None)]), &both), own);
+        assert!(after(&run(&[call(start, None), call(results, None)]), &both).is_empty());
     }
 
     #[test]

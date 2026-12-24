@@ -738,8 +738,11 @@ What to change: https://app.qloudpulse.com/account/offline?company=acme&source=m
   replaces the source's last one, so an empty one says that nothing is missing. A run that failed for another reason,
   such as no network, sends none. The same run also says when it runs next:
   [When it runs next, on qloudpulse](#when-it-runs-next-on-qloudpulse).
-- **The bill, the forecast and carbon are read once a day.** What they lacked stays on the list until the next daily
-  run, or until the config changes (`output_dir/.access-daily.json` keeps it). Every other hour checks the rest again.
+- **What a run did not try again stays on the list.** The bill, the inventory behind it, the forecast and carbon are
+  read once a day, the inventory only when the bill could be, and a run that cannot use a role reads nothing through it.
+  What an earlier run lacked there is sent again until a run makes the same call, for seven days at most, or until the
+  config changes (`output_dir/.access-daily.json` keeps it). An account that has left the organization is taken off the
+  list.
 - **Who sends none**: a config without `[deliver.qloudpulse]`, one with `account_ids = "pseudonymize"` (roles and
   accounts would give the ids away), the build that cannot contact qloudpulse, and `collect` and the UI's sample, which
   only read. A qloudpulse without the page, or any refusal, is logged with `QLOUDPULSE_COLLECT_LOG=debug`: the run goes
@@ -854,7 +857,8 @@ role there.
 | Not read | `exclude` names the account, so no role is tried in it. It says so when the organization has no active account with that id, such as a closed one or a mistyped id |
 
 A check assumes each role and calls nothing else through it, so missing reads show after a run, and go after the
-next run that makes the refused call again once the role allows it. Under `run --ui` a check does not wait for a cycle
+next run that makes the refused call again once the role allows it, or after seven days in which no run made it. The
+[report to qloudpulse](#what-to-change-in-aws) goes by the same rule. Under `run --ui` a check does not wait for a cycle
 that is collecting. The statuses are in `.roles.json` in the output directory, with the accounts' names, and stay on
 this machine.
 
