@@ -351,6 +351,9 @@ mod tests {
         roles: Vec<String>,
         calls: Vec<String>,
         sql: Vec<String>,
+        /// What qloudpulse answers a bundle, when not 201, and the bundles it was sent.
+        upload: Option<u16>,
+        uploads: usize,
     }
 
     impl World {
@@ -389,6 +392,14 @@ mod tests {
     impl Transport for World {
         fn send(&self, r: &HttpRequest) -> Result<HttpResponse> {
             let mut state = self.0.lock().unwrap();
+            if r.url.ends_with("/v1/collection-bundles") {
+                state.uploads += 1;
+                return Ok(HttpResponse {
+                    status: state.upload.unwrap_or(201),
+                    headers: vec![],
+                    body: br#"{"reference":"r1"}"#.to_vec(),
+                });
+            }
             let body = String::from_utf8_lossy(&r.body).into_owned();
             let target = r.headers.iter().find(|(k, _)| k == "x-amz-target").map(|(_, v)| v);
             let operation = match target {
@@ -475,6 +486,16 @@ mod tests {
 
     fn at(s: &str) -> Timestamp {
         s.parse().unwrap()
+    }
+
+    /// Another client of `first`'s bundles, work and key, as after its config changed to hold `more`.
+    fn changed(first: &Client, world: &World, more: &str) -> Client {
+        let other = tempfile::tempdir().unwrap();
+        let mut next = client(other.path(), world, more);
+        let (c, was) = (&mut next.config, &first.config);
+        (c.output_dir, c.work_dir) = (was.output_dir.clone(), was.work_dir.clone());
+        (c.key_file, c.view_token_file) = (was.key_file.clone(), was.view_token_file.clone());
+        next
     }
 
     /// The check with `more` in the config: whether `run` may start, and the problems the report would carry.
@@ -774,5 +795,214 @@ mod tests {
         // With nothing left to read the cycle fails, which the loop logs and goes on from.
         world.set(|s| s.refused = vec![HUB, MEMBER_READER]);
         assert!(client.turn(at("2026-11-27T03:05:00Z")).is_err());
+    }
+
+    const HOUR: &str = "2026-11-26T17:40:00Z";
+    /// A read of every hour.
+    const REFUSED_READ: &str = "ListClusters";
+
+    /// The hour before [`HOUR`], in which the day's first cycle reads the daily part.
+    const DAILY_HOUR: &str = "2026-11-26T16:40:00Z";
+
+    /// The day's first cycle, an hour before [`HOUR`]: its bundle holds the daily part, and no later one does.
+    fn day_begun(client: &Client) {
+        assert!(matches!(client.turn(at(DAILY_HOUR)).unwrap(), Turn::Packed(_)));
+    }
+
+    /// A turn at [`HOUR`] that collects, and the accounts in its bundle.
+    fn collected(client: &Client) -> Vec<String> {
+        let Turn::Packed(bundle) = client.turn(at(HOUR)).unwrap() else {
+            panic!("collected")
+        };
+        crate::bundle::read_manifest(&bundle).unwrap().accounts
+    }
+
+    /// A turn at [`HOUR`] that collects nothing: AWS is asked nothing.
+    fn skipped(client: &Client, world: &World) {
+        let calls = world.0.lock().unwrap().calls.len();
+        assert!(matches!(client.turn(at(HOUR)).unwrap(), Turn::AlreadyCollected(_)));
+        assert_eq!(world.0.lock().unwrap().calls.len(), calls);
+    }
+
+    #[test]
+    fn a_packed_hour_is_collected_again_once_when_another_account_is_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let world = World::default();
+        let one = format!("[[accounts]]\nid = \"{MANAGEMENT}\"\nrole_arn = \"{READER}\"\n");
+        let two = format!("{one}[[accounts]]\nid = \"{MEMBER}\"\nrole_arn = \"{MEMBER_READER}\"\n");
+        let first = client(dir.path(), &world, &one);
+        day_begun(&first);
+        assert_eq!(collected(&first), [MANAGEMENT]);
+        // The process starts again within the hour, with nothing changed.
+        skipped(&first, &world);
+
+        let second = changed(&first, &world, &two);
+        assert_eq!(collected(&second), [MANAGEMENT, MEMBER]);
+        skipped(&second, &world);
+        // An account fewer is no reason, and the next hour is collected as ever.
+        skipped(&first, &world);
+        assert!(matches!(
+            second.turn(at("2026-11-26T18:05:00Z")).unwrap(),
+            Turn::Packed(_)
+        ));
+    }
+
+    #[test]
+    fn a_packed_hour_is_collected_again_once_when_a_role_does_better() {
+        // A role that could not be assumed, and a check that then sees it work.
+        let dir = tempfile::tempdir().unwrap();
+        let world = World::default();
+        world.set(|s| s.refused = vec![MEMBER_READER]);
+        let client = client(dir.path(), &world, ORGANIZATION);
+        day_begun(&client);
+        assert_eq!(collected(&client), [MANAGEMENT]);
+        skipped(&client, &world);
+        // Still refused: a check is no reason by itself.
+        client.check_and_keep();
+        skipped(&client, &world);
+        world.set(|s| s.refused = vec![]);
+        client.check_and_keep();
+        assert_eq!(collected(&client), [MANAGEMENT, MEMBER]);
+        skipped(&client, &world);
+
+        // A read that was refused, and a collection by hand that is refused it no longer.
+        let dir = tempfile::tempdir().unwrap();
+        let world = World::default();
+        world.set(|s| s.denied = Some(REFUSED_READ));
+        let client = super::tests::client(dir.path(), &world, ORGANIZATION);
+        day_begun(&client);
+        assert_eq!(collected(&client), [MANAGEMENT, MEMBER]);
+        skipped(&client, &world);
+        client.collect(at(HOUR)).unwrap();
+        skipped(&client, &world);
+        world.set(|s| s.denied = None);
+        client.collect(at(HOUR)).unwrap();
+        assert_eq!(collected(&client), [MANAGEMENT, MEMBER]);
+        skipped(&client, &world);
+    }
+
+    #[test]
+    fn the_hour_whose_bundle_holds_the_daily_part_is_not_collected_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let world = World::default();
+        let one = format!("{CUR}[[accounts]]\nid = \"{MANAGEMENT}\"\nrole_arn = \"{READER}\"\n");
+        let two = format!("{one}[[accounts]]\nid = \"{MEMBER}\"\nrole_arn = \"{MEMBER_READER}\"\n");
+        let first = client(dir.path(), &world, &one);
+        // The day's first cycle reads the bill, and its bundle holds it.
+        assert_eq!(collected(&first), [MANAGEMENT]);
+        let queries = world.called("StartQueryExecution");
+        assert!(first.missing().bill == Bill::Read && queries > 0);
+        // A second bundle of this hour would lack the bill, so there is none: the change counts from the next hour.
+        let second = changed(&first, &world, &two);
+        skipped(&second, &world);
+        let Turn::Packed(bundle) = second.turn(at("2026-11-26T18:05:00Z")).unwrap() else {
+            panic!("collected")
+        };
+        assert_eq!(
+            crate::bundle::read_manifest(&bundle).unwrap().accounts,
+            [MANAGEMENT, MEMBER]
+        );
+        assert_eq!(world.called("StartQueryExecution"), queries, "the bill is read once");
+    }
+
+    #[cfg(feature = "upload")]
+    #[test]
+    fn an_hour_collected_again_is_sent_once_whatever_qloudpulse_answers() {
+        // With the bundles deleted once they are delivered, and with them kept.
+        for delete in [true, false] {
+            let dir = tempfile::tempdir().unwrap();
+            let world = World::default();
+            let token = dir.path().join("token");
+            std::fs::write(&token, "qpev_test").unwrap();
+            let one = format!("[[accounts]]\nid = \"{MANAGEMENT}\"\nrole_arn = \"{READER}\"\n");
+            let two = format!("{one}[[accounts]]\nid = \"{MEMBER}\"\nrole_arn = \"{MEMBER_READER}\"\n");
+            let target = format!(
+                "[deliver.qloudpulse]\nendpoint = \"https://api.example.test\"\ntoken_file = \"{}\"\n",
+                token.display()
+            );
+            let uploads = || world.0.lock().unwrap().uploads;
+            let mut first = client(dir.path(), &world, &format!("{one}{target}"));
+            first.config.run.delete_delivered = delete;
+            day_begun(&first);
+            let bundle = first.turn(at(HOUR)).unwrap().bundle().clone();
+            assert_eq!((uploads(), bundle.exists()), (2, !delete));
+            skipped(&first, &world);
+            assert_eq!(uploads(), 2, "what qloudpulse has is not sent again");
+
+            // An older qloudpulse, or one that finds nothing more in it: 409, which counts as delivered.
+            world.set(|s| s.upload = Some(409));
+            let mut second = changed(&first, &world, &format!("{two}{target}"));
+            second.config.run.delete_delivered = delete;
+            assert!(matches!(second.turn(at(HOUR)).unwrap(), Turn::Packed(_)));
+            assert_eq!(
+                (uploads(), bundle.exists()),
+                (3, !delete),
+                "the hour's new bundle is sent"
+            );
+            for _ in 0..3 {
+                skipped(&second, &world);
+            }
+            assert_eq!(uploads(), 3, "and never again");
+            assert!(second.deliverer().pending().unwrap().is_empty());
+        }
+    }
+
+    #[test]
+    fn the_loop_watches_for_more_to_read_in_the_hour_it_packed() {
+        let dir = tempfile::tempdir().unwrap();
+        let world = World::default();
+        let path = dir.path().join("qloudpulse-collect.toml");
+        let one = format!("[[accounts]]\nid = \"{MANAGEMENT}\"\nrole_arn = \"{READER}\"\n");
+        let two = format!("{one}[[accounts]]\nid = \"{MEMBER}\"\nrole_arn = \"{MEMBER_READER}\"\n");
+        // The file the loop runs on, with the folders of `client`.
+        let write = |more: &str| {
+            let text = format!("source_id = \"main\"\noutput_dir = \"bundles\"\nwork_dir = \"work\"\n{more}");
+            std::fs::write(&path, text).unwrap();
+        };
+        let schedule = crate::run::Schedule {
+            every_hours: 1,
+            minute: 5,
+        };
+        let (now, due) = (at(HOUR), at("2026-11-26T18:05:00Z"));
+        let next = |watch: &mut crate::run::Watch| watch.next(now, Some(at("2026-11-26T17:05:00Z")), schedule);
+
+        let fresh = || crate::run::Watch::new(&path);
+        write(&one);
+        let first = client(dir.path(), &world, &one);
+        // The hour whose bundle holds the daily part: more to read in it starts no cycle.
+        day_begun(&first);
+        write(&two);
+        let daily = at(DAILY_HOUR);
+        assert_eq!(fresh().next(daily, Some(daily), schedule), at("2026-11-26T17:05:00Z"));
+        write(&one);
+        assert_eq!(collected(&first), [MANAGEMENT]);
+        let mut watch = crate::run::Watch::new(&path);
+        assert_eq!(next(&mut watch), due, "nothing changed: the next cycle is on the hour");
+
+        // Someone lets it read another account: a cycle now.
+        write(&two);
+        assert_eq!(next(&mut watch), now);
+        assert_eq!(next(&mut watch), due, "once, also when that cycle fails");
+        let early = at("2026-11-26T17:02:00Z");
+        assert_eq!(
+            fresh().next(early, None, schedule),
+            at("2026-11-26T17:05:00Z"),
+            "a run's first cycle waits for its minute, and looks itself"
+        );
+        assert!(
+            !fresh().again(at("2026-11-26T18:02:00Z")),
+            "the hour after is not packed yet"
+        );
+        // A cycle that failed with the same to read, as one at the start of a run: not asked for again.
+        let (mut told, second) = (fresh(), changed(&first, &world, &two));
+        told.tried(&second.config, now);
+        assert_eq!(next(&mut told), due);
+        // That cycle collects the hour again, and then there is no more to read.
+        assert_eq!(collected(&second), [MANAGEMENT, MEMBER]);
+        assert_eq!(next(&mut fresh()), due);
+
+        // A config that does not load says nothing.
+        write("[[accounts]]\nid = ");
+        assert_eq!(next(&mut fresh()), due);
     }
 }
