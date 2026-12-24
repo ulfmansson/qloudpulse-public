@@ -13,6 +13,7 @@ use crate::run::Client;
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use std::collections::BTreeSet;
 use std::time::Duration;
 
 /// Where a report is sent, on the API endpoint.
@@ -29,6 +30,9 @@ struct Daily {
     /// The config it ran with: after a change the next daily run says anew.
     config_sha256: String,
     problems: Vec<Problem>,
+    /// For each of `problems`, in their order: the calls its action was named in ([`Access::named_in`]).
+    #[serde(default)]
+    named_in: Vec<BTreeSet<String>>,
 }
 
 /// Where this config's reports go; `None` when it sends none.
@@ -100,6 +104,7 @@ fn with_daily(client: &Client, access: &Access) -> Vec<Problem> {
         if access.daily {
             let daily = Daily {
                 config_sha256,
+                named_in: problems.iter().map(|p| access.named_in(p)).collect(),
                 problems: problems.clone(),
             };
             let kept = crate::paths::create_data_dir(&client.config.output_dir)
@@ -113,8 +118,10 @@ fn with_daily(client: &Client, access: &Access) -> Vec<Problem> {
             .and_then(|b| serde_json::from_slice::<Daily>(&b).ok())
             .filter(|d| d.config_sha256 == config_sha256)
         {
-            for p in daily.problems {
-                if !access.checked_again(&p) && !problems.contains(&p) {
+            let none = BTreeSet::new();
+            for (n, p) in daily.problems.into_iter().enumerate() {
+                let named_in = daily.named_in.get(n).unwrap_or(&none);
+                if !access.checked_again(&p, named_in) && !problems.contains(&p) {
                     problems.push(p);
                 }
             }

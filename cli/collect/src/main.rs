@@ -34,6 +34,18 @@ struct Cli {
     /// or with --log-json.
     #[arg(long, global = true, value_enum, default_value_t = log::Color::Auto, value_name = "WHEN")]
     color: log::Color,
+    /// Write log lines of this level and above [default: info]. debug adds what is read only when something is
+    /// being looked into, such as qloudpulse's answers to what the client reports. QLOUDPULSE_COLLECT_LOG sets it
+    /// too; this option wins.
+    #[arg(
+        short = 'l',
+        long,
+        global = true,
+        value_enum,
+        ignore_case = true,
+        value_name = "LEVEL"
+    )]
+    log_level: Option<log::Level>,
     #[command(subcommand)]
     command: Command,
 }
@@ -425,6 +437,7 @@ fn main() {
     let config_from_env = matches.value_source("config") == Some(clap::parser::ValueSource::EnvVariable);
     let cli = Cli::from_arg_matches(&matches).unwrap_or_else(|e| e.exit());
     log::use_json(cli.log_json);
+    log::set_level(cli.log_level.or_else(log::Level::from_env).unwrap_or_default());
     log::set_color(if cli.log_json { log::Color::Never } else { cli.color });
     // Asked beside the command, so the command does not wait for GitHub; said after it.
     #[cfg(feature = "upload")]

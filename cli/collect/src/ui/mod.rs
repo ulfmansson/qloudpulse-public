@@ -217,7 +217,8 @@ fn pending_targets(client: &Client) -> Vec<String> {
         .collect()
 }
 
-/// "Check access": [`Client::check`] on a thread of its own.
+/// "Check access": [`Client::check`] on a thread of its own. It only assumes roles and lists the accounts, so it does
+/// not wait for a cycle or a sample that is reading AWS.
 pub(crate) fn start_check(shared: Arc<Shared>) {
     {
         let mut check = lock(&shared.check);
@@ -236,10 +237,7 @@ pub(crate) fn start_check(shared: Arc<Shared>) {
     let spawned = std::thread::Builder::new().name("ui-check".into()).spawn({
         let shared = shared.clone();
         move || {
-            let result = {
-                let _collecting = lock(&shared.collector);
-                Client::open(&shared.config_path, None).map(|c| c.check_and_keep())
-            };
+            let result = Client::open(&shared.config_path, None).map(|c| c.check_and_keep());
             *lock(&shared.check) = match result {
                 Ok(check) => done(check.failures.is_empty(), check.text()),
                 Err(e) => done(false, format!("{e:#}")),

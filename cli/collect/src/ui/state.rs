@@ -142,8 +142,8 @@ pub struct Shared {
     pub saving: Mutex<Saving>,
     /// What the client runs as, which every role must trust, once it was asked of AWS.
     pub runner: Mutex<Option<String>>,
-    /// Held while the client reads AWS, by a sample, a check or a cycle, so no two ever call the APIs at once. Saving
-    /// the AWS setup only assumes roles, and does not wait for it.
+    /// Held while the client reads AWS, by a sample or a cycle, so no two ever read the APIs at once. A check and
+    /// saving the AWS setup only assume roles, and do not wait for it.
     pub collector: Mutex<()>,
     pub run: Option<Mutex<RunLog>>,
     /// A newer release of the client, when `ui` found one: shown on every page.
