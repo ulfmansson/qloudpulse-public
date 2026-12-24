@@ -9,7 +9,7 @@
     <td data-label="Role">{% if !r.role.is_empty() %}<code>{{ r.role }}</code>{% endif %}{% if !r.kind.is_empty() %}<small>{{ r.kind }}</small>{% endif %}</td>
     <td data-label="Role status"><span class="pill p-{{ r.status.class }}">{{ r.status.text }}</span>{% if !r.status.detail.is_empty() %}<small>{{ r.status.detail }}</small>{% endif %}</td>
     <td data-label="Last read" class="small">{% if r.read_at.is_empty() %}<span class="muted">{{ r.read }}</span>{% else %}<time datetime="{{ r.read_at }}">{{ r.read }}</time>{% endif %}</td>
-    <td class="act">{% if r.can_change %}<a class="btn" href="/accounts?change={{ r.key|urlencode }}#{{ r.key }}" aria-label="Change role for {{ r.title }}">Change role</a>{% endif %}</td>
+    <td class="act">{% if r.can_change %}<a class="btn" href="/accounts?change={{ r.key|urlencode }}#{{ r.key }}" aria-label="{% if r.left_out %}Read account {{ r.title }}{% else %}Change role for {{ r.title }}{% endif %}">{% if r.left_out %}Read account{% else %}Change role{% endif %}</a>{% endif %}</td>
   </tr>
   {% if let Some(c) = r.change %}
   <tr class="change"><td colspan="5">
@@ -19,7 +19,7 @@
         <input type="text" class="mono" id="role" name="role" value="{{ c.role }}" placeholder="security-audit" autocomplete="off" spellcheck="false" autofocus aria-describedby="role-note"></div>
       <p class="small muted" id="role-note">{{ c.note }} Enter the role's name, with its path if it has one, or its ARN.</p>
       {% if !c.error.is_empty() %}<div class="note bad" role="alert">{{ c.error }}</div>{% endif %}
-      <div class="toolbar"><button class="primary" name="go" value="change">Check and change</button>
+      <div class="toolbar"><button class="primary" name="go" value="change">{{ c.go }}</button>
         {% if !c.back.is_empty() %}<button name="go" value="back">{{ c.back }}</button>{% endif %}
         {% if c.paste.is_none() %}<a class="btn" href="/accounts?change={{ r.key|urlencode }}&amp;paste=1#{{ r.key }}">Paste a role to check it</a>{% endif %}
         <a class="btn" href="/accounts">Cancel</a></div>

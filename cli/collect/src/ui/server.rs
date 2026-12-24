@@ -656,6 +656,80 @@ mod tests {
     }
 
     #[test]
+    fn an_excluded_account_the_organization_lists_can_be_read_from_the_list() {
+        use super::super::state::{Saving, lock};
+        let (s, app) = organization();
+        let text = std::fs::read_to_string(&s.config_path).unwrap();
+        let excluded = format!("exclude = [\"{C}\"] # not ours\nmember_role");
+        let text = text.replace("member_role", &excluded);
+        std::fs::write(&s.config_path, &text).unwrap();
+        let key = format!("read:{C}");
+        let open = format!("/accounts?change=read%3A{C}");
+        let nothing_began = |why: &str| {
+            assert!(matches!(*lock(&s.saving), Saving::No), "{why}");
+            assert_eq!(std::fs::read_to_string(&s.config_path).unwrap(), text, "{why}");
+        };
+
+        // The row has the action, and no longer sends the person to the file.
+        let list = page(&s, &app, "/accounts");
+        assert!(list.contains(&format!("{open}#read:{C}")), "{list}");
+        assert!(list.contains(">Read account</a>") && list.contains("aria-label=\"Read account prod"));
+        assert!(!list.contains("Remove its id there"), "{list}");
+        // It opens the form: the default role, named, or a role of its own.
+        let form = page(&s, &app, &open);
+        for part in [
+            "Role to read prod",
+            "Leave it empty for the default role, reader.",
+            ">Check and read</button>",
+            &format!("name=\"key\" value=\"{key}\""),
+        ] {
+            assert!(form.contains(part), "{part}: {form}");
+        }
+        assert!(!form.contains("Check and change"));
+        // A role that cannot be one is said in the form, and nothing is tried.
+        for (role, why) in [
+            ("a b", "A role name has letters"),
+            ("arn:aws:iam::111122223333:role/x", "not in account"),
+        ] {
+            let fields = [("key", key.as_str()), ("role", role), ("go", "change")];
+            let again = body(post_form(&s, &app, "/accounts/role", &fields));
+            assert!(
+                again.contains(why) && again.contains("Check and read"),
+                "{role}: {again}"
+            );
+            nothing_began(role);
+        }
+
+        // No action where it cannot be done: an id the organization does not list, no listing yet, and a config
+        // that cannot be written. A request for it all the same changes nothing.
+        let (config, _) = crate::config::Config::load(&s.config_path).unwrap();
+        let kept = config.output_dir.join(".roles.json");
+        let roles = std::fs::read_to_string(&kept).unwrap();
+        let unlisted = roles.replace(&format!(r#","{C}"]"#), "]");
+        assert_ne!(unlisted, roles);
+        let no_action = |why: &str| {
+            let list = page(&s, &app, "/accounts");
+            assert!(
+                list.contains("Not read 1") && !list.contains("Read account"),
+                "{why}: {list}"
+            );
+            assert!(!page(&s, &app, &open).contains("Check and read"), "{why}");
+            let fields = [("key", key.as_str()), ("role", ""), ("go", "change")];
+            let r = post_form(&s, &app, "/accounts/role", &fields);
+            assert_eq!(r.headers()[header::LOCATION], "/accounts", "{why}");
+            nothing_began(why);
+            list
+        };
+        std::fs::write(&kept, unlisted).unwrap();
+        no_action("not listed");
+        std::fs::remove_file(&kept).unwrap();
+        no_action("no listing yet");
+        std::fs::write(&kept, roles).unwrap();
+        s.config_read_only();
+        assert!(no_action("read-only").contains("Remove its id there to read it."));
+    }
+
+    #[test]
     fn a_role_that_cannot_be_one_changes_nothing() {
         let (s, app) = organization();
         let before = std::fs::read(&s.config_path).unwrap();
