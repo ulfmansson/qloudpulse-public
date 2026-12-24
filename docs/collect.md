@@ -502,10 +502,37 @@ qloudpulse shows when `run` runs next, and a `run --once` as a single run with n
 
 - **At the start** it collects the hour that just ended, so you need not wait for the next 5 past. Started before 5
   past (`[run] minute`), it waits for that minute first: until then AWS may not have the whole hour.
-- **No hour is collected twice.** When the bundle of that hour is already in `output_dir`, or was the last one packed
-  and has been delivered and deleted since (`output_dir/.last-packed` names it), as after a restart within the hour,
-  `run` collects nothing and only delivers what is still owed. With `--every 6h` the cycle at the start is the only
-  one off the 6-hour grid.
+- **No hour is collected twice while nothing changes.** When the bundle of that hour is already in `output_dir`, or
+  was the last one packed and has been delivered and deleted since (`output_dir/.last-packed` names it), as after a
+  restart within the hour, `run` collects nothing and only delivers what is still owed. With `--every 6h` the cycle at
+  the start is the only one off the 6-hour grid.
+- **An hour is collected once more when more can be read in the middle of it.** `output_dir/.last-packed` also holds
+  how each account stood when the hour was packed: the role it was read through, whether that role worked, and the
+  reads it was refused. While `run` waits for its next cycle it looks at the config file every minute, and `run` that
+  starts again within the hour looks too. It collects the last full hour again, at once, when:
+  - an account is read that was not, such as one added to the file or let in from the local UI;
+  - a role works that did not, as **Check access** in the UI then saw, or the account is read through another role;
+  - a role is refused fewer reads than it was, as a `collect` since then saw.
+
+  Every account is read again, not only the one that changed, so the new bundle holds all that the first one did.
+  It takes the first one's place under the same name and is sent to every delivery target again. One change is one
+  more collection, whatever it could read and whatever became of its bundle; an account fewer, or a role that does
+  worse, is none. Only the hour packed last is collected again: when the last full hour has no bundle yet, as hours
+  into a wait with `--every 6h`, the change waits for the next cycle. So does a change made on the web, which the
+  client learns of before its next cycle.
+- **The hour whose bundle holds the daily part is not collected again.** The bill is not read twice, so a second
+  bundle of that hour would hold less than the first, and qloudpulse takes none that does. `.last-packed` says
+  whether its bundle holds the daily part. When more can be read in that hour, the client logs
+  `counts from the next hour` with what changed, once, and the next cycle reads it. With the default `daily_hour`
+  that is the hour of the day's first cycle.
+- **What qloudpulse does with the second bundle of an hour.** It takes it only when it holds every account and every
+  collector's file that it has of that hour, and more: another account, another file, or fewer failures. Otherwise
+  it answers 409, as a qloudpulse from before this does to every second bundle, such as a self-hosted one that is not
+  updated yet. The client then logs `not taken`, with "qloudpulse already has this hour and took nothing more from
+  this bundle" and the reason qloudpulse gave, counts the bundle as delivered and does not send it again: the change
+  counts from the next hour.
+- **`run --once` collects the last full hour each time it is run**, also one it has packed before, and sends it. Its
+  second bundle of an hour is not taken when nothing changed, nor when the first one holds the daily part.
 - **On a laptop that sleeps**, a cycle that came due meanwhile starts within a minute after it wakes. It collects the
   last full hour before that; the hours slept through are not made up for.
 - **The bill and what goes with it are read once a day**, also when the machine slept at that hour: see
@@ -559,6 +586,11 @@ the day and whether it is done.
   that ended without a daily part is not made up for before the next `daily_hour`.
 - **To read it again the same day**, such as after you changed a role, delete `output_dir/.last-daily`: the next cycle
   that collects reads it, at the price of the query.
+- **An hour that is collected again does not read it again**, since the day has had it, and the hour whose bundle
+  holds it is not collected again at all: see [Every hour](#every-hour). An account that is read for the first time
+  in the middle of a day gets its hourly reads at once, or from the next hour when the change falls in that hour. The
+  inventory of its resources on the bill is made from the bill's rows, so it comes with the next day's daily part, or
+  the same day after you delete `.last-daily`.
 - **`run --once` needs `output_dir` to last** to know what the day has had. With nothing there from an earlier run, as in
   a CronJob whose pod has no volume, it reads the daily part only in the hour `daily_hour`: it would pay for the bill
   every hour otherwise. `run` in a pod without a volume reads it again each time the pod is replaced.
@@ -597,8 +629,10 @@ after each run and apart from the sync: [When it runs next, on qloudpulse](#when
   is to list the organization's accounts is refused when it cannot. When one new role is to do both, both are written or
   neither. When AWS cannot be asked, the change waits for the next sync.
 - **The rest of the file stays as it is**: comments, order, `external_id`, `exclude`, `scope_tag_keys` and everything
-  above. An account taken off the web goes with its `[[accounts]]` entry. A new organization is listed through
-  `arn:aws:iam::<management account>:role/qloudpulse-collect`, unless the web names another role there.
+  above. `exclude` is not synced, so the web cannot start the reading of an account it leaves out: that is done in
+  the file, or with **Read account** in the [local UI](#aws-accounts-and-the-setup), and the account then reaches the
+  web as any other. An account taken off the web goes with its `[[accounts]]` entry. A new organization is listed
+  through `arn:aws:iam::<management account>:role/qloudpulse-collect`, unless the web names another role there.
   The last account is never taken out: without one the client would read the account of its own credentials.
 - **A file that cannot be written is left alone**, such as a Kubernetes ConfigMap or a file that is read-only. What it
   says still reaches the web, which cannot change it. The log says what to change by hand. A read-only file is
@@ -792,8 +826,8 @@ that need a change come first. **Check all roles** tries them without collecting
 
 The accounts that `[organization] exclude` leaves out are on the list too, last and as **Not read**, so every account of
 the organization is on the page. The line under the heading counts both, such as "6 accounts read, 8 not read", and the
-**Not read** filter shows them alone. To read one, take its id out of `exclude` in the config file. An account that
-`exclude` names and `[[accounts]]` lists is read, through its role there.
+**Not read** filter shows them alone. An account that `exclude` names and `[[accounts]]` lists is read, through its
+role there.
 
 | Role status | What it means |
 |---|---|
@@ -811,6 +845,14 @@ a run makes the same call and AWS allows it, or after seven days in which no run
 directory, with the accounts' names, and stay on this machine.
 
 - **Change role** tries the new role first. When AWS refuses it, the file keeps the old one, and the page says why.
+- **Read account**, on a **Not read** account that the organization lists, starts reading it: through the default
+  role, or through a role you enter for that account alone. The role is tried first and nothing is collected. When it
+  works, the id is taken out of `exclude` in the config file, with the other ids, their comments and the list's layout
+  kept, and a role of its own is written as the account's `[[accounts]]` entry; the next run reads the account. When
+  AWS refuses the role, nothing is written, the account stays **Not read**, and its row says what AWS answered. When
+  AWS cannot be asked, nothing changes either. An id the organization does not list has no such button, and neither
+  has any account while the config file cannot be written: take the id out of `exclude` by hand then. The page does
+  not stop the reading of an account; put its id in `exclude` in the file for that.
 - **Change setup** opens the six steps with your answers. Saving changes only what is different in the file, so your
   comments stay, and [syncs with the web](#one-aws-setup-here-and-on-the-web) at once. The page says what the sync did,
   also when the file's value replaced one from the web. If the file changed after you opened the page, nothing is

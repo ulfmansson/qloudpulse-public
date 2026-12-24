@@ -204,6 +204,9 @@ pub fn progress_page(endpoint: &str) -> Result<String> {
     Ok(format!("{}{PROGRESS_PAGE}", login::origin(endpoint)?))
 }
 
+/// How the answer starts when qloudpulse kept nothing of a bundle (409).
+pub const HAS_HOUR: &str = "qloudpulse already has this hour";
+
 pub fn request(target: &QloudpulseTarget, token: &str, name: &str, bytes: &[u8]) -> Result<HttpRequest> {
     let endpoint = target.endpoint.trim_end_matches('/');
     send::check_endpoint(endpoint)?;
@@ -246,7 +249,18 @@ pub fn upload_with(
                 .unwrap_or_default();
             Ok(format!("{name} accepted, reference {reference}{follow}"))
         }
-        409 => Ok(format!("{name} was already delivered{follow}")),
+        // Not an error, and not sent again: qloudpulse has this very bundle, or one of the hour that holds as much.
+        // It takes a second bundle of an hour only when that one holds more, and an older qloudpulse takes none.
+        // Its answer may say which of those it was.
+        409 => {
+            let why = kept_out(&response.body)
+                .map(|detail| format!(" (qloudpulse: {detail})"))
+                .unwrap_or_default();
+            Ok(format!(
+                "{name}: {HAS_HOUR} and took nothing more from this bundle{why}; if it was read after a change, \
+                 such as another account or a role put right, the change counts from the next hour{follow}"
+            ))
+        }
         // A member's own token: the bundle waits for an admin to confirm it. Not delivered yet, so it is sent
         // again at the next cycle, as are the hours after it, which qloudpulse refuses (403) until then.
         202 => {
@@ -274,6 +288,20 @@ pub fn upload_with(
         status => Err(anyhow::anyhow!("qloudpulse answered {status}: {text}")),
     };
     outcome.context("uploading to qloudpulse")
+}
+
+/// Why qloudpulse kept a bundle out, as its 409 says in `detail`: the same bundle sent again, an hour from before it
+/// took second bundles, another pseudonym key, or nothing more in it. One line of it, for the log.
+fn kept_out(body: &[u8]) -> Option<String> {
+    let answer: serde_json::Value = serde_json::from_slice(body).ok()?;
+    let detail: String = answer["detail"]
+        .as_str()?
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .take(200)
+        .collect();
+    let detail = detail.trim().trim_end_matches('.');
+    (!detail.is_empty()).then(|| detail.to_string())
 }
 
 /// What to say of a token qloudpulse refused: for the source's own, that setting the source up again replaced it.
@@ -326,7 +354,23 @@ mod tests {
             sent.headers
                 .contains(&("authorization".into(), format!("Bearer {TOKEN}")))
         );
-        assert!(upload_with(&Answer(409, "", Mutex::new(vec![])), &target(), TOKEN, "b.tgz", b"x").is_ok());
+        let again = upload_with(&Answer(409, "", Mutex::new(vec![])), &target(), TOKEN, "b.tgz", b"x").unwrap();
+        assert_eq!(
+            again,
+            "b.tgz: qloudpulse already has this hour and took nothing more from this bundle; if it was read after a \
+             change, such as another account or a role put right, the change counts from the next hour; follow it \
+             at https://api.example.test/account/aws#aws-offline"
+        );
+        // With the reason qloudpulse gives, as one line.
+        let said = r#"{"title":"Conflict","detail":"The hour's bundles already hold\neverything in this one."}"#;
+        let again = upload_with(&Answer(409, said, Mutex::new(vec![])), &target(), TOKEN, "b.tgz", b"x").unwrap();
+        assert!(
+            again.starts_with(
+                "b.tgz: qloudpulse already has this hour and took nothing more from this bundle (qloudpulse: The \
+                 hour's bundles already hold everything in this one); if it was read after a change, "
+            ),
+            "{again}"
+        );
         assert!(
             upload_with(
                 &Answer(422, "bad schema", Mutex::new(vec![])),
