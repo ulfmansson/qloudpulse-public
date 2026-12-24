@@ -27,7 +27,7 @@ metadata:
   labels:
     app.kubernetes.io/name: qloudpulse-collect
     app.kubernetes.io/instance: qloudpulse-collect
-    app.kubernetes.io/version: "0.3.0"
+    app.kubernetes.io/version: "0.4.1"
     app.kubernetes.io/managed-by: kubectl
 spec:
   podSelector:
@@ -72,7 +72,7 @@ metadata:
   labels:
     app.kubernetes.io/name: qloudpulse-collect
     app.kubernetes.io/instance: qloudpulse-collect
-    app.kubernetes.io/version: "0.3.0"
+    app.kubernetes.io/version: "0.4.1"
     app.kubernetes.io/managed-by: kubectl
   annotations:
     eks.amazonaws.com/role-arn: REPLACE-WITH-ROLE-ARN
@@ -90,7 +90,7 @@ metadata:
   labels:
     app.kubernetes.io/name: qloudpulse-collect
     app.kubernetes.io/instance: qloudpulse-collect
-    app.kubernetes.io/version: "0.3.0"
+    app.kubernetes.io/version: "0.4.1"
     app.kubernetes.io/managed-by: kubectl
 spec:
   accessModes: [ReadWriteOnce]
@@ -106,7 +106,7 @@ metadata:
   labels:
     app.kubernetes.io/name: qloudpulse-collect
     app.kubernetes.io/instance: qloudpulse-collect
-    app.kubernetes.io/version: "0.3.0"
+    app.kubernetes.io/version: "0.4.1"
     app.kubernetes.io/managed-by: kubectl
 spec:
   # One pod, never two at once: two would read the same hours twice, and the volume takes one writer.
@@ -135,7 +135,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: collect
-          image: "public.ecr.aws/m6u7u4v9/qloudpulse-collect:0.3.0@sha256:0a25d54e5921cfe4eeaadde0d33196789b71e4df1e6b584ee335e3dbeb542280"
+          image: "public.ecr.aws/m6u7u4v9/qloudpulse-collect:0.4.1@sha256:880f1991fcd2c3768da624f982f9524b5fe3406eac7c822da63cb70ac57d3ead"
           imagePullPolicy: IfNotPresent
           # The hourly loop, and the UI on 127.0.0.1:7781 inside the pod: `kubectl port-forward` reaches it and
           # nothing else does. It prints its address with a token, new each time the pod starts, to the log.
