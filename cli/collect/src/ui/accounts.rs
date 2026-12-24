@@ -320,6 +320,8 @@ pub struct Change {
     pub error: String,
     /// The button that takes the account's own role away; empty for none.
     pub back: &'static str,
+    /// The button that saves.
+    pub go: &'static str,
     pub paste: Option<Paste>,
 }
 
@@ -391,10 +393,16 @@ fn accounts_page(s: &Arc<Shared>, q: &Fields) -> Result<Response> {
     list(s, config, q, open)
 }
 
+/// The account that the key `read:<id>` asks to read: one `[organization] exclude` leaves out.
+fn to_read(key: &str) -> Option<&str> {
+    key.strip_prefix("read:").filter(|id| crate::config::is_account_id(id))
+}
+
 /// The role the setting `key` has now, as a name.
 fn role_now(config: &Config, key: &str) -> Option<String> {
     let role = match key.parse().ok() {
-        None if key == DEFAULT => match &config.organization {
+        // An account that is not read yet would be read through the default role.
+        None if key == DEFAULT || to_read(key).is_some() => match &config.organization {
             Some(o) => Some(o.member_role_name().to_string()),
             None => common_role(&AwsSetup::of(config)),
         },
@@ -413,15 +421,18 @@ fn list(s: &Arc<Shared>, config: &Config, q: &Fields, open: Option<Open>) -> Res
     let roles = Roles::load(config);
     let setup = AwsSetup::of(config);
     let default = role_now(config, DEFAULT).unwrap_or_default();
-    let (saving, changing) = match &*lock(&s.saving) {
+    let recent = |at: &Timestamp| *at > Timestamp::now() - SignedDuration::from_mins(60);
+    let (saving, changing, not_read) = match &*lock(&s.saving) {
         Saving::Running { since, keys } => (
             format!(
                 "Checking and saving since {} UTC. The old role is used until the new one works.",
                 hm(*since)
             ),
             keys.clone(),
+            None,
         ),
-        _ => (String::new(), vec![]),
+        Saving::Done { at, saved } if recent(at) => (String::new(), vec![], saved.not_read.clone()),
+        _ => (String::new(), vec![], None),
     };
     let checking = matches!(*lock(&s.check), Checked::Running { .. });
     let busy = |setting: &Setting| checking || changing.contains(setting);
@@ -435,6 +446,7 @@ fn list(s: &Arc<Shared>, config: &Config, q: &Fields, open: Option<Open>) -> Res
             role: o.fields.get("role").cloned().unwrap_or_default(),
             error: o.error,
             back,
+            go: "Check and change",
             paste: o.paste,
         })
     };
@@ -604,26 +616,54 @@ fn list(s: &Arc<Shared>, config: &Config, q: &Fields, open: Option<Open>) -> Res
     let total = rows.len();
     // What `exclude` leaves out is listed too, so that nobody takes it for missing. It has no role to check or change.
     let left_out = roles.left_out(config);
-    rows.extend(left_out.iter().map(|(id, listed)| {
+    for (id, listed) in &left_out {
         let (title, sub) = titled(id);
-        let detail = match listed {
-            Some(false) => "In exclude in the config file, but the organization lists no active account with this id.",
-            _ => "Left out by exclude in the config file. Remove its id there to read it.",
+        // One the organization lists can be read from here: its role is tried, and the id taken out of `exclude`.
+        let can_read = writable && *listed == Some(true);
+        let key = if can_read { format!("read:{id}") } else { String::new() };
+        let status = match (listed, &not_read) {
+            _ if can_read && busy(&Setting::Account(id.clone())) => Status::new("wait", "Checking", ""),
+            (Some(false), _) => Status::new(
+                "",
+                "Not read",
+                "In exclude in the config file, but the organization lists no active account with this id.",
+            ),
+            (_, Some((refused, why))) if refused == id => {
+                Status::new("", "Not read", format!("{why} It is still left out by exclude."))
+            }
+            _ if can_read => Status::new("", "Not read", "Left out by exclude in the config file."),
+            _ => Status::new(
+                "",
+                "Not read",
+                "Left out by exclude in the config file. Remove its id there to read it.",
+            ),
         };
-        Row {
-            key: String::new(),
+        let form = change(
+            &key,
+            format!("Role to read {} through", named(&roles, id)),
+            format!(
+                "Leave it empty for the default role, {default}. The role is tried first, and the account is read from \
+                 the next run on."
+            ),
+            "",
+        );
+        rows.push(Row {
             title,
             sub,
             role: String::new(),
             kind: "",
-            status: Status::new("", "Not read", detail),
+            status,
             read_at: String::new(),
             read: String::new(),
-            can_change: false,
-            change: None,
+            can_change: can_read,
+            change: form.filter(|_| can_read).map(|c| Change {
+                go: "Check and read",
+                ..c
+            }),
+            key,
             left_out: true,
-        }
-    }));
+        });
+    }
     let opened = shared.iter().chain(&rows).any(|r| r.change.is_some());
     let rank = |r: &Row| match r.status.class {
         _ if r.left_out => 3,
@@ -634,7 +674,7 @@ fn list(s: &Arc<Shared>, config: &Config, q: &Fields, open: Option<Open>) -> Res
     rows.sort_by_key(|r| (rank(r), r.title.to_lowercase()));
 
     let bad = rows.iter().chain(&shared).filter(|r| r.status.needs_change()).count();
-    let unknown = rows.iter().filter(|r| r.status.class == "wait").count();
+    let unknown = rows.iter().filter(|r| !r.left_out && r.status.class == "wait").count();
     let summary = format!(
         "{total} account{}{}. {}",
         if total == 1 { "" } else { "s" },
@@ -682,7 +722,7 @@ fn list(s: &Arc<Shared>, config: &Config, q: &Fields, open: Option<Open>) -> Res
     let mut notes = sync_notes(config, &name);
     let mut by_hand = String::new();
     if let Saving::Done { at, saved } = &*lock(&s.saving)
-        && *at > Timestamp::now() - SignedDuration::from_mins(60)
+        && recent(at)
     {
         notes.splice(0..0, saved.lines.clone());
         by_hand = saved.by_hand.clone().unwrap_or_default();
@@ -789,6 +829,12 @@ fn change(s: &Arc<Shared>, fields: &Fields) -> Result<Response> {
         list(s, &config, &Fields::new(), Some(open))
     };
     let setup = AwsSetup::of(&config);
+    // An account to start reading is checked as the account it will be.
+    let read = to_read(key);
+    let setting: Option<Setting> = match read {
+        Some(id) => Some(Setting::Account(id.to_string())),
+        None => key.parse().ok(),
+    };
     if get("go") == "paste" {
         let role = if get("role").is_empty() {
             role_now(&config, key).unwrap_or_default()
@@ -800,17 +846,17 @@ fn change(s: &Arc<Shared>, fields: &Fields) -> Result<Response> {
         if let Some(o) = organization.as_mut().filter(|_| key == DEFAULT && typed) {
             o.member_role = Some(role_name(&role).into());
         }
-        let purpose = match key.parse() {
-            Ok(Setting::BillRole) => For::Bill,
-            Ok(Setting::ListingRole) => For::Listing,
-            Ok(Setting::Account(id)) if typed || setup.get(&Setting::Account(id.clone())).is_some() => For::Own,
+        let purpose = match setting.clone() {
+            Some(Setting::BillRole) => For::Bill,
+            Some(Setting::ListingRole) => For::Listing,
+            Some(Setting::Account(id)) if typed || setup.get(&Setting::Account(id.clone())).is_some() => For::Own,
             _ => For::Default,
         };
         let payer = config.cur.as_ref().filter(|c| c.role_arn.is_none());
         let payer = payer.map(|c| c.account.as_str());
-        let external_id = match key.parse() {
-            Ok(Setting::BillRole) => config.cur.as_ref().and_then(|c| c.external_id.clone()),
-            Ok(Setting::Account(id)) => {
+        let external_id = match setting {
+            Some(Setting::BillRole) => config.cur.as_ref().and_then(|c| c.external_id.clone()),
+            Some(Setting::Account(id)) => {
                 let own = config.accounts.iter().find(|a| a.id == id);
                 own.and_then(|a| a.external_id.clone())
             }
@@ -824,6 +870,27 @@ fn change(s: &Arc<Shared>, fields: &Fields) -> Result<Response> {
     }
     let back = get("go") == "back";
     let partition = partition(&config, &setup);
+    if let Some(id) = read {
+        let listed = Roles::load(&config).left_out(&config).get(id) == Some(&Some(true));
+        if back || !listed || !s.config_writable() {
+            return Ok(Redirect::to("/accounts").into_response());
+        }
+        let default = role_now(&config, DEFAULT).unwrap_or_default();
+        let own = match get("role") {
+            "" => None,
+            typed => match role_arn(&partition, id, typed) {
+                // The default role by its name is the default role.
+                Ok(arn) => Some(arn).filter(|arn| role_name(arn) != default),
+                Err(e) => return again(e, None),
+            },
+        };
+        let (base, id) = (get("base").to_string(), id.to_string());
+        let keys = vec![Setting::Account(id.clone())];
+        if !start(s.clone(), keys, move |s| read_account(s, &base, &id, own.as_deref())) {
+            return again(BUSY.into(), None);
+        }
+        return Ok(Redirect::to("/accounts").into_response());
+    }
     let arn = |id: &str| role_arn(&partition, id, get("role"));
     let mut want = setup.clone();
     let error = match key.parse() {
@@ -913,6 +980,12 @@ fn change(s: &Arc<Shared>, fields: &Fields) -> Result<Response> {
 /// does not wait for a cycle to end.
 /// `false` when another save is still going on: this one is not begun.
 fn start_save(s: Arc<Shared>, base: String, keys: Vec<Setting>, want: AwsSetup, local: Option<Local>) -> bool {
+    start(s, keys, move |s| save(s, &base, &want, local.as_ref()))
+}
+
+/// Does `work`, which saves a change of `keys`, on a thread of its own, and keeps what it says for the pages.
+/// `false` when another save is still going on: this one is not begun.
+fn start(s: Arc<Shared>, keys: Vec<Setting>, work: impl FnOnce(&Shared) -> Result<Saved> + Send + 'static) -> bool {
     {
         let mut saving = lock(&s.saving);
         if matches!(*saving, Saving::Running { .. }) {
@@ -936,7 +1009,7 @@ fn start_save(s: Arc<Shared>, base: String, keys: Vec<Setting>, want: AwsSetup, 
     let spawned = std::thread::Builder::new().name("ui-save".into()).spawn({
         let s = s.clone();
         move || {
-            let saved = save(&s, &base, &want, local.as_ref()).unwrap_or_else(|e| {
+            let saved = work(&s).unwrap_or_else(|e| {
                 log::warn("setup not saved from the UI", &[("error", format!("{e:#}"))]);
                 failed(&format!("{e:#}"))
             });
@@ -954,6 +1027,27 @@ fn save(s: &Shared, base: &str, want: &AwsSetup, local: Option<&Local>) -> Resul
     let name = |id: &str| named(&roles, id);
     let check = |c| Ok(Client::new(c, vec![])?.check());
     let mut saved = setup_form::save(&s.config_path, base, want, local, &check, &name)?;
+    written(s, &mut saved);
+    Ok(saved)
+}
+
+/// Starts reading account `id`, which `exclude` left out, once its role works: the default one, or `own`.
+fn read_account(s: &Shared, base: &str, id: &str, own: Option<&str>) -> Result<Saved> {
+    let config = config(s)?.context("there is no config file")?;
+    let roles = Roles::load(&config);
+    let name = |id: &str| named(&roles, id);
+    let check = |c| Ok(Client::new(c, vec![])?.check());
+    // The organization's other accounts, as far as they are known: only this one is tried.
+    let mut others = roles.read_by(&config);
+    others.extend(roles.left_out(&config).into_keys());
+    let others: Vec<String> = others.into_iter().collect();
+    let mut saved = setup_form::read_account(&s.config_path, base, id, own, &others, &check, &name)?;
+    written(s, &mut saved);
+    Ok(saved)
+}
+
+/// After a save that wrote the file: the web and the roles' status follow it.
+fn written(s: &Shared, saved: &mut Saved) {
     if saved.wrote {
         // At once, so the web has what was saved. What it says is a note on the page, like any sync's.
         #[cfg(feature = "upload")]
@@ -966,7 +1060,6 @@ fn save(s: &Shared, base: &str, want: &AwsSetup, local: Option<&Local>) -> Resul
             }
         }
     }
-    Ok(saved)
 }
 
 // ---------------------------------------------------------------- the six steps

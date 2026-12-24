@@ -663,6 +663,175 @@ fn verdicts(
     out
 }
 
+/// What became of reading an account that `[organization] exclude` left out.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Included {
+    /// Its role works: the config that reads it.
+    Read(String),
+    /// AWS refused `role`, in its `error`'s words, so the config stays as it is. For the person at this machine only.
+    Refused { role: String, error: String },
+    /// Nothing was changed, as AWS could not be asked: why.
+    Waiting(String),
+}
+
+/// `text`, the config at `path`, reading account `id` from now on, which `[organization] exclude` left out: through
+/// the organization's default role, or through `own`, the ARN of a role for this account alone, which becomes its
+/// `[[accounts]]` entry. The role is tried first, as [`settle`] tries one, and nothing is collected. `others`: the
+/// organization's other accounts, which are not tried beside it.
+///
+/// `exclude` is no [`Setting`]: the web neither sees it nor changes it, so only a person at this machine does this.
+pub fn include(
+    text: &str,
+    path: &Path,
+    id: &str,
+    own: Option<&str>,
+    others: &[String],
+    check: &dyn Fn(Config) -> Result<Check>,
+) -> Result<Included> {
+    let before = Config::parse_at(text.as_bytes(), path)?;
+    let left_out = before
+        .organization
+        .as_ref()
+        .is_some_and(|o| o.exclude.iter().any(|x| x == id));
+    ensure!(
+        left_out && before.account(id).is_none(),
+        "account {id} is not left out by [organization] exclude"
+    );
+    if let Some(role) = own {
+        let account = Setting::Account(id.to_string());
+        let mut want = AwsSetup::of(&before);
+        want.set(account.clone(), Some(role.to_string()));
+        let settled = settle(text, path, &want, check)?;
+        return Ok(if settled.changed.contains(&account) {
+            Included::Read(unexcluded(&settled.text, path, id)?)
+        } else if let Some(r) = settled.refused.into_iter().next() {
+            Included::Refused {
+                role: r.value,
+                error: r.error,
+            }
+        } else {
+            Included::Waiting(settled.why)
+        });
+    }
+
+    let after = unexcluded(text, path, id)?;
+    // Only this account is tried: the rest of a large organization was tried by the last cycle.
+    let mut trial = Config::parse_at(after.as_bytes(), path)?;
+    trial.cur = None;
+    let listed: Vec<String> = trial.accounts.drain(..).map(|a| a.id).collect();
+    let o = trial
+        .organization
+        .as_mut()
+        .context("the config reads no organization")?;
+    o.exclude
+        .extend(listed.into_iter().chain(others.iter().cloned()).filter(|x| x != id));
+    let member = o.member_role_arn(id);
+    let hub = o.role_arn.clone();
+    // Without a default role of its own, the management account is read through the role that lists.
+    let role = if id == o.management_account() && o.member_role.is_none() {
+        hub.clone()
+    } else {
+        member
+    };
+    let result = match check(trial) {
+        Ok(result) => result,
+        Err(e) => return Ok(Included::Waiting(format!("{e:#}"))),
+    };
+    if result.accounts.iter().any(|a| a == id) {
+        return Ok(Included::Read(after));
+    }
+    let about = |f: &&crate::access::Failure| f.account.as_deref() == Some(id) || f.role.as_deref() == Some(&role);
+    let refused = |f: &&crate::access::Failure| f.refused || f.error.contains("AccessDenied");
+    Ok(match result.failures.iter().filter(about).find(refused) {
+        Some(f) => Included::Refused {
+            role,
+            error: f.error.clone(),
+        },
+        None if result
+            .organization
+            .as_ref()
+            .is_some_and(|o| !o.accounts.iter().any(|a| a == id)) =>
+        {
+            Included::Waiting("the organization lists no active account with this id".into())
+        }
+        None => Included::Waiting(
+            result
+                .failures
+                .first()
+                .map(|f| f.what.clone())
+                .unwrap_or_else(|| "the role could not be tried".into()),
+        ),
+    })
+}
+
+/// `text`, the config at `path`, with `id` taken out of `[organization] exclude`: the id, its comma and a comment
+/// beside it go, and the other ids, their comments and the list's layout stay. Refuses a result that differs in
+/// anything else.
+pub fn unexcluded(text: &str, path: &Path, id: &str) -> Result<String> {
+    let mut before = Config::parse_at(text.as_bytes(), path)?;
+    let mut doc: DocumentMut = text.parse().context("reading the config")?;
+    let list = doc
+        .get_mut("organization")
+        .and_then(Item::as_table_like_mut)
+        .and_then(|o| o.get_mut("exclude"))
+        .and_then(Item::as_array_mut)
+        .context("the config has no [organization] exclude")?;
+    loop {
+        let at = list.iter().position(|v| v.as_str() == Some(id));
+        let Some(i) = at else { break };
+        let gone = list.remove(i);
+        let own = gone
+            .decor()
+            .prefix()
+            .and_then(|p| p.as_str())
+            .unwrap_or_default()
+            .to_string();
+        // What follows a value on its line, such as a comment, is kept with the next value, or with the list's end.
+        let after = match list.get(i) {
+            Some(next) => next
+                .decor()
+                .prefix()
+                .and_then(|p| p.as_str())
+                .unwrap_or_default()
+                .to_string(),
+            None => list.trailing().as_str().unwrap_or_default().to_string(),
+        };
+        // The lines above the id stay; its own line goes.
+        let above = own.rsplit_once('\n').map(|(above, _indent)| above);
+        let on_one_line = above.is_none();
+        let now = match (after.split_once('\n'), above, list.get(i).is_some()) {
+            (Some((_beside, rest)), above, _) => format!("{}\n{rest}", above.unwrap_or_default()),
+            (None, _, true) => own.clone(),
+            (None, Some(above), false) => format!("{above}\n{after}"),
+            (None, None, false) => after,
+        };
+        // On one line, the space before the closing bracket was the last value's.
+        let space = gone.decor().suffix().and_then(|s| s.as_str()).unwrap_or_default();
+        let one_line = on_one_line && !now.contains('\n') && space.chars().all(|c| c == ' ');
+        if let Some(next) = list.get_mut(i) {
+            next.decor_mut().set_prefix(now);
+        } else if list.is_empty() && now.trim().is_empty() {
+            list.set_trailing("");
+            list.set_trailing_comma(false);
+        } else {
+            list.set_trailing(now);
+            if let Some(last) = list.iter_mut().last().filter(|_| one_line) {
+                last.decor_mut().set_suffix(space);
+            }
+        }
+    }
+    let out = doc.to_string();
+    let after = Config::parse_at(out.as_bytes(), path).context("the changed config")?;
+    if let Some(o) = &mut before.organization {
+        o.exclude.retain(|x| x != id);
+    }
+    ensure!(
+        serde_json::to_value(&before)? == serde_json::to_value(&after)?,
+        "taking {id} out of exclude would change something else in the config, so it was not changed"
+    );
+    Ok(out)
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
@@ -1179,5 +1348,99 @@ exclude = ["123456789012"]
                 "{wrong:?}"
             );
         }
+    }
+
+    #[test]
+    fn an_id_leaves_exclude_and_the_rest_of_the_list_stays() {
+        let with = |list: &str| ORGANIZATION.replace("[\"123456789012\"]", list);
+        let lines = "[\n  \"444455556666\", # sandbox\n  # closed in 2025\n  \"123456789012\", # old\n]";
+        let plain = "[\n  \"444455556666\",\n  \"123456789012\"\n]";
+        for (list, id, now) in [
+            (r#"["123456789012"]"#, C, "[]"),
+            (r#"["444455556666", "123456789012"]"#, C, r#"["444455556666"]"#),
+            (r#"["444455556666", "123456789012"]"#, B, r#"["123456789012"]"#),
+            (r#"[ "444455556666", "123456789012" ]"#, C, r#"[ "444455556666" ]"#),
+            (
+                r#"["123456789012", "444455556666", "123456789012"]"#,
+                C,
+                r#"["444455556666"]"#,
+            ),
+            // The comment beside an id goes with it; a line of its own stays.
+            (lines, C, "[\n  \"444455556666\", # sandbox\n  # closed in 2025\n]"),
+            (lines, B, "[\n  # closed in 2025\n  \"123456789012\", # old\n]"),
+            (plain, C, "[\n  \"444455556666\"\n]"),
+            (plain, B, "[\n  \"123456789012\"\n]"),
+        ] {
+            let out = unexcluded(&with(list), path(), id).unwrap();
+            assert_eq!(out, with(now), "{id} out of {list}");
+        }
+        // An id that is not in the list changes nothing, and a config without the list is refused.
+        assert_eq!(unexcluded(ORGANIZATION, path(), B).unwrap(), ORGANIZATION);
+        assert!(unexcluded(LISTED, path(), A).is_err());
+    }
+
+    #[test]
+    fn an_excluded_account_is_read_once_its_role_works() {
+        let others = [A.to_string(), B.to_string()];
+        let read_now = ORGANIZATION.replace("[\"123456789012\"]", "[]");
+        let try_it = |aws: &Aws, text: &str, own: Option<&str>| {
+            include(text, path(), C, own, &others, &|c| aws.check(c)).unwrap()
+        };
+
+        // Through the default role: only this account is tried.
+        let aws = Aws::default();
+        assert_eq!(try_it(&aws, ORGANIZATION, None), Included::Read(read_now.clone()));
+        let tried = aws.tried();
+        assert!(tried.contains(&role(C, "reader")), "{tried:?}");
+        assert!(
+            !tried.contains(&role(A, "reader")) && !tried.contains(&role(B, "reader")),
+            "{tried:?}"
+        );
+        // Our own role is the default without `member_role`.
+        let ours = ORGANIZATION.replace("member_role = \"reader\"\n", "");
+        let aws = Aws::default();
+        assert!(matches!(try_it(&aws, &ours, None), Included::Read(_)));
+        assert!(aws.tried().contains(&role(C, "qloudpulse-collect")));
+
+        // A role AWS refuses leaves the account out, and AWS's words say why.
+        let aws = Aws::refusing(&[role(C, "reader")]);
+        let refused = try_it(&aws, ORGANIZATION, None);
+        let Included::Refused { role: named, error } = &refused else {
+            panic!("{refused:?}")
+        };
+        assert!(
+            *named == role(C, "reader") && error.contains("jane may not"),
+            "{refused:?}"
+        );
+        // Without an answer nothing changes either.
+        let offline = Aws {
+            offline: true,
+            ..Aws::default()
+        };
+        assert!(matches!(try_it(&offline, ORGANIZATION, None), Included::Waiting(_)));
+
+        // A role of its own is tried alone, and written as the account's entry.
+        let aws = Aws::default();
+        let Included::Read(text) = try_it(&aws, ORGANIZATION, Some(&role(C, "audit"))) else {
+            panic!("not read")
+        };
+        assert_eq!(aws.tried(), [role(C, "audit")]);
+        assert!(text.starts_with(&read_now), "{text}");
+        assert_eq!(read(&text).get(&account(C)), Some(role(C, "audit").as_str()));
+        let aws = Aws::refusing(&[role(C, "audit")]);
+        let refused = try_it(&aws, ORGANIZATION, Some(&role(C, "audit")));
+        assert!(
+            matches!(&refused, Included::Refused { role: r, .. } if *r == role(C, "audit")),
+            "{refused:?}"
+        );
+        assert!(matches!(
+            try_it(&offline, ORGANIZATION, Some(&role(C, "audit"))),
+            Included::Waiting(_)
+        ));
+
+        // An account that is read already is not one to turn on.
+        let aws = Aws::default();
+        assert!(include(ORGANIZATION, path(), B, None, &others, &|c| aws.check(c)).is_err());
+        assert!(aws.tried().is_empty());
     }
 }

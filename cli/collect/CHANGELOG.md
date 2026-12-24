@@ -16,6 +16,13 @@ whose section has no date, or while Unreleased still has lines.
   listed, the line under the heading says "6 accounts read, 8 not read", and a **Not read** filter shows them alone.
   An id in `exclude` that the organization does not list as an active account says so. Which accounts are read is
   unchanged, and so is the config file. [AWS accounts and the setup](../../docs/collect.md#aws-accounts-and-the-setup).
+- **Read account: the local UI starts the reading of an account `exclude` leaves out.** A **Not read** account that
+  the organization lists has a **Read account** button on the AWS accounts page: read it through the default role, or
+  through a role of its own. The role is tried first, as **Change role** tries one, and nothing is collected. When it
+  works, the id is taken out of `[organization] exclude` in the config file, with the other ids, their comments and
+  the list's layout kept, and a role of its own becomes the account's `[[accounts]]` entry. When AWS refuses the role,
+  nothing is written and the row says what AWS answered. The web still cannot do this: `exclude` is not synced.
+  [AWS accounts and the setup](../../docs/collect.md#aws-accounts-and-the-setup).
 
 ## [0.4.1] - 2026-12-23
 
