@@ -837,8 +837,10 @@ role there.
 | Not checked yet | Nothing is known of this role, such as after it changed |
 | Not read | `exclude` names the account, so no role is tried in it. It says so when the organization has no active account with that id, such as a closed one or a mistyped id |
 
-A check assumes each role and calls nothing else through it, so missing reads show after a run. The statuses are in
-`.roles.json` in the output directory, with the accounts' names, and stay on this machine.
+A check assumes each role and calls nothing else through it, so missing reads show after a run, and go after the
+next run that makes the refused call again once the role allows it. Under `run --ui` a check does not wait for a cycle
+that is collecting. The statuses are in `.roles.json` in the output directory, with the accounts' names, and stay on
+this machine.
 
 - **Change role** tries the new role first. When AWS refuses it, the file keeps the old one, and the page says why.
 - **Read account**, on a **Not read** account that the organization lists, starts reading it: through the default

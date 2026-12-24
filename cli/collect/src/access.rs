@@ -173,6 +173,8 @@ pub struct Access {
     pub bill: Option<String>,
     /// What the run asked for, refused or not.
     tried: BTreeSet<(Purpose, String, String)>,
+    /// Where AWS named another action than the call's own when it refused: the calls it said so of, by their own.
+    named_in: BTreeMap<Problem, BTreeSet<String>>,
 }
 
 impl Access {
@@ -273,15 +275,34 @@ impl Access {
                 role: role.cloned(),
                 action: Some(action),
             };
+            if problem.action.as_ref() != Some(&op.iam_action) {
+                self.named_in
+                    .entry(problem.clone())
+                    .or_default()
+                    .insert(op.iam_action.clone());
+            }
             self.add(problem);
         }
     }
 
-    /// Whether this run looked again at what `earlier` says was missing, so that its own answer counts.
-    pub fn checked_again(&self, earlier: &Problem) -> bool {
+    /// The calls AWS refused with `problem`'s action in its words, by their own actions; none when the action is the
+    /// call's own. Kept beside a problem that outlives the run, for [`Access::checked_again`]: once the role allows
+    /// the action nothing names it any more, and only those calls being made again says that it was looked at.
+    pub fn named_in(&self, problem: &Problem) -> BTreeSet<String> {
+        self.named_in.get(problem).cloned().unwrap_or_default()
+    }
+
+    /// Whether this run looked again at what `earlier` says was missing, so that its own answer counts. `named_in`:
+    /// what [`Access::named_in`] said of it in the run that found it.
+    pub fn checked_again(&self, earlier: &Problem, named_in: &BTreeSet<String>) -> bool {
         match (earlier.kind, earlier.purpose, &earlier.account_id, &earlier.action) {
             (Kind::Permission, Some(purpose), Some(account), Some(action)) => {
-                self.tried.contains(&(purpose, account.clone(), action.clone()))
+                let tried = |action: &String| self.tried.contains(&(purpose, account.clone(), action.clone()));
+                if named_in.is_empty() {
+                    tried(action)
+                } else {
+                    named_in.iter().all(tried)
+                }
             }
             // Every run assumes the hub and the accounts' roles; only a daily one the bill's.
             (Kind::AssumeRole, purpose, ..) => self.daily || purpose != Some(Purpose::Bill),
@@ -582,6 +603,42 @@ mod tests {
             ]
         );
         assert!(!serde_json::to_string(&access.problems).unwrap().contains("jane"));
+    }
+
+    #[test]
+    fn an_action_named_for_another_call_is_looked_at_again_by_that_call() {
+        let run = |records: &[Record]| {
+            let mut access = Access::default();
+            access.roles.insert("111122223333".into(), ROLE.into());
+            access.refused_calls(records, CallPlan::embedded());
+            access
+        };
+        let denied = "User: x is not authorized to perform: cloudformation:GetResource on resource: r";
+        let get = |code| record("aws-infra-collect", "cloudcontrol", "GetResource", code, denied);
+        let volumes = |code| record("aws-cost-collect", "ec2", "DescribeVolumes", code, "");
+
+        let first = run(&[
+            get(Some("AccessDeniedException")),
+            volumes(Some("UnauthorizedOperation")),
+        ]);
+        let [named, own] = &first.problems[..] else {
+            panic!("{:?}", first.problems)
+        };
+        assert_eq!(named.action.as_deref(), Some("cloudformation:GetResource"));
+        let calls = first.named_in(named);
+        assert_eq!(calls, BTreeSet::from(["cloudcontrol:GetResource".to_string()]));
+        assert!(first.named_in(own).is_empty(), "the call's own action");
+
+        // The role allows it now: the call gets through, and nothing names the action any more.
+        let allowed = run(&[get(None)]);
+        assert!(allowed.problems.is_empty());
+        assert!(allowed.checked_again(named, &calls));
+        assert!(!allowed.checked_again(named, &BTreeSet::new()), "no call to go by");
+        assert!(!allowed.checked_again(own, &BTreeSet::new()), "not asked this hour");
+        // An hour that did not make the call says nothing of it.
+        let other = run(&[volumes(None)]);
+        assert!(!other.checked_again(named, &calls));
+        assert!(other.checked_again(own, &BTreeSet::new()));
     }
 
     #[test]

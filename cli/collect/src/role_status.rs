@@ -3,6 +3,9 @@
 //! `<output_dir>/.roles.json`, so a UI beside a `run` of its own process shows the same. It stays on this machine.
 //!
 //! What was seen of a role says nothing of another: after a role changed, its account is not checked yet.
+//!
+//! A read stays missing until a run makes the call it was refused in again and AWS lets it through, or a daily run
+//! gets through all of its reading without being refused it.
 
 use crate::access::{Access, Kind, Problem, Purpose};
 use crate::config::Config;
@@ -12,6 +15,7 @@ use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
+use std::sync::Mutex;
 
 const FILE: &str = ".roles.json";
 
@@ -37,6 +41,10 @@ pub struct Seen {
     /// The IAM actions it was refused.
     #[serde(default)]
     pub missing: BTreeSet<String>,
+    /// Those of `missing` that AWS named when it refused another call, with those calls' own actions
+    /// ([`Access::named_in`]).
+    #[serde(default)]
+    pub named_in: BTreeMap<String, BTreeSet<String>>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -151,17 +159,23 @@ impl Roles {
                 role: Some(role.to_string()),
                 action: Some(action.clone()),
             };
-            // A daily read that this hour did not try is still missing.
-            let mut missing: BTreeSet<String> = old
+            // A daily run that got through its reading made every call there is, so what it was not refused is not
+            // missing. A daily read that this hour did not try still is.
+            let all_tried = access.finished && access.daily;
+            let none = BTreeSet::new();
+            let mut named_in: BTreeMap<String, BTreeSet<String>> = old
                 .iter()
                 .flat_map(|s| &s.missing)
-                .filter(|a| !access.checked_again(&permission(a)))
-                .cloned()
+                .map(|a| (a, old.and_then(|s| s.named_in.get(a)).unwrap_or(&none)))
+                .filter(|(a, calls)| !all_tried && !access.checked_again(&permission(a), calls))
+                .map(|(a, calls)| (a.clone(), calls.clone()))
                 .collect();
             let now_missing = access.problems.iter().filter(|p| {
                 p.kind == Kind::Permission && p.purpose == Some(purpose) && p.role.as_deref() == Some(role)
             });
-            missing.extend(now_missing.filter_map(|p| p.action.clone()));
+            for (p, action) in now_missing.filter_map(|p| Some((p, p.action.clone()?))) {
+                named_in.entry(action).or_default().extend(access.named_in(p));
+            }
             Some(Seen {
                 role: role.to_string(),
                 state,
@@ -171,7 +185,8 @@ impl Roles {
                 } else {
                     old.and_then(|s| s.read_at)
                 },
-                missing,
+                missing: named_in.keys().cloned().collect(),
+                named_in: named_in.into_iter().filter(|(_, calls)| !calls.is_empty()).collect(),
             })
         };
 
@@ -197,6 +212,9 @@ impl Roles {
 
 /// Keeps what `client` has just seen. Nothing depends on it, so a failure is only logged.
 pub fn keep(client: &Client, access: &Access, now: Timestamp) {
+    // The UI's check runs beside a cycle: one reads and writes the file at a time, or one's roles would be lost.
+    static KEEPING: Mutex<()> = Mutex::new(());
+    let _keeping = KEEPING.lock().unwrap_or_else(|e| e.into_inner());
     let members = client
         .organization
         .lock()
@@ -284,6 +302,78 @@ mod tests {
 
         // Another role: nothing is known of it.
         assert!(roles.account(&config("other"), A).is_none());
+    }
+
+    /// A run's access after `records`, each a call in `A` and whether AWS refused it.
+    fn run(records: &[(&str, &str, bool)], finished: bool, daily: bool) -> Access {
+        let records: Vec<crate::record::Record> = records
+            .iter()
+            .map(|(service, operation, refused)| {
+                let body = "User: x is not authorized to perform: cloudformation:GetResource on resource: r";
+                serde_json::from_value(serde_json::json!({
+                    "collector": "aws-infra-collect", "account": A, "region": "eu-west-1", "service": service,
+                    "operation": operation, "page": 1,
+                    "request": {"method": "POST", "host": "h", "path": "/", "query": [], "headers": [], "body": ""},
+                    "response": {"status": if *refused { 403 } else { 200 }, "headers": [],
+                                 "body": if *refused { body } else { "" }},
+                    "error_code": refused.then_some("AccessDeniedException"),
+                }))
+                .unwrap()
+            })
+            .collect();
+        let mut access = Access::default();
+        access.finished = finished;
+        access.daily = daily;
+        access.hub = Some(role(A, "qloudpulse-collect"));
+        access.roles.insert(A.into(), role(A, "reader"));
+        access.refused_calls(&records, crate::callplan::CallPlan::embedded());
+        access
+    }
+
+    fn missing(roles: &Roles, c: &Config) -> Vec<String> {
+        roles.account(c, A).unwrap().missing.iter().cloned().collect()
+    }
+
+    const GET: (&str, &str, bool) = ("cloudcontrol", "GetResource", false);
+    const GET_REFUSED: (&str, &str, bool) = ("cloudcontrol", "GetResource", true);
+    const OTHER: (&str, &str, bool) = ("ec2", "DescribeVolumes", false);
+
+    #[test]
+    fn a_read_named_for_another_call_is_missing_until_that_call_gets_through() {
+        let (c, at) = (config("reader"), |n| Timestamp::from_second(n).unwrap());
+        let members = [A.to_string()];
+        let mut roles = Roles::default();
+        roles.add(&c, &run(&[GET_REFUSED], true, false), Some(&members), at(10));
+        assert_eq!(missing(&roles, &c), ["cloudformation:GetResource"]);
+        // An hour that did not make the call, and a check, say nothing of it.
+        roles.add(&c, &run(&[OTHER], true, false), Some(&members), at(20));
+        roles.add(&c, &run(&[], false, false), None, at(30));
+        assert_eq!(missing(&roles, &c), ["cloudformation:GetResource"]);
+        // Still refused: once.
+        roles.add(&c, &run(&[GET_REFUSED], true, false), Some(&members), at(40));
+        assert_eq!(missing(&roles, &c), ["cloudformation:GetResource"]);
+        // The role allows it now.
+        roles.add(&c, &run(&[GET], true, false), Some(&members), at(50));
+        let seen = roles.account(&c, A).unwrap();
+        assert!(seen.missing.is_empty() && seen.named_in.is_empty(), "{seen:?}");
+    }
+
+    #[test]
+    fn a_daily_run_that_read_everything_leaves_only_what_it_was_refused() {
+        let (c, at) = (config("reader"), |n| Timestamp::from_second(n).unwrap());
+        let members = [A.to_string()];
+        let mut roles = Roles::default();
+        roles.add(&c, &run(&[GET_REFUSED], true, false), Some(&members), at(10));
+        // As an earlier version kept it: without the call it was refused in.
+        roles.accounts.get_mut(A).unwrap().named_in.clear();
+        roles.add(&c, &run(&[GET], true, false), Some(&members), at(20));
+        roles.add(&c, &run(&[GET], false, true), Some(&members), at(30));
+        assert_eq!(missing(&roles, &c), ["cloudformation:GetResource"], "nothing to go by");
+        roles.add(&c, &run(&[GET_REFUSED], true, true), Some(&members), at(40));
+        assert_eq!(missing(&roles, &c), ["cloudformation:GetResource"], "refused again");
+        roles.accounts.get_mut(A).unwrap().named_in.clear();
+        roles.add(&c, &run(&[OTHER], true, true), Some(&members), at(50));
+        assert!(missing(&roles, &c).is_empty());
     }
 
     #[test]
