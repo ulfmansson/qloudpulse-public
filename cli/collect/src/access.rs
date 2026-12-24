@@ -65,7 +65,7 @@ pub struct Kept {
     pub problem: Problem,
     /// What [`Access::named_in`] said of it, without the calls that a run has made since.
     pub named_in: BTreeSet<String>,
-    /// When it was last found; `None` where it was kept without, as up to 0.4.1.
+    /// When it was last found; `None` where it was kept without, as up to 0.4.2.
     pub found: Option<Timestamp>,
 }
 
@@ -382,7 +382,7 @@ impl Access {
     fn over(&self, kept: &mut Kept, now: Timestamp) -> bool {
         if kept.found.is_none() && kept.problem.kind == Kind::Permission && kept.named_in.is_empty() {
             // Up to 0.4.1 the call was not kept, and it may be another than the action's own, which no run then ever
-            // makes. A daily run makes most of them: what it is still refused it finds anew.
+            // makes (0.4.2 keeps such a call). A daily run makes most of them: what it is still refused it finds anew.
             return self.finished && self.daily;
         }
         let found = *kept.found.get_or_insert(now);

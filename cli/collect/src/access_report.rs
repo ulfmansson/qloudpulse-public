@@ -23,7 +23,7 @@ pub const ACCESS: &str = "/v1/collect-source-access";
 const MOST_PROBLEMS: usize = 500;
 const MOST_BYTES: usize = 256 * 1024;
 /// In `output_dir`: what the last run reported, for the next one, which does not look at everything
-/// ([`Access::with_earlier`]). Named for the daily runs, which alone wrote it up to 0.4.1.
+/// ([`Access::with_earlier`]). Named for the daily runs, which alone wrote it up to 0.4.2.
 const DAILY: &str = ".access-daily.json";
 
 #[derive(Serialize, Deserialize)]
