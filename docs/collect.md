@@ -797,8 +797,10 @@ that need a change come first. **Check all roles** tries them without collecting
 | No answer from AWS | AWS did not say, such as without a network |
 | Not checked yet | Nothing is known of this role, such as after it changed |
 
-A check assumes each role and calls nothing else through it, so missing reads show after a run. The statuses are in
-`.roles.json` in the output directory, with the accounts' names, and stay on this machine.
+A check assumes each role and calls nothing else through it, so missing reads show after a run, and go after the
+next run that makes the refused call again once the role allows it. Under `run --ui` a check does not wait for a cycle
+that is collecting. The statuses are in `.roles.json` in the output directory, with the accounts' names, and stay on
+this machine.
 
 - **Change role** tries the new role first. When AWS refuses it, the file keeps the old one, and the page says why.
 - **Change setup** opens the six steps with your answers. Saving changes only what is different in the file, so your

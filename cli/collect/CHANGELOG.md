@@ -10,6 +10,15 @@ whose section has no date, or while Unreleased still has lines.
 
 ## [Unreleased]
 
+- **A read you added to a role stops showing as missing.** Where AWS refused a call and named another action than
+  the call's own, as Cloud Control does with `cloudformation:GetResource` and the actions of the service it reads,
+  the local UI's **AWS accounts** kept "N reads missing" for that role for good, and the report to qloudpulse kept
+  it until the next daily run. Both now drop it after the next run that makes the call again and is not refused.
+  A read kept by an earlier version goes with the next daily run that is not refused it.
+- **Check all roles does not wait for a cycle.** Under `run --ui`, **Check all roles** and **Check access** said
+  "Checking" until the cycle that was collecting had finished, which can be minutes. A check only assumes the roles
+  and lists the accounts, so it now runs beside the cycle.
+
 ## [0.4.1] - 2026-12-23
 
 - **A bill in a workgroup, database or table of your own name reaches qloudpulse.** With `workgroup`, `database` or
