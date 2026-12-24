@@ -71,18 +71,14 @@ drop = {
     "/v1/collection-bundles",
     "/v1/collect-setup-progress",
     "/v1/collect-source-access",
+    "/v1/collect-source-schedule",
     "/v1/collect-source-setup",
     "/v1/collection-sources/{sourceId}",
-}
-# Left out as soon as the contract has it, and not missing before: the app repository adds it, and the contract here
-# is copied from there once that has merged. Move it into `drop` then.
-drop_when_there = {
-    "/v1/collect-source-schedule",
 }
 missing = drop - d["paths"].keys()
 if missing:
     sys.exit(f"generate: not in the contract any more: {sorted(missing)}; update the list in sdk/rust/generate.sh")
-for p in drop | (drop_when_there & d["paths"].keys()):
+for p in drop:
     del d["paths"][p]
 
 
