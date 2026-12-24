@@ -18,6 +18,11 @@ whose section has no date, or while Unreleased still has lines.
   read was put right between two daily runs: the report named it again in an hour in which the role could not be used.
   A read that no run has tried for seven days goes, since what it was for may be gone, and an account that has left the
   organization is no longer reported. [What to change in AWS](../../docs/collect.md#what-to-change-in-aws).
+- **A changed config keeps what is missing on the list.** After any change of the config, such as an account added on the
+  web, the report to qloudpulse left out what only a daily run tries (the inventory, the forecast, carbon and the
+  bill) until the next daily run, while the local UI still showed it. What a role lacked now goes only when the config
+  names another role in its place or no longer reads its account.
+  [What to change in AWS](../../docs/collect.md#what-to-change-in-aws).
 
 ## [0.4.2] - 2026-12-24
 

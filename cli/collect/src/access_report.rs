@@ -7,13 +7,12 @@
 
 use crate::access::{Access, Kept, Kind, Problem, Purpose, runs_as};
 use crate::aws::{HttpRequest, Transport, UreqTransport};
-use crate::config::{Config, IdAction, QloudpulseTarget};
+use crate::config::{Config, IdAction, OrganizationConfig, QloudpulseTarget};
 use crate::log;
 use crate::run::Client;
 use anyhow::Result;
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
 use std::time::Duration;
 
@@ -28,8 +27,6 @@ const DAILY: &str = ".access-daily.json";
 
 #[derive(Serialize, Deserialize)]
 struct Earlier {
-    /// The config it ran with: after a change the next daily run says anew.
-    config_sha256: String,
     problems: Vec<Problem>,
     /// For each of `problems`, in their order: the calls its action was named in ([`Access::named_in`]).
     #[serde(default)]
@@ -123,17 +120,14 @@ fn with_earlier(client: &Client, access: &Access, now: Timestamp) -> Vec<Problem
         return problems;
     }
     let path = client.config.output_dir.join(DAILY);
-    let config_sha256 = hex::encode(Sha256::digest(&client.config_bytes));
     let earlier = std::fs::read(&path)
         .ok()
-        .and_then(|b| serde_json::from_slice::<Earlier>(&b).ok())
-        .filter(|e| e.config_sha256 == config_sha256);
+        .and_then(|b| serde_json::from_slice::<Earlier>(&b).ok());
     let earlier = earlier.into_iter().flat_map(Earlier::kept);
     let earlier = earlier.filter(|k| is_read(client, &k.problem));
     let all = access.with_earlier(access.problems.iter(), earlier, now);
     let problems: Vec<Problem> = all.iter().map(|k| k.problem.clone()).collect();
     let earlier = Earlier {
-        config_sha256,
         problems: problems.clone(),
         found: all.iter().map(|k| k.found).collect(),
         named_in: all.into_iter().map(|k| k.named_in).collect(),
@@ -147,19 +141,35 @@ fn with_earlier(client: &Client, access: &Access, now: Timestamp) -> Vec<Problem
     problems
 }
 
-/// Whether the account `problem` is in is still read, as far as this run knows: not one that has left the organization,
-/// where no run looks again.
+/// Whether `problem` is about what `client` reads still, and through the role it names. The config can have changed since
+/// it was found, and an account can have left the organization: no run looks there again, and what was seen of one role
+/// says nothing of another.
 fn is_read(client: &Client, problem: &Problem) -> bool {
-    if problem.purpose != Some(Purpose::Account) {
-        return true;
-    }
-    let listed = client.organization.lock().ok().and_then(|o| o.clone());
-    listed.is_none_or(|o| problem.account_id.as_ref().is_some_and(|id| o.accounts.contains(id)))
-        || client
-            .config
-            .accounts
-            .iter()
-            .any(|a| Some(&a.role_arn) == problem.role.as_ref())
+    let config = &client.config;
+    let role = match (problem.purpose, &problem.account_id) {
+        (Some(Purpose::Account), Some(id)) => {
+            let listed = client.organization.lock().ok().and_then(|o| o.clone());
+            let member = |o: &OrganizationConfig| {
+                !o.exclude.contains(id) && listed.as_ref().is_none_or(|l| l.accounts.contains(id))
+            };
+            if config.account(id).is_none() && !config.organization.as_ref().is_none_or(member) {
+                return false;
+            }
+            config.role_of(id)
+        }
+        (Some(Purpose::Organization), _) => match &config.organization {
+            Some(o) => Some(o.role_arn.clone()),
+            None => return false,
+        },
+        (Some(Purpose::Bill), _) => match &config.cur {
+            Some(c) => c.role_arn.clone().or_else(|| config.role_of(&c.account)),
+            None => return false,
+        },
+        _ => return true,
+    };
+    // Through no role the client reads the account of its own credentials, and only while no other is listed.
+    let own_account = config.organization.is_none() && config.accounts.is_empty();
+    role == problem.role && (role.is_some() || own_account)
 }
 
 /// The request that reports `problems`, the first ones when they are more than qloudpulse takes.
@@ -312,7 +322,11 @@ mod tests {
                     "i-0abc",
                     "eu-west-1",
                 ];
+                let listed = ["111122223333", "444455556666", "123456789012"];
                 let answer = match target.rsplit('.').next().unwrap_or_default() {
+                    "ListAccounts" => serde_json::json!({
+                        "Accounts": listed.map(|id| serde_json::json!({"Id": id, "State": "ACTIVE"})),
+                    }),
                     "StartQueryExecution" => serde_json::json!({"QueryExecutionId": "q"}),
                     "GetQueryExecution" => serde_json::json!({"QueryExecution": {"Status": {"State": "SUCCEEDED"}}}),
                     "GetQueryResults" => serde_json::json!({"ResultSet": {
@@ -477,7 +491,13 @@ mod tests {
         assert!(has_bill(&one, 6));
         // Another process an hour later, as `run --once` is.
         assert!(has_bill(&client(dir.path(), refused.clone(), &cur), 7));
-        assert!(!has_bill(&client(dir.path(), refused, &format!("{cur}# edited")), 8));
+        // A change of something else in the config says nothing of it; another role is another matter.
+        assert!(has_bill(
+            &client(dir.path(), refused.clone(), &format!("{cur}# edited")),
+            8
+        ));
+        let other = cur.replace("role/bill", "role/other");
+        assert!(!has_bill(&client(dir.path(), refused, &other), 9));
     }
 
     fn day(day: u8, hour: u8) -> Timestamp {
@@ -636,7 +656,7 @@ mod tests {
             action: Some("sqs:GetQueueAttributes".into()),
         };
         let mut kept = serde_json::json!({
-            "config_sha256": hex::encode(Sha256::digest(&client.config_bytes)),
+            "config_sha256": "0".repeat(64),
             "problems": [&named],
         });
         let file = client.config.output_dir.join(DAILY);
@@ -652,6 +672,153 @@ mod tests {
         assert_eq!(found(&client, &[], true, day(3, 6)), one);
         assert_eq!(found(&client, &[], true, day(10, 5)), one);
         assert!(found(&client, &[], true, day(10, 6)).is_empty());
+    }
+
+    #[test]
+    fn a_changed_config_keeps_the_daily_reads_of_the_roles_it_still_has() {
+        const CARBON: (&str, &str) = ("estimated-carbon-emissions", "");
+        const READ: &str = "sustainability:GetEstimatedCarbonEmissions";
+        const THIRD: &str = "carbon = true\n[[accounts]]\nid = \"123456789012\"\nrole_arn = \"arn:aws:iam::123456789012:role/reader\"\n";
+        let dir = tempfile::tempdir().unwrap();
+        // The carbon estimate is read once a day.
+        let run = |more| refusing(dir.path(), more, &[], &[CARBON]);
+        assert_eq!(missing(&run("carbon = true\n"), day(15, 6)), [READ]);
+        // An account more, as from the web.
+        assert_eq!(missing(&run(THIRD), day(15, 7)), [READ]);
+        // Another role for the account: nothing is known of it until it is tried.
+        let mut other = run(THIRD);
+        let account = |a: &&mut crate::config::AccountConfig| a.id == "111122223333";
+        other.config.accounts.iter_mut().find(account).unwrap().role_arn = HUB.replace("role/", "role/new-");
+        assert!(missing(&other, day(15, 8)).is_empty());
+        // The old one again: what was dropped does not come back.
+        assert!(missing(&run(THIRD), day(15, 9)).is_empty());
+    }
+
+    #[test]
+    fn what_the_config_no_longer_reads_is_not_reported() {
+        const OUR: &str = "arn:aws:iam::123456789012:role/qloudpulse-collect";
+        let organization = format!("[organization]\nrole_arn = \"{HUB}\"\n");
+        let cur = |more: &str| format!("[cur]\naccount = \"123456789012\"\n{more}");
+        let of = |purpose, role: &str| Problem {
+            kind: Kind::Permission,
+            purpose: Some(purpose),
+            account_id: crate::access::role_account(role),
+            role: Some(role.into()),
+            action: Some("tag:GetResources".into()),
+        };
+        for (what, before, problem, after, kept) in [
+            (
+                "an entry",
+                String::new(),
+                of(Purpose::Account, MEMBER),
+                "carbon = true\n".into(),
+                true,
+            ),
+            (
+                "a member",
+                organization.clone(),
+                of(Purpose::Account, OUR),
+                format!("{organization}exclude = []\n"),
+                true,
+            ),
+            (
+                "a member left out",
+                organization.clone(),
+                of(Purpose::Account, OUR),
+                format!("{organization}exclude = [\"123456789012\"]\n"),
+                false,
+            ),
+            (
+                "an entry left out as well",
+                organization.clone(),
+                of(Purpose::Account, MEMBER),
+                format!("{organization}exclude = [\"444455556666\"]\n"),
+                true,
+            ),
+            (
+                "another default role",
+                organization.clone(),
+                of(Purpose::Account, OUR),
+                format!("{organization}member_role = \"reader\"\n"),
+                false,
+            ),
+            (
+                "no organization",
+                organization.clone(),
+                of(Purpose::Account, OUR),
+                String::new(),
+                false,
+            ),
+            (
+                "its hub",
+                organization.clone(),
+                of(Purpose::Organization, HUB),
+                "carbon = true\n".into(),
+                false,
+            ),
+            (
+                "the hub it still has",
+                organization.clone(),
+                of(Purpose::Organization, HUB),
+                format!("{organization}exclude = []\n"),
+                true,
+            ),
+            (
+                "the bill's own role",
+                cur(&format!("role_arn = \"{BILL}\"\n")),
+                of(Purpose::Bill, BILL),
+                cur(&format!("role_arn = \"{BILL}\"\ndatabase = \"d\"\n")),
+                true,
+            ),
+            (
+                "another role for it",
+                cur(&format!("role_arn = \"{BILL}\"\n")),
+                of(Purpose::Bill, BILL),
+                cur(""),
+                false,
+            ),
+            (
+                "no bill",
+                cur(&format!("role_arn = \"{BILL}\"\n")),
+                of(Purpose::Bill, BILL),
+                String::new(),
+                false,
+            ),
+            (
+                "the bill through its account's role",
+                cur("").replace("123456789012", "444455556666"),
+                of(Purpose::Bill, MEMBER),
+                format!("carbon = true\n{}", cur("").replace("123456789012", "444455556666")),
+                true,
+            ),
+            (
+                "another payer",
+                cur("").replace("123456789012", "444455556666"),
+                of(Purpose::Bill, MEMBER),
+                cur("").replace("123456789012", "111122223333"),
+                false,
+            ),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let one = std::slice::from_ref(&problem);
+            let run = |more: &str| client(dir.path(), Fake::default(), more);
+            assert_eq!(found(&run(&before), one, true, day(15, 6)), one, "{what}");
+            let now = found(&run(&after), &[], false, day(15, 7));
+            assert_eq!(now, if kept { one } else { &[] }, "{what}");
+        }
+
+        // The account of the client's own credentials, which it reads through no role until another is listed.
+        let dir = tempfile::tempdir().unwrap();
+        let mut own = client(dir.path(), Fake::default(), "");
+        own.config.accounts.clear();
+        let problem = Problem {
+            role: None,
+            ..of(Purpose::Account, OUR)
+        };
+        let one = std::slice::from_ref(&problem);
+        assert_eq!(found(&own, one, true, day(15, 6)), one);
+        assert_eq!(found(&own, &[], false, day(15, 7)), one);
+        assert!(found(&client(dir.path(), Fake::default(), ""), &[], false, day(15, 8)).is_empty());
     }
 
     #[test]

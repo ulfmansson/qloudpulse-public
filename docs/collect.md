@@ -740,9 +740,10 @@ What to change: https://app.qloudpulse.com/account/offline?company=acme&source=m
   [When it runs next, on qloudpulse](#when-it-runs-next-on-qloudpulse).
 - **What a run did not try again stays on the list.** The bill, the inventory behind it, the forecast and carbon are
   read once a day, the inventory only when the bill could be, and a run that cannot use a role reads nothing through it.
-  What an earlier run lacked there is sent again until a run makes the same call, for seven days at most, or until the
-  config changes (`output_dir/.access-daily.json` keeps it). An account that has left the organization is taken off the
-  list.
+  What an earlier run lacked there is sent again until a run makes the same call, for seven days at most
+  (`output_dir/.access-daily.json` keeps it). What a role lacked is taken off the list when the config names another
+  role in its place, or when its account is no longer read, such as one that `exclude` now names or that has left the
+  organization. Any other change of the config takes nothing off it.
 - **Who sends none**: a config without `[deliver.qloudpulse]`, one with `account_ids = "pseudonymize"` (roles and
   accounts would give the ids away), the build that cannot contact qloudpulse, and `collect` and the UI's sample, which
   only read. A qloudpulse without the page, or any refusal, is logged with `QLOUDPULSE_COLLECT_LOG=debug`: the run goes
