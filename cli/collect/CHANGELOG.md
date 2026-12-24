@@ -10,6 +10,8 @@ whose section has no date, or while Unreleased still has lines.
 
 ## [Unreleased]
 
+## [0.4.2] - 2026-12-24
+
 - **`--log-level` (`-l`) chooses how much the log says.** `debug`, `info` (the default), `warn` or `error`, on any
   command: `qloudpulse-collect -l debug run`. `debug` was reachable only as `QLOUDPULSE_COLLECT_LOG=debug`, and
   nothing made a run quieter. The variable still works and now takes the other levels too; the option wins over it,
