@@ -56,6 +56,14 @@ whose section has no date, or while Unreleased still has lines.
   the local UI's **AWS accounts** kept "N reads missing" for that role for good, and the report to qloudpulse kept
   it until the next daily run. Both now drop it after the next run that makes the call again and is not refused.
   A read kept by an earlier version goes with the next daily run that is not refused it.
+- **A missing read stays on the list until a run has tried it again.** The local UI's **AWS accounts** and the report to
+  qloudpulse took a daily run that finished for one that had made every call. On a day when the bill could not be read,
+  the inventory, which looks up what is on the bill, was not tried, and when an account's role could not be used,
+  nothing was tried there. What an earlier run had been refused was then gone from both, and they said "Works" until a
+  daily run was refused it again. A run now counts for the calls it made, on both alike. The two also differed after a
+  read was put right between two daily runs: the report named it again in an hour in which the role could not be used.
+  A read that no run has tried for seven days goes, since what it was for may be gone, and an account that has left the
+  organization is no longer reported. [What to change in AWS](../../docs/collect.md#what-to-change-in-aws).
 - **Check all roles does not wait for a cycle.** Under `run --ui`, **Check all roles** and **Check access** said
   "Checking" until the cycle that was collecting had finished, which can be minutes. A check only assumes the roles
   and lists the accounts, so it now runs beside the cycle.

@@ -4,10 +4,10 @@
 //!
 //! What was seen of a role says nothing of another: after a role changed, its account is not checked yet.
 //!
-//! A read stays missing until a run makes the call it was refused in again and AWS lets it through, or a daily run
-//! gets through all of its reading without being refused it.
+//! A read stays missing until a run makes the call it was refused in again and AWS lets it through, by the rule the
+//! report to qloudpulse has ([`Access::with_earlier`]).
 
-use crate::access::{Access, Kind, Problem, Purpose};
+use crate::access::{Access, Found, Kind, Problem, Purpose};
 use crate::config::Config;
 use crate::log;
 use crate::run::Client;
@@ -41,10 +41,9 @@ pub struct Seen {
     /// The IAM actions it was refused.
     #[serde(default)]
     pub missing: BTreeSet<String>,
-    /// Those of `missing` that AWS named when it refused another call, with those calls' own actions
-    /// ([`Access::named_in`]).
+    /// How each of them was found. Not there for what 0.4.1 or an earlier version kept.
     #[serde(default)]
-    pub named_in: BTreeMap<String, BTreeSet<String>>,
+    found: BTreeMap<String, Found>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -159,23 +158,18 @@ impl Roles {
                 role: Some(role.to_string()),
                 action: Some(action.clone()),
             };
-            // A daily run that got through its reading made every call there is, so what it was not refused is not
-            // missing. A daily read that this hour did not try still is.
-            let all_tried = access.finished && access.daily;
-            let none = BTreeSet::new();
-            let mut named_in: BTreeMap<String, BTreeSet<String>> = old
-                .iter()
-                .flat_map(|s| &s.missing)
-                .map(|a| (a, old.and_then(|s| s.named_in.get(a)).unwrap_or(&none)))
-                .filter(|(a, calls)| !all_tried && !access.checked_again(&permission(a), calls))
-                .map(|(a, calls)| (a.clone(), calls.clone()))
-                .collect();
-            let now_missing = access.problems.iter().filter(|p| {
+            let earlier = old.iter().flat_map(|s| {
+                let found = |action| (permission(action), s.found.get(action).cloned());
+                s.missing.iter().map(found)
+            });
+            let own = access.problems.iter().filter(|p| {
                 p.kind == Kind::Permission && p.purpose == Some(purpose) && p.role.as_deref() == Some(role)
             });
-            for (p, action) in now_missing.filter_map(|p| Some((p, p.action.clone()?))) {
-                named_in.entry(action).or_default().extend(access.named_in(p));
-            }
+            let missing: BTreeMap<String, Option<Found>> = access
+                .with_earlier(own, earlier, now)
+                .into_iter()
+                .filter_map(|(p, found)| Some((p.action?, found)))
+                .collect();
             Some(Seen {
                 role: role.to_string(),
                 state,
@@ -185,8 +179,11 @@ impl Roles {
                 } else {
                     old.and_then(|s| s.read_at)
                 },
-                missing: named_in.keys().cloned().collect(),
-                named_in: named_in.into_iter().filter(|(_, calls)| !calls.is_empty()).collect(),
+                missing: missing.keys().cloned().collect(),
+                found: missing
+                    .into_iter()
+                    .filter_map(|(action, f)| Some((action, f?)))
+                    .collect(),
             })
         };
 
@@ -355,24 +352,41 @@ mod tests {
         // The role allows it now.
         roles.add(&c, &run(&[GET], true, false), Some(&members), at(50));
         let seen = roles.account(&c, A).unwrap();
-        assert!(seen.missing.is_empty() && seen.named_in.is_empty(), "{seen:?}");
+        assert!(seen.missing.is_empty() && seen.found.is_empty(), "{seen:?}");
     }
 
     #[test]
-    fn a_daily_run_that_read_everything_leaves_only_what_it_was_refused() {
+    fn what_an_earlier_version_kept_goes_with_a_daily_run() {
         let (c, at) = (config("reader"), |n| Timestamp::from_second(n).unwrap());
         let members = [A.to_string()];
         let mut roles = Roles::default();
         roles.add(&c, &run(&[GET_REFUSED], true, false), Some(&members), at(10));
-        // As an earlier version kept it: without the call it was refused in.
-        roles.accounts.get_mut(A).unwrap().named_in.clear();
+        // As 0.4.1 kept it: without the call it was refused in.
+        roles.accounts.get_mut(A).unwrap().found.clear();
         roles.add(&c, &run(&[GET], true, false), Some(&members), at(20));
         roles.add(&c, &run(&[GET], false, true), Some(&members), at(30));
         assert_eq!(missing(&roles, &c), ["cloudformation:GetResource"], "nothing to go by");
         roles.add(&c, &run(&[GET_REFUSED], true, true), Some(&members), at(40));
         assert_eq!(missing(&roles, &c), ["cloudformation:GetResource"], "refused again");
-        roles.accounts.get_mut(A).unwrap().named_in.clear();
+        roles.accounts.get_mut(A).unwrap().found.clear();
         roles.add(&c, &run(&[OTHER], true, true), Some(&members), at(50));
+        assert!(missing(&roles, &c).is_empty());
+    }
+
+    #[test]
+    fn a_read_that_no_run_tries_is_missing_for_a_week() {
+        let (c, at) = (config("reader"), |n| Timestamp::from_second(n).unwrap());
+        let members = [A.to_string()];
+        let week = 7 * 24 * 3600;
+        let mut roles = Roles::default();
+        roles.add(&c, &run(&[GET_REFUSED], true, true), Some(&members), at(10));
+        // A daily run too, when it did not come to the call, as without the bill.
+        roles.add(&c, &run(&[OTHER], true, true), Some(&members), at(9 + week));
+        assert_eq!(missing(&roles, &c), ["cloudformation:GetResource"]);
+        // The UI's check reads nothing, so it is not what ends the week.
+        roles.add(&c, &run(&[], false, false), None, at(10 + week));
+        assert_eq!(missing(&roles, &c), ["cloudformation:GetResource"]);
+        roles.add(&c, &run(&[OTHER], true, false), Some(&members), at(11 + week));
         assert!(missing(&roles, &c).is_empty());
     }
 

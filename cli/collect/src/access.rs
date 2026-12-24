@@ -8,8 +8,10 @@
 use crate::aws::session::RenewalFailed;
 use crate::callplan::CallPlan;
 use crate::record::Record;
+use jiff::{SignedDuration, Timestamp};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
+use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::OnceLock;
 
@@ -50,6 +52,24 @@ pub struct Problem {
     pub account_id: Option<String>,
     pub role: Option<String>,
     pub action: Option<String>,
+}
+
+/// How long a problem is kept that no run looks at again. A run that cannot use a role, or could not read the bill that
+/// says what to look up, leaves its reads untried for a while. But what a read was for can also be gone, and then no
+/// run ever says that it is allowed by now.
+const KEPT_FOR: SignedDuration = SignedDuration::from_hours(7 * 24);
+
+/// How a problem was found, kept with one that outlives its run ([`Access::with_earlier`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Found {
+    /// The last time.
+    pub at: Timestamp,
+    /// The calls AWS refused with it that no run has made since, by their own IAM actions. AWS often names another
+    /// action than the call's own, as Cloud Control does with those of the service it reads. Once the role allows it
+    /// nothing names it any more, and only these calls being made again says that it was looked at. None for a role
+    /// that could not be assumed.
+    #[serde(default)]
+    pub calls: BTreeSet<String>,
 }
 
 /// Why credentials could not be had.
@@ -173,8 +193,8 @@ pub struct Access {
     pub bill: Option<String>,
     /// What the run asked for, refused or not.
     tried: BTreeSet<(Purpose, String, String)>,
-    /// Where AWS named another action than the call's own when it refused: the calls it said so of, by their own.
-    named_in: BTreeMap<Problem, BTreeSet<String>>,
+    /// The calls that found each refused action, by their own actions.
+    calls: BTreeMap<Problem, BTreeSet<String>>,
 }
 
 impl Access {
@@ -245,7 +265,13 @@ impl Access {
                 "aws-cur-collect" | "aws-forecast-collect" => (Purpose::Bill, self.bill.as_ref()),
                 _ => (Purpose::Account, self.roles.get(&r.account)),
             };
-            self.tried.insert((purpose, r.account.clone(), op.iam_action.clone()));
+            let account_id = match role {
+                Some(role) => role_account(role),
+                None => crate::config::is_account_id(&r.account).then(|| r.account.clone()),
+            };
+            if let Some(id) = &account_id {
+                self.tried.insert((purpose, id.clone(), op.iam_action.clone()));
+            }
             let refused = r.error_code.as_deref().is_some_and(|c| REFUSED.contains(&c));
             let action = if refused {
                 named_action(&r.response.body).unwrap_or_else(|| op.iam_action.clone())
@@ -263,10 +289,6 @@ impl Access {
             } else {
                 continue;
             };
-            let account_id = match role {
-                Some(role) => role_account(role),
-                None => crate::config::is_account_id(&r.account).then(|| r.account.clone()),
-            };
             let Some(account_id) = account_id else { continue };
             let problem = Problem {
                 kind: Kind::Permission,
@@ -275,39 +297,81 @@ impl Access {
                 role: role.cloned(),
                 action: Some(action),
             };
-            if problem.action.as_ref() != Some(&op.iam_action) {
-                self.named_in
-                    .entry(problem.clone())
-                    .or_default()
-                    .insert(op.iam_action.clone());
-            }
+            let calls = self.calls.entry(problem.clone()).or_default();
+            calls.insert(op.iam_action.clone());
             self.add(problem);
         }
     }
 
-    /// The calls AWS refused with `problem`'s action in its words, by their own actions; none when the action is the
-    /// call's own. Kept beside a problem that outlives the run, for [`Access::checked_again`]: once the role allows
-    /// the action nothing names it any more, and only those calls being made again says that it was looked at.
-    pub fn named_in(&self, problem: &Problem) -> BTreeSet<String> {
-        self.named_in.get(problem).cloned().unwrap_or_default()
-    }
-
-    /// Whether this run looked again at what `earlier` says was missing, so that its own answer counts. `named_in`:
-    /// what [`Access::named_in`] said of it in the run that found it.
-    pub fn checked_again(&self, earlier: &Problem, named_in: &BTreeSet<String>) -> bool {
-        match (earlier.kind, earlier.purpose, &earlier.account_id, &earlier.action) {
-            (Kind::Permission, Some(purpose), Some(account), Some(action)) => {
-                let tried = |action: &String| self.tried.contains(&(purpose, account.clone(), action.clone()));
-                if named_in.is_empty() {
-                    tried(action)
-                } else {
-                    named_in.iter().all(tried)
+    /// The problems `own`, which this run found at `now`, with those of `earlier` runs that are there still, each with
+    /// how it was found; `None` for what 0.4.1 or an earlier version kept. The local UI's accounts
+    /// ([`crate::role_status`]) and the report to qloudpulse ([`crate::access_report`]) both go by this, so that they
+    /// say the same.
+    ///
+    /// No run looks at everything. The bill, the inventory behind it, the forecast and carbon are read once a day, the
+    /// inventory only when the bill could be, and nothing is read through a role that cannot be used. So a run's own
+    /// answer counts for the calls it made, and says nothing of the others.
+    pub fn with_earlier<'a>(
+        &self,
+        own: impl Iterator<Item = &'a Problem>,
+        earlier: impl Iterator<Item = (Problem, Option<Found>)>,
+        now: Timestamp,
+    ) -> BTreeMap<Problem, Option<Found>> {
+        let found = |p: &Problem| Found {
+            at: now,
+            calls: match self.calls.get(p) {
+                Some(calls) => calls.clone(),
+                None => p.action.iter().cloned().collect(),
+            },
+        };
+        let mut all: BTreeMap<_, _> = own.map(|p| (p.clone(), Some(found(p)))).collect();
+        for (problem, mut found) in earlier {
+            if let Some(f) = &mut found {
+                f.calls.retain(|call| !self.tried(&problem, call));
+            }
+            if !self.still(&problem, found.as_ref(), now) {
+                continue;
+            }
+            match all.entry(problem) {
+                Entry::Vacant(e) => {
+                    e.insert(found);
+                }
+                Entry::Occupied(mut e) => {
+                    if let (Some(new), Some(old)) = (e.get_mut(), found) {
+                        new.calls.extend(old.calls);
+                    }
                 }
             }
-            // Every run assumes the hub and the accounts' roles; only a daily one the bill's.
-            (Kind::AssumeRole, purpose, ..) => self.daily || purpose != Some(Purpose::Bill),
-            _ => true,
         }
+        all
+    }
+
+    /// Whether `earlier` is there still at `now`: this run did not look at it, and it was found less than
+    /// [`KEPT_FOR`] ago. The UI's check and a run that failed read nothing, and let go of nothing for its age.
+    fn still(&self, earlier: &Problem, found: Option<&Found>, now: Timestamp) -> bool {
+        let untried = match (earlier.kind, found, &earlier.action, &earlier.role) {
+            (Kind::Permission, Some(f), ..) => !f.calls.is_empty(),
+            // Which calls found it was not kept: a daily run makes them all, as far as can be known.
+            (Kind::Permission, None, Some(action), _) => !(self.finished && self.daily) && !self.tried(earlier, action),
+            (Kind::AssumeRole, _, _, Some(role)) => !self.asked_for(role),
+            _ => false,
+        };
+        untried && found.is_none_or(|f| !self.finished || now.duration_since(f.at) < KEPT_FOR)
+    }
+
+    /// Whether the run made `call` for the purpose of `problem` and in its account, refused or not.
+    fn tried(&self, problem: &Problem, call: &str) -> bool {
+        let (Some(purpose), Some(account)) = (problem.purpose, &problem.account_id) else {
+            return false;
+        };
+        self.tried.contains(&(purpose, account.clone(), call.to_string()))
+    }
+
+    /// Whether the run tried to assume `role`. Not every run does: the bill's is for a daily one, and an organization
+    /// that could not be listed leaves out its accounts'.
+    fn asked_for(&self, role: &String) -> bool {
+        let mut assumed = self.roles.values().chain(&self.hub).chain(&self.bill);
+        assumed.any(|r| r == role) || self.failures.iter().any(|f| f.role.as_ref() == Some(role))
     }
 }
 
@@ -625,20 +689,62 @@ mod tests {
             panic!("{:?}", first.problems)
         };
         assert_eq!(named.action.as_deref(), Some("cloudformation:GetResource"));
-        let calls = first.named_in(named);
-        assert_eq!(calls, BTreeSet::from(["cloudcontrol:GetResource".to_string()]));
-        assert!(first.named_in(own).is_empty(), "the call's own action");
+        let now = Timestamp::UNIX_EPOCH;
+        let kept = first.with_earlier(first.problems.iter(), std::iter::empty(), now);
+        let after = |run: &Access, kept: &BTreeMap<Problem, Option<Found>>| {
+            run.with_earlier(run.problems.iter(), kept.clone().into_iter(), now)
+        };
+        let left = |run: &Access| after(run, &kept).into_keys().collect::<Vec<_>>();
+        assert_eq!(left(&run(&[])), [named.clone(), own.clone()], "nothing was asked");
 
         // The role allows it now: the call gets through, and nothing names the action any more.
         let allowed = run(&[get(None)]);
         assert!(allowed.problems.is_empty());
-        assert!(allowed.checked_again(named, &calls));
-        assert!(!allowed.checked_again(named, &BTreeSet::new()), "no call to go by");
-        assert!(!allowed.checked_again(own, &BTreeSet::new()), "not asked this hour");
+        assert_eq!(left(&allowed), std::slice::from_ref(own), "not asked this hour");
         // An hour that did not make the call says nothing of it.
-        let other = run(&[volumes(None)]);
-        assert!(!other.checked_again(named, &calls));
-        assert!(other.checked_again(own, &BTreeSet::new()));
+        assert_eq!(left(&run(&[volumes(None)])), std::slice::from_ref(named));
+        // Without the call to go by, as 0.4.1 kept it, only a daily run that got through says so.
+        let old = BTreeMap::from([(named.clone(), None)]);
+        assert_eq!(after(&allowed, &old), old);
+        let mut daily = run(&[]);
+        daily.daily = true;
+        assert_eq!(after(&daily, &old), old);
+        daily.finished = true;
+        assert!(after(&daily, &old).is_empty());
+    }
+
+    #[test]
+    fn an_action_two_calls_were_refused_is_there_until_both_were_made() {
+        let run = |records: &[Record]| {
+            // The bill is in another account than its role.
+            let mut access = Access {
+                bill: Some(ROLE.into()),
+                ..Access::default()
+            };
+            access.refused_calls(records, CallPlan::embedded());
+            access
+        };
+        let denied = "User: x is not authorized to perform: glue:GetTable on resource: r";
+        let call = |operation, code| Record {
+            account: "444455556666".into(),
+            ..record("aws-cur-collect", "athena", operation, code, denied)
+        };
+        let refused = Some("AccessDeniedException");
+        let (start, results) = ("StartQueryExecution", "GetQueryResults");
+        let now = Timestamp::UNIX_EPOCH;
+        let after = |run: &Access, kept: BTreeMap<Problem, Option<Found>>| {
+            run.with_earlier(run.problems.iter(), kept.into_iter(), now)
+        };
+        let both = after(&run(&[call(start, refused), call(results, refused)]), BTreeMap::new());
+        assert_eq!(both.len(), 1);
+        assert_eq!(both.keys().next().unwrap().account_id.as_deref(), Some("111122223333"));
+        // One gets through: the other is still to be made, whether or not it is refused in between.
+        let one = after(&run(&[call(start, None)]), both.clone());
+        assert_eq!(one.len(), 1);
+        assert!(after(&run(&[call(results, None)]), one.clone()).is_empty());
+        let again = after(&run(&[call(start, refused)]), one);
+        assert_eq!(again, both);
+        assert!(after(&run(&[call(start, None), call(results, None)]), again).is_empty());
     }
 
     #[test]
