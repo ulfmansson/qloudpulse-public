@@ -23,6 +23,13 @@ whose section has no date, or while Unreleased still has lines.
   bill) until the next daily run, while the local UI still showed it. What a role lacked now goes only when the config
   names another role in its place or no longer reads its account.
   [What to change in AWS](../../docs/collect.md#what-to-change-in-aws).
+- **The web can change `[organization] exclude` too.** The list was the one part of the AWS setup that was not synced, so
+  the web could neither stop the reading of an account of the organization nor start it. The client now sends the ids
+  the file has, and qloudpulse answers which to put in and which to take out. They are written in the same edit as
+  the other changes, with the other ids, their comments and the list's layout kept. An account that comes out with a
+  role of its own stays in `exclude` when AWS refuses that role. A file that cannot be written is left alone, and the
+  log and the local UI say which ids to add or take out. A qloudpulse that does not sync the list yet changes nothing
+  in it. [One AWS setup, here and on the web](../../docs/collect.md#one-aws-setup-here-and-on-the-web).
 
 ## [0.4.2] - 2026-12-24
 

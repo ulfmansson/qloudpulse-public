@@ -613,6 +613,14 @@ mod tests {
             "it is last"
         );
         assert!(at(&format!("<small>{C}</small>")) < at("Left out by exclude in the config file."));
+        #[cfg(feature = "upload")]
+        {
+            let text = std::fs::read_to_string(&s.config_path).unwrap();
+            let synced = format!("{text}\n[deliver.qloudpulse]\nendpoint = \"https://api.example.test\"\n");
+            std::fs::write(&s.config_path, synced).unwrap();
+            assert!(page(&s, &app, "/accounts").contains("exclude in the config file, which the web can change too."));
+            std::fs::write(&s.config_path, text).unwrap();
+        }
         assert!(
             !list.contains("Can't be used"),
             "what was seen of its role is not its status"

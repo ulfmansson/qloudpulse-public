@@ -695,6 +695,70 @@ mod tests {
     }
 
     #[test]
+    fn a_change_of_exclude_from_the_web_keeps_what_the_others_lack() {
+        const CARBON: (&str, &str) = ("estimated-carbon-emissions", "");
+        const READ: &str = "sustainability:GetEstimatedCarbonEmissions";
+        const OTHER: &str = "123456789012";
+        /// Answers each sync with these ids to put in and to take out.
+        struct Web(&'static [&'static str], &'static [&'static str]);
+        impl Transport for Web {
+            fn send(&self, r: &HttpRequest) -> Result<HttpResponse> {
+                let mut setup: serde_json::Value = serde_json::from_slice(&r.body).unwrap();
+                let mut setup = setup["file"].take();
+                setup.as_object_mut().unwrap().remove("exclude").expect("sent");
+                let exclude = serde_json::json!({"add": self.0, "remove": self.1});
+                let answer = serde_json::json!({"setup": setup, "changes": [], "exclude": exclude});
+                Ok(HttpResponse {
+                    status: 200,
+                    headers: vec![],
+                    body: answer.to_string().into_bytes(),
+                })
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("qloudpulse-collect.toml");
+        std::fs::write(dir.path().join("token"), TOKEN).unwrap();
+        let text = format!(
+            "source_id = \"main\"\nregions = [\"eu-west-1\"]\ncarbon = true\noutput_dir = \"{0}/bundles\"\nwork_dir = \
+             \"{0}/work\"\n[organization]\nrole_arn = \"{HUB}\"\n[run]\ndaily_hour = 6\n[deliver.qloudpulse]\n\
+             endpoint = \"https://api.example.test\"\ntoken_file = \"token\"\n",
+            dir.path().display()
+        );
+        std::fs::write(&path, text).unwrap();
+        let run = |now| {
+            let (config, bytes) = Config::load(&path).unwrap();
+            let mut client = refusing(dir.path(), "", &[], &[CARBON]);
+            (client.config, client.config_bytes) = (config, bytes);
+            let lacks = missing(&client, now);
+            let roles = crate::role_status::Roles::load(&client.config);
+            let shown = roles.account(&client.config, OTHER).map(|s| s.missing.len());
+            let to = Qloudpulse::ok();
+            let mut access = Access::default();
+            access.finished = true;
+            *client.access.lock().unwrap() = Some(access);
+            report_at(&to, &client, now);
+            let reported = to.sent()[0]["problems"].as_array().unwrap().clone();
+            let of_other = reported.iter().filter(|p| p["accountId"] == OTHER).count();
+            (lacks, shown, of_other)
+        };
+        let sync = |web: Web| {
+            let outcome = crate::source_setup::sync_with(&web, &path, &|_| panic!("no role is new"));
+            assert!(matches!(outcome, crate::source_setup::Outcome::Synced(s) if !s.exclude.is_empty()));
+        };
+        let there = || vec![READ.to_string()];
+        assert_eq!(run(day(15, 6)), (there(), Some(1), 1));
+        sync(Web(&[OTHER], &[]));
+        assert_eq!(run(day(15, 7)), (there(), None, 0), "the others' daily reads stay");
+        sync(Web(&[], &[OTHER]));
+        assert_eq!(
+            run(day(15, 8)),
+            (there(), Some(0), 0),
+            "what was seen before is not told again"
+        );
+        assert_eq!(run(day(16, 6)), (there(), Some(1), 1));
+    }
+
+    #[test]
     fn what_the_config_no_longer_reads_is_not_reported() {
         const OUR: &str = "arn:aws:iam::123456789012:role/qloudpulse-collect";
         let organization = format!("[organization]\nrole_arn = \"{HUB}\"\n");

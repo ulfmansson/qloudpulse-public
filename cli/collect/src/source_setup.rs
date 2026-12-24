@@ -9,6 +9,10 @@
 //! Each new role is tried before it is written. One that cannot be assumed leaves the old one in the file, and the
 //! second sync says which. A file that cannot be written is left alone, and the log says what to change by hand.
 //!
+//! `[organization] exclude` goes with it, as the list the file has, and comes back as the ids to put in and to take out
+//! ([`Exclude`]): the web can stop the reading of an account and start it. An answer without them, from a qloudpulse
+//! built before that, changes nothing in the list.
+//!
 //! What is hidden (`[identifiers]`, `[tags]`, `[fields]`), where bundles go (`[deliver]`), the keys and `[run]` are
 //! never sent or taken here. Of `[run]`, the interval in hours and the time of the next run are sent after each run of
 //! `run` ([`crate::schedule_report`]), nothing else of it, and nothing from the web changes them. An answer that holds
@@ -19,7 +23,7 @@
 //! changes nothing.
 
 use crate::aws::{HttpRequest, Transport, UreqTransport};
-use crate::aws_setup::{AwsSetup, Refused, Setting, settle};
+use crate::aws_setup::{AwsSetup, Exclude, Refused, Setting, excluding, settle};
 use crate::check::Check;
 use crate::config::Config;
 use crate::config_file;
@@ -28,12 +32,15 @@ use crate::run::Client;
 use anyhow::{Result, bail, ensure};
 use jiff::Timestamp;
 use serde::{Deserialize, Deserializer, Serialize};
+use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::Mutex;
 use std::time::Duration;
 
 /// Where the setup is synced, on the API endpoint.
 pub const SETUP: &str = "/v1/collect-source-setup";
+/// The ids of `exclude` that qloudpulse takes at most.
+const MOST_EXCLUDED: usize = 5000;
 
 /// What a sync did.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -58,6 +65,12 @@ pub struct Synced {
     pub why: String,
     /// What a person is to change in a file that cannot be written: the value to set, or `None` to take it out.
     pub by_hand: Vec<(Setting, Option<String>)>,
+    /// What changed in `[organization] exclude`.
+    pub exclude: Exclude,
+    /// The accounts that the web took out of it and that stay in it, since the role it gave them could not be used.
+    pub still_excluded: Vec<String>,
+    /// What a person is to change in it.
+    pub exclude_by_hand: Exclude,
     /// The web's values that gave way to the file's.
     pub replaced: Vec<Replaced>,
     /// The setup's page on the web.
@@ -105,10 +118,19 @@ fn there<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
 struct Answer {
     setup: WireSetup,
     changes: Vec<String>,
+    /// Only to a request that had the file's list.
+    #[serde(default)]
+    exclude: Option<WireExclude>,
     #[serde(default)]
     replaced: Vec<WireReplaced>,
     #[serde(default)]
     url: String,
+}
+
+#[derive(Deserialize)]
+struct WireExclude {
+    add: Vec<String>,
+    remove: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -186,17 +208,36 @@ impl WireReplaced {
     }
 }
 
-/// One sync's request.
-fn request(
-    endpoint: &str,
-    token: &str,
-    source_id: &str,
-    file: &AwsSetup,
-    can_write: bool,
-    refused: &[Refused],
-) -> Result<HttpRequest> {
+/// What `[organization] exclude` says, each id once: empty without an organization. `None` when it is more than
+/// qloudpulse takes: the rest is then synced as by a client built before the list was sent.
+fn excluded(config: &Config) -> Option<Vec<&str>> {
+    let mut seen = BTreeSet::new();
+    let all = config.organization.iter().flat_map(|o| &o.exclude).map(String::as_str);
+    let ids: Vec<&str> = all.filter(|id| seen.insert(*id)).collect();
+    (ids.len() <= MOST_EXCLUDED).then_some(ids)
+}
+
+/// What of `change` a person would have to make in the list of a file that says `config`, once it says `want`: nothing
+/// in that of an organization that goes.
+fn list_by_hand(change: &Exclude, config: &Config, want: &AwsSetup) -> Exclude {
+    match (want.get(&Setting::ManagementAccount), &config.organization) {
+        (None, _) => Exclude::default(),
+        (Some(_), Some(_)) => change.left_in(config),
+        (Some(_), None) => Exclude {
+            add: change.add.clone(),
+            ..Exclude::default()
+        },
+    }
+}
+
+/// One sync's request, for a file that says `config`.
+fn request(endpoint: &str, token: &str, config: &Config, can_write: bool, refused: &[Refused]) -> Result<HttpRequest> {
     let endpoint = endpoint.trim_end_matches('/');
     qloudpulse_stack::send::check_endpoint(endpoint)?;
+    let mut file = serde_json::to_value(WireSetup::of(&AwsSetup::of(config)))?;
+    if let Some(ids) = excluded(config) {
+        file["exclude"] = serde_json::json!(ids);
+    }
     let refused: Vec<_> = refused
         .iter()
         .map(|r| serde_json::json!({"setting": r.setting.to_string(), "value": r.value}))
@@ -210,8 +251,8 @@ fn request(
         ],
         body: serde_json::to_vec(&serde_json::json!({
             "provider": crate::setup::PROVIDER,
-            "sourceId": source_id,
-            "file": WireSetup::of(file),
+            "sourceId": config.source_id,
+            "file": file,
             "canWrite": can_write,
             "refused": refused,
         }))?,
@@ -259,13 +300,12 @@ fn attempt(transport: &dyn Transport, path: &Path, check: &dyn Fn(Config) -> Res
         log::debug("setup not synced", &[("outcome", "no token".into())]);
         return Ok(Outcome::Off);
     };
-    let post = |file: &AwsSetup, can_write: bool, refused: &[Refused]| {
-        let request = request(&target.endpoint, &token, &config.source_id, file, can_write, refused)?;
-        transport.send(&request)
+    let post = |file: &Config, can_write: bool, refused: &[Refused]| {
+        transport.send(&request(&target.endpoint, &token, file, can_write, refused)?)
     };
     let file = AwsSetup::of(&config);
     let can_write = config_file::writable(path);
-    let answer = post(&file, can_write, &[])?;
+    let answer = post(&config, can_write, &[])?;
     match answer.status {
         200 => {}
         404 => {
@@ -277,10 +317,23 @@ fn attempt(transport: &dyn Transport, path: &Path, check: &dyn Fn(Config) -> Res
     let Answer {
         setup,
         changes,
+        exclude,
         replaced,
         url,
     } = serde_json::from_slice(&answer.body)?;
     let want = Answer::wanted(setup, &changes, &file)?;
+    let list_sent = excluded(&config).is_some();
+    if !list_sent {
+        log::debug(
+            "exclude not synced",
+            &[("outcome", "more accounts than qloudpulse takes".into())],
+        );
+    }
+    let mut exclude = exclude
+        .filter(|_| list_sent)
+        .map(|WireExclude { add, remove }| Exclude { add, remove })
+        .unwrap_or_default();
+    exclude.check()?;
     let mut synced = Synced {
         replaced: replaced.into_iter().filter_map(WireReplaced::read).collect(),
         url: crate::access_report::shown(url),
@@ -293,7 +346,8 @@ fn attempt(transport: &dyn Transport, path: &Path, check: &dyn Fn(Config) -> Res
         );
     }
     let changes = file.changes(&want);
-    if changes.is_empty() {
+    let list = list_by_hand(&exclude, &config, &want);
+    if changes.is_empty() && list.is_empty() {
         log::debug("setup synced", &[("outcome", "the same".into())]);
         return Ok(Outcome::Synced(Box::new(synced)));
     }
@@ -302,7 +356,7 @@ fn attempt(transport: &dyn Transport, path: &Path, check: &dyn Fn(Config) -> Res
         changes.iter().map(value).collect()
     };
     if !can_write {
-        by_hand(path, values(&changes), &mut synced);
+        by_hand(path, values(&changes), list, &mut synced);
         return Ok(Outcome::Synced(Box::new(synced)));
     }
 
@@ -311,28 +365,60 @@ fn attempt(transport: &dyn Transport, path: &Path, check: &dyn Fn(Config) -> Res
         Ok(settled) => settled,
         Err(e) => {
             log::warn("setup from qloudpulse not used", &[("error", format!("{e:#}"))]);
+            exclude
+                .remove
+                .retain(|id| !changes.contains(&Setting::Account(id.clone())));
+            by_hand(path, vec![], list_by_hand(&exclude, &config, &want), &mut synced);
             synced.waiting = changes;
             synced.why = format!("{e:#}");
             return Ok(Outcome::Synced(Box::new(synced)));
         }
     };
-    let mut now = file.clone();
+    // An account whose own role could not be written stays left out, or it would be read through the default one.
+    let (unwritten, remove) = std::mem::take(&mut exclude.remove).into_iter().partition(|id| {
+        let own = Setting::Account(id.clone());
+        changes.contains(&own) && !settled.changed.contains(&own)
+    });
+    exclude.remove = remove;
+    let mut now = Config::parse_at(settled.text.as_bytes(), path)?;
+    let unwritten = Exclude {
+        remove: unwritten,
+        ..Exclude::default()
+    };
+    synced.still_excluded = unwritten.left_in(&now).remove;
+    let mut list = exclude.left_in(&now);
+    let text = match excluding(&settled.text, path, &list) {
+        Ok(text) => text,
+        Err(e) => {
+            log::warn("exclude from qloudpulse not used", &[("error", format!("{e:#}"))]);
+            by_hand(path, vec![], std::mem::take(&mut list), &mut synced);
+            settled.text
+        }
+    };
     let mut can_write = true;
-    if !settled.changed.is_empty() {
-        match config_file::save(path, &bytes, &settled.text) {
+    if !settled.changed.is_empty() || !list.is_empty() {
+        match config_file::save(path, &bytes, &text) {
             Ok(()) => {
                 for s in &settled.changed {
                     log::info("setup changed from qloudpulse", &[("setting", s.to_string())]);
                 }
-                now = AwsSetup::of(&Config::parse_at(settled.text.as_bytes(), path)?);
+                for (what, ids) in in_list(&list) {
+                    log::info(
+                        "setup changed from qloudpulse",
+                        &[("setting", "exclude".into()), (what, ids.join(", "))],
+                    );
+                }
+                now = Config::parse_at(text.as_bytes(), path)?;
                 synced.changed = settled.changed;
+                synced.exclude = list;
             }
             // Edited just now: the next sync sends what it says.
             Err(e) if e.downcast_ref::<config_file::Changed>().is_some() => return Err(e),
             Err(e) => {
                 log::warn("config not written", &[("error", format!("{e:#}"))]);
                 can_write = false;
-                by_hand(path, values(&settled.changed), &mut synced);
+                now = config.clone();
+                by_hand(path, values(&settled.changed), list, &mut synced);
             }
         }
     }
@@ -355,7 +441,7 @@ fn attempt(transport: &dyn Transport, path: &Path, check: &dyn Fn(Config) -> Res
     synced.refused = settled.refused;
     synced.waiting = settled.waiting;
     synced.why = settled.why;
-    if !synced.changed.is_empty() || !synced.refused.is_empty() || !can_write {
+    if !synced.changed.is_empty() || !synced.exclude.is_empty() || !synced.refused.is_empty() || !can_write {
         // What the file says now. What this answers is for the next sync: one that could not settle must not go round.
         match post(&now, can_write, &synced.refused) {
             Ok(a) => log::debug("setup reported", &[("outcome", a.status.to_string())]),
@@ -370,8 +456,17 @@ pub fn names(settings: &[Setting]) -> String {
     settings.iter().map(Setting::to_string).collect::<Vec<_>>().join(", ")
 }
 
-/// The file cannot be written: says what a person is to change in it.
-fn by_hand(path: &Path, values: Vec<(Setting, Option<String>)>, synced: &mut Synced) {
+/// The list as a person finds it in the file.
+pub const EXCLUDE: &str = "[organization] exclude";
+
+/// The two halves of `change` that hold any id, each with what is done with it.
+fn in_list(change: &Exclude) -> impl Iterator<Item = (&'static str, &Vec<String>)> {
+    let halves = [("added", &change.add), ("removed", &change.remove)];
+    halves.into_iter().filter(|(_, ids)| !ids.is_empty())
+}
+
+/// The file cannot be written: says what a person is to change in it, and in its list `exclude`.
+fn by_hand(path: &Path, values: Vec<(Setting, Option<String>)>, exclude: Exclude, synced: &mut Synced) {
     for (setting, value) in &values {
         log::warn(
             "the config cannot be written: change it by hand to match qloudpulse",
@@ -382,7 +477,19 @@ fn by_hand(path: &Path, values: Vec<(Setting, Option<String>)>, synced: &mut Syn
             ],
         );
     }
+    for (what, ids) in in_list(&exclude) {
+        let what = if what == "added" { "add" } else { "take out" };
+        log::warn(
+            "the config cannot be written: change it by hand to match qloudpulse",
+            &[
+                ("file", path.display().to_string()),
+                ("setting", EXCLUDE.into()),
+                ("value", format!("{what} {}", ids.join(", "))),
+            ],
+        );
+    }
     synced.by_hand = values;
+    synced.exclude_by_hand = exclude;
 }
 
 #[cfg(test)]
@@ -445,6 +552,41 @@ mod tests {
                "payerAccount": null, "billRole": null})
     }
 
+    /// The `file` of a request: the setup, and the ids `exclude` has.
+    fn file(mut setup: Value, exclude: &[&str]) -> Value {
+        setup["exclude"] = json!(exclude);
+        setup
+    }
+
+    /// An organization managed by `A`, with `exclude` as it is written.
+    fn organization(exclude: &str) -> String {
+        format!(
+            "# ours\nsource_id = \"main\"\n[organization]\nrole_arn = \"{}\"\nmember_role = \"reader\"\n{exclude}\n\
+             [deliver.qloudpulse]\nendpoint = \"https://api.example.test\"\ntoken_file = \"up.token\"\n",
+            role(A, "qloudpulse-collect")
+        )
+    }
+
+    fn members(roles: &[(&str, String)]) -> Value {
+        let mut setup = accounts(roles);
+        setup["managementAccount"] = json!(A);
+        setup["memberRole"] = json!("reader");
+        setup
+    }
+
+    fn excluding(mut answer: (u16, Value), add: &[&str], remove: &[&str]) -> (u16, Value) {
+        answer.1["exclude"] = json!({"add": add, "remove": remove});
+        answer
+    }
+
+    fn change(add: &[&str], remove: &[&str]) -> Exclude {
+        let ids = |ids: &[&str]| ids.iter().map(|id| id.to_string()).collect();
+        Exclude {
+            add: ids(add),
+            remove: ids(remove),
+        }
+    }
+
     fn answer(setup: Value, changes: &[&str]) -> (u16, Value) {
         (
             200,
@@ -473,7 +615,7 @@ mod tests {
         assert!(s.changed.is_empty());
         assert_eq!(
             web.sent(),
-            [json!({"provider": "aws", "sourceId": "main", "file": same, "canWrite": true, "refused": []})]
+            [json!({"provider": "aws", "sourceId": "main", "file": file(same, &[]), "canWrite": true, "refused": []})]
         );
         let request = &web.1.lock().unwrap()[0];
         assert_eq!(
@@ -499,7 +641,10 @@ mod tests {
         assert!(now.contains("# ours") && now.contains("# reads all"), "{now}");
         let sent = web.sent();
         assert_eq!(sent.len(), 2, "once more, and no further");
-        assert_eq!(sent[1]["file"], accounts(&[(A, role(A, "reader")), (B, good)]));
+        assert_eq!(
+            sent[1]["file"],
+            file(accounts(&[(A, role(A, "reader")), (B, good)]), &[])
+        );
         assert_eq!(sent[1]["refused"], json!([{"setting": changes[0], "value": bad}]));
         assert!(!sent[1].to_string().contains("jane"), "AWS's words stay here");
     }
@@ -528,6 +673,171 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
         assert_eq!((web.sent().len(), web.sent()[0]["canWrite"].clone()), (1, json!(false)));
         assert!(aws.tried().is_empty());
+    }
+
+    const C: &str = "123456789012";
+    const SANDBOX: &str = "exclude = [\n  \"444455556666\", # sandbox\n  # ask the owners first\n]";
+
+    #[test]
+    fn the_web_takes_an_account_out_of_exclude_and_puts_one_in() {
+        let (_d, path) = written(&organization(SANDBOX));
+        let own = role(B, "audit");
+        let named = format!("account:{B}");
+        // One role of its own, one that goes, one that comes: one edit.
+        let web = Web::answers(&[
+            excluding(answer(members(&[(B, own.clone())]), &[&named]), &[C], &[B]),
+            answer(members(&[(B, own.clone())]), &[]),
+        ]);
+        let aws = Aws::default();
+        let s = synced(run(&web, &path, &aws));
+        assert_eq!((s.exclude, s.exclude_by_hand), (change(&[C], &[B]), change(&[], &[])));
+        assert_eq!(s.changed, [Setting::Account(B.into())]);
+        assert_eq!(aws.tried(), [own.as_str()], "the role that is new, and no other");
+        let now = std::fs::read_to_string(&path).unwrap();
+        let list = "exclude = [\n  # ask the owners first\n  \"123456789012\",\n]";
+        let entry = format!("\n[[accounts]]\nid = \"{B}\"\nrole_arn = \"{own}\"\n");
+        assert_eq!(now, organization(list) + &entry);
+        let sent = web.sent();
+        assert_eq!(sent.len(), 2);
+        assert_eq!(sent[0]["file"], file(members(&[]), &[B]));
+        assert_eq!(sent[1]["file"], file(members(&[(B, own)]), &[C]));
+
+        // Without a role of its own the account is read through the default one, which a run tries.
+        let (_d, path) = written(&organization(SANDBOX));
+        let web = Web::answers(&[excluding(answer(members(&[]), &[]), &[], &[B])]);
+        let aws = Aws::default();
+        assert_eq!(synced(run(&web, &path, &aws)).exclude, change(&[], &[B]));
+        assert!(aws.tried().is_empty());
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            organization("exclude = [\n  # ask the owners first\n]")
+        );
+    }
+
+    #[test]
+    fn exclude_stays_with_an_older_qloudpulse_and_where_it_says_so_already() {
+        let text = organization(SANDBOX);
+        for answer in [
+            answer(members(&[]), &[]),
+            excluding(answer(members(&[]), &[]), &[], &[]),
+            excluding(answer(members(&[]), &[]), &[B], &[C]),
+        ] {
+            let (_d, path) = written(&text);
+            let web = Web::answers(&[answer]);
+            let s = synced(run(&web, &path, &Aws::default()));
+            assert_eq!(
+                s,
+                Synced {
+                    url: s.url.clone(),
+                    ..Synced::default()
+                }
+            );
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+            assert_eq!(web.sent().len(), 1);
+        }
+    }
+
+    #[test]
+    fn an_account_whose_role_cannot_be_used_stays_in_exclude() {
+        let own = role(B, "audit");
+        let named = format!("account:{B}");
+        for (aws, refused) in [
+            (Aws::refusing(std::slice::from_ref(&own)), true),
+            (
+                Aws {
+                    offline: true,
+                    ..Aws::default()
+                },
+                false,
+            ),
+        ] {
+            let (_d, path) = written(&organization(SANDBOX));
+            let web = Web::answers(&[excluding(answer(members(&[(B, own.clone())]), &[&named]), &[C], &[B])]);
+            let s = synced(run(&web, &path, &aws));
+            assert_eq!((s.exclude, s.still_excluded), (change(&[C], &[]), vec![B.to_string()]));
+            assert_eq!(
+                (s.refused.len(), s.waiting.len()),
+                if refused { (1, 0) } else { (0, 1) }
+            );
+            assert_eq!(
+                std::fs::read_to_string(&path).unwrap(),
+                organization(&SANDBOX.replace("\n]", "\n  \"123456789012\",\n]"))
+            );
+            let sent = web.sent();
+            assert_eq!(sent[1]["file"], file(members(&[]), &[B, C]));
+            assert_eq!(sent[1]["refused"].as_array().unwrap().len(), s.refused.len());
+        }
+
+        // One that is not in the list is not said to be.
+        let (_d, path) = written(&organization("exclude = []"));
+        let web = Web::answers(&[excluding(answer(members(&[(B, own.clone())]), &[&named]), &[], &[B])]);
+        let s = synced(run(&web, &path, &Aws::refusing(&[own])));
+        assert_eq!((s.refused.len(), s.still_excluded.len()), (1, 0));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_list_that_cannot_be_written_is_left_and_the_person_told() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let text = organization(SANDBOX);
+        let (_d, path) = written(&text);
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o444)).unwrap();
+        let web = Web::answers(&[excluding(answer(members(&[]), &[]), &[B, C], &[A])]);
+        let s = synced(run(&web, &path, &Aws::default()));
+        // What it says already is nothing to change.
+        assert_eq!((s.exclude, s.exclude_by_hand), (change(&[], &[]), change(&[C], &[])));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+        assert_eq!((web.sent().len(), web.sent()[0]["canWrite"].clone()), (1, json!(false)));
+        let web = Web::answers(&[excluding(
+            answer(
+                accounts(&[(A, role(A, "reader"))]),
+                &["managementAccount", "memberRole", &format!("account:{A}")],
+            ),
+            &[C],
+            &[B],
+        )]);
+        let s = synced(run(&web, &path, &Aws::default()));
+        assert!(s.exclude_by_hand.is_empty(), "the list goes with its organization");
+    }
+
+    #[test]
+    fn an_organization_that_goes_takes_the_list_along_and_a_new_one_gets_it() {
+        let (_d, path) = written(&organization(SANDBOX));
+        let one = accounts(&[(A, role(A, "reader"))]);
+        let changes = ["managementAccount", "memberRole", &format!("account:{A}")];
+        let web = Web::answers(&[excluding(answer(one.clone(), &changes), &[C], &[B])]);
+        let s = synced(run(&web, &path, &Aws::default()));
+        assert!(s.exclude.is_empty() && s.exclude_by_hand.is_empty() && s.changed.len() == 3);
+        assert!(!std::fs::read_to_string(&path).unwrap().contains("exclude"));
+        assert_eq!(web.sent()[1]["file"], file(one, &[]));
+
+        let (_d, path) = written(&config(""));
+        let web = Web::answers(&[excluding(answer(members(&[]), &changes), &[C], &[])]);
+        let s = synced(run(&web, &path, &Aws::default()));
+        assert_eq!(s.exclude, change(&[C], &[]));
+        assert_eq!(web.sent()[1]["file"], file(members(&[]), &[C]));
+    }
+
+    #[test]
+    fn a_list_longer_than_qloudpulse_takes_is_neither_sent_nor_changed() {
+        let list = |n: usize| {
+            let ids: Vec<String> = (0..n).map(|i| format!("\"{i:012}\"")).collect();
+            // Named twice, an id counts once.
+            organization(&format!("exclude = [{}, \"{:012}\"]", ids.join(", "), 0))
+        };
+        for (n, sent) in [(MOST_EXCLUDED, true), (MOST_EXCLUDED + 1, false)] {
+            let (_d, path) = written(&list(n));
+            let web = Web::answers(&[excluding(answer(members(&[]), &[]), &[], &[&format!("{:012}", 0)])]);
+            let s = synced(run(&web, &path, &Aws::default()));
+            let ids = web.sent()[0]["file"]
+                .get("exclude")
+                .map(|ids| ids.as_array().unwrap().len());
+            assert_eq!(
+                (ids, s.exclude.remove.len()),
+                if sent { (Some(n), 1) } else { (None, 0) }
+            );
+            assert_eq!(std::fs::read_to_string(&path).unwrap() == list(n), !sent);
+        }
     }
 
     #[test]
@@ -597,6 +907,13 @@ mod tests {
             with(&|a| a["setup"]["accounts"][1]["accountId"] = json!(A)),
             with(&|a| a["setup"]["payerAccount"] = json!("12")),
             with(&|a| a["setup"]["payerAccount"] = json!(12)),
+            // Of the list: ids of the wrong shape, one both ways, half of it, and as a setting.
+            with(&|a| a["exclude"] = json!({"add": ["12"], "remove": []})),
+            with(&|a| a["exclude"] = json!({"add": [], "remove": [12]})),
+            with(&|a| a["exclude"] = json!({"add": [B], "remove": [B]})),
+            with(&|a| a["exclude"] = json!({"add": [B]})),
+            with(&|a| a["exclude"] = json!([B])),
+            with(&|a| a["setup"]["exclude"] = json!([B])),
             // A role for an organization there is none of.
             with(&|a| {
                 a["setup"]["memberRole"] = json!("reader");

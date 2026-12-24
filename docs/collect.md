@@ -626,6 +626,7 @@ bundles go.** Only these settings are sent and taken:
 | Default role | `[organization] member_role` |
 | The role that lists the accounts | the role of `[organization] role_arn`, by its name |
 | An account and its role | `[[accounts]]` `id` and `role_arn` |
+| An account of the organization that is not read | an id in `[organization] exclude` |
 | Payer account | `[cur] account` |
 | The bill's role | `[cur] role_arn` |
 
@@ -644,15 +645,21 @@ after each run and apart from the sync: [When it runs next, on qloudpulse](#when
   works in no account; the accounts where only it fails are in the [access report](#what-to-change-in-aws). A role that
   is to list the organization's accounts is refused when it cannot. When one new role is to do both, both are written or
   neither. When AWS cannot be asked, the change waits for the next sync.
-- **The rest of the file stays as it is**: comments, order, `external_id`, `exclude`, `scope_tag_keys` and everything
-  above. `exclude` is not synced, so the web cannot start the reading of an account it leaves out: that is done in
-  the file, or with **Read account** in the [local UI](#aws-accounts-and-the-setup), and the account then reaches the
-  web as any other. An account taken off the web goes with its `[[accounts]]` entry. A new organization is listed
-  through `arn:aws:iam::<management account>:role/qloudpulse-collect`, unless the web names another role there.
+- **`exclude` goes both ways.** The web gets the ids it has, and answers with the ids to put in and the ids to take
+  out; an id it names in neither stays. So the web can stop the reading of an account of the organization, and start
+  it. An account that comes out with a role of its own comes out only once that role works: when AWS refuses it, the
+  id stays in `exclude`. One without is read through the default role from the next cycle, and the
+  [access report](#what-to-change-in-aws) says when that role cannot be used there. An account that `[[accounts]]`
+  names is read whatever `exclude` says. A list of more than 5000 ids is neither sent nor changed, and neither is any
+  list by a qloudpulse that does not sync it yet.
+- **The rest of the file stays as it is**: comments, order, `external_id`, `scope_tag_keys` and everything above. In
+  `exclude` the other ids, their order, their comments and the list's layout stay. An account taken off the web goes
+  with its `[[accounts]]` entry. A new organization is listed through
+  `arn:aws:iam::<management account>:role/qloudpulse-collect`, unless the web names another role there.
   The last account is never taken out: without one the client would read the account of its own credentials.
 - **A file that cannot be written is left alone**, such as a Kubernetes ConfigMap or a file that is read-only. What it
-  says still reaches the web, which cannot change it. The log says what to change by hand. A read-only file is
-  also the way to keep the web from changing what is read.
+  says still reaches the web, which cannot change it. The log and the local UI say what to change by hand, also which
+  ids to add to `exclude` or to take out. A read-only file is also the way to keep the web from changing what is read.
 - **Nothing is synced** with `account_ids = "pseudonymize"` (accounts and roles would give the ids away), without
   `[deliver.qloudpulse]` or a token for it, or by the build that cannot contact qloudpulse.
 - **It never stops a run.** A qloudpulse without the sync answers 404, and the client checks `[[accounts]]` instead, as
@@ -662,6 +669,7 @@ Each change is in the log, with the setting's name and the account:
 
 ```text
 info setup changed from qloudpulse setting=account:444455556666
+info setup changed from qloudpulse setting=exclude added=123456789012
 ```
 
 ### Check access before a run
@@ -845,7 +853,7 @@ that need a change come first. **Check all roles** tries them without collecting
 The accounts that `[organization] exclude` leaves out are on the list too, last and as **Not read**, so every account of
 the organization is on the page. The line under the heading counts both, such as "6 accounts read, 8 not read", and the
 **Not read** filter shows them alone. An account that `exclude` names and `[[accounts]]` lists is read, through its
-role there.
+role there. With `[deliver.qloudpulse]` the web can change `exclude` too, and the page says so when it did.
 
 | Role status | What it means |
 |---|---|
@@ -871,7 +879,7 @@ this machine.
   AWS refuses the role, nothing is written, the account stays **Not read**, and its row says what AWS answered. When
   AWS cannot be asked, nothing changes either. An id the organization does not list has no such button, and neither
   has any account while the config file cannot be written: take the id out of `exclude` by hand then. The page does
-  not stop the reading of an account; put its id in `exclude` in the file for that.
+  not stop the reading of an account: do that on the web, or put its id in `exclude` in the file.
 - **Change setup** opens the six steps with your answers. Saving changes only what is different in the file, so your
   comments stay, and [syncs with the web](#one-aws-setup-here-and-on-the-web) at once. The page says what the sync did,
   also when the file's value replaced one from the web. If the file changed after you opened the page, nothing is

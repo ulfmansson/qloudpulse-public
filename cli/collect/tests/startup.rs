@@ -105,6 +105,9 @@ fn web(member: Option<&'static str>) -> (String, Arc<Mutex<Vec<String>>>) {
                 Some(member) if path == "/v1/collect-source-setup" => {
                     let asked: serde_json::Value = serde_json::from_str(&body).unwrap();
                     let mut setup = asked["file"].clone();
+                    // The list is not one of the settings, so the answer never has it among them.
+                    let list = setup.as_object_mut().unwrap().remove("exclude");
+                    assert_eq!(list, Some(serde_json::json!([])));
                     setup["memberRole"] = member.into();
                     let changed = asked["file"]["memberRole"] != member;
                     let changes: &[&str] = if changed { &["memberRole"] } else { &[] };
