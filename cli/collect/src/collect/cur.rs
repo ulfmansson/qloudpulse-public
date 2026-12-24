@@ -489,6 +489,14 @@ pub fn bill_rows(pages: &[Body]) -> Vec<BillRow> {
     out
 }
 
+/// The first and the last day the bill's rows carry, as `YYYY-MM-DD`: how far the export reaches, for the log. A
+/// row without a usage date counts as the first of its month, as the query writes it. None for a bill with no rows.
+pub fn day_range(rows: &[BillRow]) -> Option<(&str, &str)> {
+    let mut days = rows.iter().map(|r| r.day.as_str()).filter(|d| !d.is_empty());
+    let first = days.next()?;
+    Some(days.fold((first, first), |(lo, hi), d| (lo.min(d), hi.max(d))))
+}
+
 /// The bill, then commitments and coverage, as `runCollect` reads them for `periods`. Also the bill's rows, to plan
 /// the infra calls.
 pub fn collect(caller: &Caller, account: &Account, s: &CurSettings) -> Result<(CurOutcome, Vec<BillRow>)> {
@@ -527,6 +535,30 @@ mod tests {
     use crate::callplan::CallPlan;
     use aws_credential_types::Credentials;
     use std::sync::Mutex;
+
+    #[test]
+    fn the_day_range_is_the_first_and_the_last_day_of_the_rows() {
+        let row = |day: &str| BillRow {
+            day: day.to_string(),
+            account_id: "123456789012".to_string(),
+            line_item_type: "Usage".to_string(),
+            product_code: "AmazonEC2".to_string(),
+            resource_id: String::new(),
+            region: "eu-north-1".to_string(),
+            cost: 1.0,
+        };
+        assert_eq!(day_range(&[]), None);
+        assert_eq!(day_range(&[row("")]), None);
+        assert_eq!(day_range(&[row("2026-12-03")]), Some(("2026-12-03", "2026-12-03")));
+        let rows = [
+            row("2026-12-22"),
+            row("2026-11-01"),
+            row(""),
+            row("2026-12-23"),
+            row("2026-11-30"),
+        ];
+        assert_eq!(day_range(&rows), Some(("2026-11-01", "2026-12-23")));
+    }
 
     #[test]
     fn bill_tag_keys_match_the_collector() {
