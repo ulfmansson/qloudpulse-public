@@ -19,6 +19,7 @@ use crate::run::Phase;
 use crate::window::Window;
 use anyhow::Result;
 use serde_json::Value;
+use std::collections::BTreeMap;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -86,6 +87,9 @@ pub struct Run<'a> {
     /// How many account and region pairs are read at the same time (`[run] parallel`), or accounts where a part reads
     /// each as a whole; 1 reads them one by one.
     pub parallel: usize,
+    /// The organization's accounts' names by ID, for the log alone: an [`Outcome`] goes in the manifest, so it has IDs
+    /// only. Empty without an organization, and when account IDs are pseudonymized.
+    pub names: BTreeMap<String, String>,
 }
 
 impl Run<'_> {
@@ -119,15 +123,7 @@ impl Run<'_> {
             // Within one account and region the collectors keep qloudpulse's order.
             for (name, collector) in cost::COLLECTORS {
                 if let Err(e) = collector(self, account, region) {
-                    log::warn(
-                        "collector stopped",
-                        &[
-                            ("account", account.id.clone()),
-                            ("region", region.clone()),
-                            ("collector", name.to_string()),
-                            ("error", e.to_string()),
-                        ],
-                    );
+                    log::warn("collector stopped", &self.stopped(account, region, name, &e));
                     failures.push(format!("{} {region} {name}: {e}", account.id));
                 }
             }
@@ -143,6 +139,26 @@ impl Run<'_> {
             }
         }));
         outcome
+    }
+
+    /// The log's fields for a collector that stopped early, with the account's name when it is known.
+    fn stopped(
+        &self,
+        account: &Account,
+        region: &str,
+        collector: &str,
+        error: &anyhow::Error,
+    ) -> Vec<(&'static str, String)> {
+        let mut fields = vec![("account", account.id.clone())];
+        if let Some(name) = self.names.get(&account.id) {
+            fields.push(("account_name", name.clone()));
+        }
+        fields.extend([
+            ("region", region.to_string()),
+            ("collector", collector.to_string()),
+            ("error", error.to_string()),
+        ]);
+        fields
     }
 
     /// Runs `cell` for every account and region, `self.parallel` at a time, and returns what each gave in account,
@@ -353,6 +369,7 @@ mod tests {
             spot_history: false,
             progress: None,
             parallel,
+            names: BTreeMap::new(),
         };
         run.each_cell(accounts, regions, |a, r| {
             if let Some(b) = wait {
@@ -374,6 +391,33 @@ mod tests {
         assert_eq!(got, ["0 eu-west-1", "0 us-east-1", "1 eu-west-1", "1 us-east-1"]);
         assert_eq!(cells(1, &accounts, &regions, None), got);
         assert_eq!(cells(64, &accounts, &regions, None), got);
+    }
+
+    #[test]
+    fn a_stopped_collector_is_logged_with_the_accounts_name_when_known() {
+        let caller = Caller::new(CallPlan::embedded(), &Nothing, vec![]);
+        let run = Run {
+            caller: &caller,
+            window: Window::last_full_hour("2026-11-21T00:05:00Z".parse().unwrap()),
+            spot_history: false,
+            progress: None,
+            parallel: 1,
+            names: BTreeMap::from([("0".to_string(), "Acme Prod".to_string())]),
+        };
+        let accounts = accounts(2);
+        let line = |account| {
+            let fields = run.stopped(account, "us-west-2", "resolver", &anyhow::anyhow!("io: no answer"));
+            let text: Vec<String> = fields.iter().map(|(k, v)| format!("{k}={v}")).collect();
+            text.join(" ")
+        };
+        assert_eq!(
+            line(&accounts[0]),
+            "account=0 account_name=Acme Prod region=us-west-2 collector=resolver error=io: no answer"
+        );
+        assert_eq!(
+            line(&accounts[1]),
+            "account=1 region=us-west-2 collector=resolver error=io: no answer"
+        );
     }
 
     #[test]

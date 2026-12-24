@@ -59,6 +59,9 @@ whose section has no date, or while Unreleased still has lines.
 - **Check all roles does not wait for a cycle.** Under `run --ui`, **Check all roles** and **Check access** said
   "Checking" until the cycle that was collecting had finished, which can be minutes. A check only assumes the roles
   and lists the accounts, so it now runs beside the cycle.
+- **`collector stopped` in the log has the account's name**, as `account_name` beside `account`, when the client reads an
+  organization. It is left out with `account_ids = "pseudonymize"`, and an account that only `[[accounts]]` names has
+  its ID alone. No new IAM action is needed.
 
 ## [0.4.1] - 2026-12-23
 
