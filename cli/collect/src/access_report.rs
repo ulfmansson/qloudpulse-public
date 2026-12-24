@@ -5,7 +5,7 @@
 //! would give the ids away. The list replaces the source's last one. A refusal, or a qloudpulse built before the
 //! report (404, or 502 from what stands in front of it), is logged at debug and changes nothing.
 
-use crate::access::{Access, Found, Kind, Problem, Purpose, runs_as};
+use crate::access::{Access, Kept, Kind, Problem, Purpose, runs_as};
 use crate::aws::{HttpRequest, Transport, UreqTransport};
 use crate::config::{Config, IdAction, QloudpulseTarget};
 use crate::log;
@@ -14,6 +14,7 @@ use anyhow::Result;
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use std::collections::BTreeSet;
 use std::time::Duration;
 
 /// Where a report is sent, on the API endpoint.
@@ -23,22 +24,32 @@ const MOST_PROBLEMS: usize = 500;
 const MOST_BYTES: usize = 256 * 1024;
 /// In `output_dir`: what the last run reported, for the next one, which does not look at everything
 /// ([`Access::with_earlier`]). Named for the daily runs, which alone wrote it up to 0.4.1.
-const EARLIER: &str = ".access-daily.json";
+const DAILY: &str = ".access-daily.json";
 
 #[derive(Serialize, Deserialize)]
 struct Earlier {
     /// The config it ran with: after a change the next daily run says anew.
     config_sha256: String,
-    problems: Vec<Kept>,
+    problems: Vec<Problem>,
+    /// For each of `problems`, in their order: the calls its action was named in ([`Access::named_in`]).
+    #[serde(default)]
+    named_in: Vec<BTreeSet<String>>,
+    /// For each of `problems`: when it was last found.
+    #[serde(default)]
+    found: Vec<Option<Timestamp>>,
 }
 
-#[derive(Serialize, Deserialize)]
-struct Kept {
-    #[serde(flatten)]
-    problem: Problem,
-    /// Not there for what 0.4.1 or an earlier version kept.
-    #[serde(default)]
-    found: Option<Found>,
+impl Earlier {
+    fn kept(self) -> impl Iterator<Item = Kept> {
+        let named_in = self.named_in.into_iter().chain(std::iter::repeat(BTreeSet::new()));
+        let found = self.found.into_iter().chain(std::iter::repeat(None));
+        let all = self.problems.into_iter().zip(named_in).zip(found);
+        all.map(|((problem, named_in), found)| Kept {
+            problem,
+            named_in,
+            found,
+        })
+    }
 }
 
 /// Where this config's reports go; `None` when it sends none.
@@ -111,29 +122,26 @@ fn with_earlier(client: &Client, access: &Access, now: Timestamp) -> Vec<Problem
         problems.sort();
         return problems;
     }
-    let path = client.config.output_dir.join(EARLIER);
+    let path = client.config.output_dir.join(DAILY);
     let config_sha256 = hex::encode(Sha256::digest(&client.config_bytes));
     let earlier = std::fs::read(&path)
         .ok()
         .and_then(|b| serde_json::from_slice::<Earlier>(&b).ok())
         .filter(|e| e.config_sha256 == config_sha256);
-    let earlier = earlier.into_iter().flat_map(|e| e.problems);
-    let earlier = earlier
-        .filter(|k| is_read(client, &k.problem))
-        .map(|k| (k.problem, k.found));
+    let earlier = earlier.into_iter().flat_map(Earlier::kept);
+    let earlier = earlier.filter(|k| is_read(client, &k.problem));
     let all = access.with_earlier(access.problems.iter(), earlier, now);
-    let problems: Vec<Problem> = all.keys().cloned().collect();
+    let problems: Vec<Problem> = all.iter().map(|k| k.problem.clone()).collect();
     let earlier = Earlier {
         config_sha256,
-        problems: all
-            .into_iter()
-            .map(|(problem, found)| Kept { problem, found })
-            .collect(),
+        problems: problems.clone(),
+        found: all.iter().map(|k| k.found).collect(),
+        named_in: all.into_iter().map(|k| k.named_in).collect(),
     };
-    let written = crate::paths::create_data_dir(&client.config.output_dir)
+    let kept = crate::paths::create_data_dir(&client.config.output_dir)
         .map_err(anyhow::Error::from)
         .and_then(|()| Ok(crate::private::write(&path, &serde_json::to_vec(&earlier)?)?));
-    if let Err(e) = written {
+    if let Err(e) = kept {
         log::debug("access not kept", &[("error", format!("{e:#}"))]);
     }
     problems
@@ -211,11 +219,12 @@ pub(crate) fn shown(url: String) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::access::OwnCredentials;
+    use crate::access::{OwnCredentials, Purpose};
     use crate::aws::HttpResponse;
     use crate::aws::credentials::{CredentialSource, Roles};
     use anyhow::{anyhow, bail};
     use aws_credential_types::Credentials;
+    use jiff::Timestamp;
     use std::sync::{Arc, Mutex};
 
     const TOKEN: &str = "qpev_acme.0a1b2c3d.abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQ";
@@ -616,7 +625,7 @@ mod tests {
     }
 
     #[test]
-    fn what_an_earlier_version_kept_is_read_until_a_daily_run() {
+    fn what_an_earlier_version_kept_is_read() {
         let dir = tempfile::tempdir().unwrap();
         let client = client(dir.path(), Fake::default(), "");
         let named = Problem {
@@ -626,14 +635,23 @@ mod tests {
             role: Some(HUB.into()),
             action: Some("sqs:GetQueueAttributes".into()),
         };
-        let kept = serde_json::json!({
+        let mut kept = serde_json::json!({
             "config_sha256": hex::encode(Sha256::digest(&client.config_bytes)),
             "problems": [&named],
         });
+        let file = client.config.output_dir.join(DAILY);
         std::fs::create_dir(&client.config.output_dir).unwrap();
-        std::fs::write(client.config.output_dir.join(EARLIER), kept.to_string()).unwrap();
-        assert_eq!(found(&client, &[], false, day(15, 7)), [named]);
-        assert!(found(&client, &[], true, day(16, 6)).is_empty());
+        let one = std::slice::from_ref(&named);
+        // As 0.4.1 wrote it, without the call: until a daily run.
+        std::fs::write(&file, kept.to_string()).unwrap();
+        assert_eq!(found(&client, &[], false, day(1, 7)), one);
+        assert!(found(&client, &[], true, day(2, 6)).is_empty());
+        // With the call and not the time: until the call is made, or for a week from now.
+        kept["named_in"] = serde_json::json!([["cloudcontrol:GetResource"]]);
+        std::fs::write(&file, kept.to_string()).unwrap();
+        assert_eq!(found(&client, &[], true, day(3, 6)), one);
+        assert_eq!(found(&client, &[], true, day(10, 5)), one);
+        assert!(found(&client, &[], true, day(10, 6)).is_empty());
     }
 
     #[test]
@@ -655,7 +673,7 @@ mod tests {
         no_target.config.deliver.qloudpulse = None;
         no_target.collect_in_memory(at(6)).unwrap();
         assert!(report(&to, &no_target).is_none());
-        assert!(!dir.path().join("bundles").join(EARLIER).exists(), "nor kept");
+        assert!(!dir.path().join("bundles").join(DAILY).exists(), "nor kept");
         let no_token = client(dir.path(), fake, "");
         std::fs::remove_file(dir.path().join("token")).unwrap();
         no_token.collect_in_memory(at(6)).unwrap();
