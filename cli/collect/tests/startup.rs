@@ -1,13 +1,13 @@
 //! `run` and `run --ui` through the binary, against an AWS on 127.0.0.1 that refuses the one role: exit status 1
 //! before the loop, though the hour's bundle is there already. And with the role, the loop starts and SIGTERM ends it
-//! with 0. Before that, the setup is synced with a qloudpulse on 127.0.0.1.
+//! with 0. Before that, the setup is synced with a qloudpulse on 127.0.0.1, which is told after a cycle when the next
+//! one starts.
 #![cfg(unix)]
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
-#[cfg(feature = "upload")]
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -111,6 +111,7 @@ fn web(member: Option<&'static str>) -> (String, Arc<Mutex<Vec<String>>>) {
                     let answer = serde_json::json!({"setup": setup, "changes": changes, "replaced": [], "url": ""});
                     respond(&mut reader, 200, &answer.to_string());
                 }
+                _ if path == "/v1/collect-source-schedule" => respond(&mut reader, 204, ""),
                 _ => respond(&mut reader, 404, "{}"),
             }
         }
@@ -197,6 +198,60 @@ fn with_the_access_the_loop_starts() {
     starts(client(&root, &aws(false)).arg("run"));
 }
 
+/// A session that has ended by the time it is used is asked for again, with the keys the profile holds by then.
+#[test]
+fn a_role_is_assumed_again_with_the_credentials_of_that_moment() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let keys = root.join("credentials");
+    let write = move |key: &str| {
+        let text = format!("[default]\naws_access_key_id = {key}\naws_secret_access_key = s\n");
+        std::fs::write(&keys, text).unwrap();
+    };
+    write("first");
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = format!("http://{}", listener.local_addr().unwrap());
+    let signed = Arc::new(Mutex::new(vec![]));
+    let log = signed.clone();
+    std::thread::spawn(move || {
+        for stream in listener.incoming().map_while(Result::ok) {
+            let mut reader = BufReader::new(stream);
+            let Some((head, body)) = request(&mut reader) else {
+                continue;
+            };
+            let key = head.split("credential=").nth(1).and_then(|c| c.split('/').next());
+            let key = key.unwrap_or_default().to_string();
+            let answer = if body.contains("Action=AssumeRole") {
+                let (session, end) = match key.as_str() {
+                    "first" => ("ended", 2000),
+                    _ => ("lasting", 2099),
+                };
+                write("second");
+                format!(
+                    "<AssumeRoleResponse><AssumeRoleResult><Credentials><AccessKeyId>{session}</AccessKeyId>\
+                     <SecretAccessKey>s</SecretAccessKey><SessionToken>t</SessionToken>\
+                     <Expiration>{end}-01-01T00:00:00Z</Expiration></Credentials></AssumeRoleResult>\
+                     </AssumeRoleResponse>"
+                )
+            } else {
+                r#"{"Accounts":[{"Id":"111122223333","State":"ACTIVE"}]}"#.to_string()
+            };
+            log.lock().unwrap().push(key);
+            respond(&mut reader, 200, &answer);
+        }
+    });
+    let Output { status, stdout, stderr } = client(&root, &address)
+        .env_remove("AWS_ACCESS_KEY_ID")
+        .env_remove("AWS_SECRET_ACCESS_KEY")
+        .env("AWS_SHARED_CREDENTIALS_FILE", root.join("credentials"))
+        .arg("check")
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&stdout) + String::from_utf8_lossy(&stderr);
+    assert_eq!(status.code(), Some(0), "{said}");
+    assert_eq!(*signed.lock().unwrap(), ["first", "second", "lasting"], "{said}");
+}
+
 #[cfg(feature = "upload")]
 #[test]
 fn the_setup_is_synced_before_the_access_is_checked() {
@@ -240,6 +295,90 @@ fn the_setup_is_synced_before_the_access_is_checked() {
             }
         }
     }
+}
+
+/// What qloudpulse was told of the next run, in the order it was told.
+#[cfg(feature = "upload")]
+fn schedules(asked: &Mutex<Vec<String>>) -> Vec<serde_json::Value> {
+    asked
+        .lock()
+        .unwrap()
+        .iter()
+        .filter_map(|l| l.strip_prefix("/v1/collect-source-schedule "))
+        .map(|body| serde_json::from_str(body).unwrap())
+        .collect()
+}
+
+/// The config of [`client`] in `root`, uploading to the qloudpulse at `web`, with `more` before it.
+#[cfg(feature = "upload")]
+fn uploading(root: &Path, web: &str, more: &str) {
+    let config = root.join("qloudpulse-collect.toml");
+    let text = std::fs::read_to_string(&config).unwrap();
+    std::fs::write(
+        &config,
+        format!("{text}{more}[deliver.qloudpulse]\nendpoint = \"{web}\"\n"),
+    )
+    .unwrap();
+}
+
+#[cfg(feature = "upload")]
+#[test]
+fn qloudpulse_is_told_when_the_next_run_starts_and_run_once_that_none_is_scheduled() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let (web, asked) = web(None);
+    let aws = aws(false);
+    let token = "qpev_acme.0a1b2c3d.abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQ";
+    // The loop, at the start of each hour so its first cycle is now: the start it waits for next.
+    let mut run = client(&root, &aws);
+    uploading(&root, &web, "[run]\nminute = 0\n");
+    let log = root.join("run.log");
+    let before = jiff::Timestamp::now();
+    let mut running = run
+        .env("QLOUDPULSE_TOKEN", token)
+        .arg("run")
+        .stderr(std::fs::File::create(&log).unwrap())
+        .spawn()
+        .unwrap();
+    let begun = std::time::Instant::now();
+    while schedules(&asked).is_empty() && begun.elapsed() < Duration::from_secs(60) {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let kill = Command::new("kill")
+        .args(["-TERM", &running.id().to_string()])
+        .status()
+        .unwrap();
+    assert!(kill.success());
+    let status = running.wait().unwrap();
+    let said = std::fs::read_to_string(&log).unwrap();
+    assert_eq!(status.code(), Some(0), "{said}");
+    let told = schedules(&asked);
+    assert_eq!(told.len(), 1, "after the cycle, not on the stop: {told:?} {said}");
+    let next: jiff::Timestamp = told[0]["nextRun"].as_str().unwrap().parse().unwrap();
+    assert_eq!(next.as_second() % 3600, 0, "on the hour: {next}");
+    assert!(
+        next > before && next <= jiff::Timestamp::now() + jiff::SignedDuration::from_hours(1),
+        "{next}"
+    );
+    assert_eq!(
+        told[0],
+        serde_json::json!({"provider": "aws", "sourceId": "main", "nextRun": told[0]["nextRun"], "everyHours": 1})
+    );
+    // `run --once`: whatever starts it again is not known to it.
+    asked.lock().unwrap().clear();
+    let mut once = client(&root, &aws);
+    uploading(&root, &web, "");
+    let Output { stderr, .. } = once
+        .env("QLOUDPULSE_TOKEN", token)
+        .args(["run", "--once"])
+        .output()
+        .unwrap();
+    assert_eq!(
+        schedules(&asked),
+        [serde_json::json!({"provider": "aws", "sourceId": "main", "nextRun": null, "everyHours": null})],
+        "{}",
+        String::from_utf8_lossy(&stderr)
+    );
 }
 
 /// `run` until it has checked its access; then SIGTERM ends it with 0. What it logged.

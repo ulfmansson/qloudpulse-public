@@ -1,0 +1,68 @@
+[build-system]
+requires = ["hatchling==1.29.0"]
+build-backend = "hatchling.build"
+
+[project]
+# The names on PyPI and in Python are proposals until the PyPI account is made.
+name = "qloudpulse-api"
+dynamic = ["version"]
+description = "qloudpulse's public API, /v1, from Python: generated from its contract with Kiota, with a thin layer for tokens, refusals, rate limits and deprecation."
+readme = "README.md"
+license = "Apache-2.0"
+requires-python = ">=3.10"
+authors = [{ name = "qloudpulse" }]
+keywords = ["qloudpulse", "finops", "cloud cost", "api", "kiota"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Developers",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Typing :: Typed",
+]
+# Kiota's runtime, as the generated code was made for it. 1.x keeps its API; a 2.0 is checked before it is allowed.
+dependencies = [
+    "microsoft-kiota-bundle>=1.19.1,<2",
+]
+
+[project.urls]
+Homepage = "https://qloudpulse.com/api-reference.html"
+Source = "https://github.com/qloudpulse/qloudpulse-public/tree/main/sdk/python"
+Issues = "https://github.com/qloudpulse/qloudpulse-public/issues"
+
+[tool.hatch.version]
+path = "src/qloudpulse_api/_version.py"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/qloudpulse_api"]
+
+[tool.hatch.build.targets.sdist]
+include = ["src/qloudpulse_api", "README.md", "CHANGELOG.md"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+# Our own warnings fail a test unless it expects them. Kiota's runtime warns about its own deprecated names, and
+# Kiota 1.40.0 still generates a deprecated RequestConfiguration class for each operation without query parameters,
+# which warns when its module is imported, --exclude-backward-compatible or not.
+filterwarnings = [
+    "error",
+    "ignore::DeprecationWarning:kiota_abstractions.*",
+    "ignore::DeprecationWarning:kiota_http.*",
+    "ignore:This class is deprecated. Please use the generic RequestConfiguration:DeprecationWarning:qloudpulse_api.generated.*",
+]
+
+[tool.mypy]
+python_version = "3.10"
+files = ["src", "tests"]
+mypy_path = "src"
+explicit_package_bases = true
+namespace_packages = true
+warn_unused_configs = true
+warn_unused_ignores = true
+warn_redundant_casts = true
+
+# The thin layer and its tests are held to strict; Kiota's output is checked as it comes, never edited.
+[[tool.mypy.overrides]]
+module = ["qloudpulse_api", "qloudpulse_api._client", "qloudpulse_api._http", "qloudpulse_api.problem_types", "tests.*"]
+strict = true

@@ -4,6 +4,8 @@
 #
 #   sh cli/tests/install-attest.sh collect
 #   sh cli/tests/install-attest.sh stack
+#   sh cli/tests/install-attest.sh term
+#   sh cli/tests/install-attest.sh api
 #
 # The modes: by default provenance is checked, and nothing is installed unless gh confirms it, for want of gh as much
 # as for an archive without it; --attest (QLOUDPULSE_ATTEST=1) says the same; --no-attest (QLOUDPULSE_ATTEST=0)
@@ -14,7 +16,9 @@ set -eu
 case "${1:-}" in
   collect) NAME=qloudpulse-collect WORKFLOW=cli-collect-release.yml ;;
   stack) NAME=qloudpulse-stack WORKFLOW=cli-stack-release.yml ;;
-  *) echo "usage: $0 collect|stack" >&2; exit 2 ;;
+  term) NAME=qloudpulse-term WORKFLOW=cli-term-release.yml ;;
+  api) NAME=qloudpulse-api-cli WORKFLOW=cli-api-release.yml ;;
+  *) echo "usage: $0 collect|stack|term|api" >&2; exit 2 ;;
 esac
 INSTALL=$(cd "$(dirname "$0")/.." && pwd)/$1/install.sh
 VERSION=9.9.9

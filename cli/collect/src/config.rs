@@ -241,6 +241,8 @@ pub struct CurConfig {
     pub external_id: Option<String>,
     #[serde(default = "default_region")]
     pub region: String,
+    /// The Athena workgroup, Glue database and table, as they are named in AWS. The bundle names them
+    /// [`CUR_WORKGROUP`], [`CUR_DATABASE`] and [`CUR_TABLE`] whatever these say.
     #[serde(default = "default_workgroup")]
     pub workgroup: String,
     #[serde(default = "default_database")]
@@ -277,7 +279,7 @@ pub enum IdAction {
     Pseudonymize,
 }
 
-#[derive(Debug, Clone, Copy, Default, Deserialize, Serialize)]
+#[derive(Debug, Clone, Copy, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct IdentifierConfig {
     /// 12-digit account IDs, wherever they appear (ARNs included): another 12-digit number when pseudonymized.
@@ -286,6 +288,23 @@ pub struct IdentifierConfig {
     /// EC2-style resource IDs (`i-`, `vol-`, `eni-`, …): the same prefix and length when pseudonymized.
     #[serde(default)]
     pub resource_ids: IdAction,
+    /// Email addresses in the ARNs of IAM users and roles and of their sessions: the pseudonym a tag's value gets.
+    #[serde(default = "pseudonymize")]
+    pub arn_emails: IdAction,
+}
+
+impl Default for IdentifierConfig {
+    fn default() -> Self {
+        IdentifierConfig {
+            account_ids: IdAction::Keep,
+            resource_ids: IdAction::Keep,
+            arn_emails: pseudonymize(),
+        }
+    }
+}
+
+fn pseudonymize() -> IdAction {
+    IdAction::Pseudonymize
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -296,7 +315,8 @@ pub struct RunConfig {
     /// Minutes past the hour to start, so the hour just ended is complete.
     #[serde(default = "five")]
     pub minute: u32,
-    /// The UTC hour whose run also reads the daily parts: the bill and the 90-day spot price history.
+    /// The UTC hour from which the day's daily parts are read, by the first cycle that starts at it or after it: the
+    /// bill, the inventory behind it, the forecast, carbon and the 90-day spot price history. See [`crate::daily`].
     #[serde(default)]
     pub daily_hour: u32,
     /// Keep raw snapshots after packing. Off: they are deleted once the bundle is written.
@@ -325,6 +345,15 @@ impl Default for RunConfig {
             delete_delivered: true,
             parallel: 8,
         }
+    }
+}
+
+impl RunConfig {
+    /// The UTC hour from which a cycle reads the day's daily parts: `daily_hour`, or the hour of the day's last cycle
+    /// when none starts that late, as with `every_hours = 6` and `daily_hour = 20`.
+    pub fn daily_from(&self) -> u32 {
+        let every = self.every_hours.max(1);
+        self.daily_hour.min(23 / every * every)
     }
 }
 
@@ -431,14 +460,20 @@ fn default_region() -> String {
 fn yes() -> bool {
     true
 }
+/// The bill's Athena workgroup, Glue database and table as qloudpulse's setup makes them in a payer account: `[cur]`'s
+/// defaults, and what every bundle names them, whatever they are called in AWS ([`crate::bill_names`]).
+pub const CUR_WORKGROUP: &str = "qloudpulse-cost";
+pub const CUR_DATABASE: &str = "qloudpulse_cur";
+pub const CUR_TABLE: &str = "cur2";
+
 fn default_workgroup() -> String {
-    "qloudpulse-cost".into()
+    CUR_WORKGROUP.into()
 }
 fn default_database() -> String {
-    "qloudpulse_cur".into()
+    CUR_DATABASE.into()
 }
 fn default_table() -> String {
-    "cur2".into()
+    CUR_TABLE.into()
 }
 fn default_key_file() -> PathBuf {
     "qloudpulse-collect.key".into()
@@ -755,7 +790,8 @@ home_region = "eu-west-1"
 
 # Which accounts are read, through which roles, and the bill's account and role ([[accounts]], [organization], [cur])
 # are kept the same here and on qloudpulse's AWS accounts page while [deliver.qloudpulse] is set. Where both changed,
-# this file wins. Nothing else in this file is sent to the web or changed by it.
+# this file wins. After each run, `run` also tells the web how many hours apart it runs ([run] every_hours) and when
+# it runs next. Nothing else in this file is sent to the web, and nothing in it is changed by the web but the above.
 
 # Accounts to read through a role you created in each. Leave them and [organization] out to read the credentials'
 # own account.
@@ -812,9 +848,11 @@ encrypt = []        # e.g. ["Owner"]: sent encrypted; whoever has the view token
 # path = "privateDnsName"
 # action = "pseudonymize"
 
-# The bill: CUR 2.0 through Athena in the payer account, once a day (the daily_hour run). Only query results are
+# The bill: CUR 2.0 through Athena in the payer account, once a day ([run] daily_hour). Only query results are
 # recorded, never the CUR files. The role needs Athena on the workgroup, Glue on the database and table, read on the
 # CUR export bucket and write on the workgroup's results location.
+# workgroup, database and table may be your own: AWS is asked with them, and the bundle names them as below, which is
+# what qloudpulse asks for, so your names stay on this machine.
 # [cur]
 # account = "111122223333"
 # role_arn = "arn:aws:iam::111122223333:role/qloudpulse-collect-bill"
@@ -831,6 +869,9 @@ encrypt = []        # e.g. ["Owner"]: sent encrypted; whoever has the view token
 [identifiers]
 account_ids = "keep"
 resource_ids = "keep"
+# Email addresses in the ARNs of users, roles and their sessions, as on the bill: "pseudonymize", or "keep" (then also
+# allow them in [scan]). An address anywhere else is up to the rules above and [scan].
+arn_emails = "pseudonymize"
 
 # Derive the environment before redaction and send it as the tag qloudpulse:environment, so resource names can be
 # pseudonymized and costs still group by environment. From a tag you have, else from rules on the Name tag.
@@ -852,7 +893,7 @@ allow_values = []   # whole-value regexes to skip, e.g. ["^noreply@example\\.com
 [run]
 every_hours = 1
 minute = 5          # start 5 minutes past the hour, so the hour just ended is complete
-daily_hour = 0      # this UTC hour's run also reads the 90-day spot price history
+daily_hour = 0      # once a day, the first run from this UTC hour on also reads the bill, carbon and spot prices
 keep_raw = false
 keep_bundles = 168
 delete_delivered = true   # delete a bundle once every [deliver] target has it

@@ -1,0 +1,140 @@
+# The Rust library's checks (sdk/rust, qloudpulse-api), on every pull request and on main: the generated code is what
+# the pinned OpenAPI Generator makes from sdk/contract/openapi.json, and the crate passes clippy and its tests on its
+# rust-version, with its dependencies checked against RustSec's advisories, the licences sdk/rust/deny.toml allows
+# and crates.io as the only source. Weekly too, since an advisory can be published for a crate after it was merged.
+# Whether sdk/contract/openapi.json is still the contract the hosted API serves is the TypeScript library's workflow's
+# job (sdk-typescript-checks.yml), which owns that copy.
+#
+# Every action is pinned by commit. OpenAPI Generator is pinned by version and SHA-256 in sdk/rust/generate.sh and
+# kept in the Actions cache; the tools are pinned by version and built from crates.io with their own Cargo.lock. The
+# jobs that compile keep the crates they built (Swatinem/rust-cache), saved by main's runs only.
+name: Rust library checks
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "41 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sdk-rust-checks-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  RUSTUP_TOOLCHAIN: "1.88.0" # the crate's rust-version
+  CARGO_TERM_COLOR: always
+
+defaults:
+  run:
+    shell: bash
+    working-directory: sdk/rust
+
+jobs:
+  generated:
+    name: generated code
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: OpenAPI Generator's version, for the cache key
+        id: generator
+        run: echo "version=$(sed -n 's/^GENERATOR_VERSION=//p' generate.sh)" >>"$GITHUB_OUTPUT"
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/qloudpulse/openapi-generator-${{ steps.generator.outputs.version }}
+          key: openapi-generator-${{ steps.generator.outputs.version }}-${{ hashFiles('sdk/rust/generate.sh') }}
+      - name: src/apis, src/models and src/problem_types.rs are what the generator makes from sdk/contract/openapi.json
+        run: JAVA="$JAVA_HOME_17_X64/bin/java" ./generate.sh --check
+
+  test:
+    name: cargo test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: sdk/rust
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: cargo test --locked
+
+  clippy:
+    name: cargo clippy
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component clippy --no-self-update
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: sdk/rust
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo clippy --locked --all-targets --no-default-features --features rustls -- -D warnings
+
+  deny:
+    name: cargo deny
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      TOOL: cargo-deny@0.20.2 # in the cache key too, so a new version is built once and then kept
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: tool
+        with:
+          path: ~/.cargo/bin/cargo-deny
+          key: ${{ env.TOOL }}-${{ runner.os }}-${{ runner.arch }}-rust-${{ env.RUSTUP_TOOLCHAIN }}
+      - if: steps.tool.outputs.cache-hit != 'true'
+        run: cargo install --locked "$TOOL"
+      - run: cargo deny --locked --all-features check advisories licenses sources
+
+  audit:
+    name: cargo audit
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      TOOL: cargo-audit@0.22.2 # in the cache key too, so a new version is built once and then kept
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: tool
+        with:
+          path: ~/.cargo/bin/cargo-audit
+          key: ${{ env.TOOL }}-${{ runner.os }}-${{ runner.arch }}-rust-${{ env.RUSTUP_TOOLCHAIN }}
+      - if: steps.tool.outputs.cache-hit != 'true'
+        run: cargo install --locked "$TOOL"
+      - run: cargo audit
+
+  changelog:
+    name: CHANGELOG.md
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The crate's version has a section, dated once released or "Unreleased" until then.
+      - name: The version has a section
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)
+          grep -Fq "## [$version] - " CHANGELOG.md \
+            || { echo "::error file=sdk/rust/CHANGELOG.md::no section for $version, the version in sdk/rust/Cargo.toml; add '## [$version] - Unreleased'"; exit 1; }

@@ -1,0 +1,3 @@
+# Made by generate.sh from the contract: folded in pull request diffs.
+src/main/java/com/qloudpulse/api/generated/** linguist-generated=true
+src/main/java/com/qloudpulse/api/ProblemTypes.java linguist-generated=true

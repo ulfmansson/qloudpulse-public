@@ -77,6 +77,27 @@ data:
               collection_interval: 30s
               endpoint: '`joinHostPort(endpoint, kubelet_endpoint_port)`'
               metric_groups: [pod]
+      # Which containers look like Java, by the names of the environment variables they set. This lists every pod with
+      # its whole spec, literal environment values included, so what it lists goes to logs/runtime_hint alone: a
+      # pipeline that ends in a connector and has no exporter, and whose first step takes the values off.
+      k8s_objects/runtime_hint:
+        auth_type: serviceAccount
+        # A list is in memory whole, so the pods come as two, two minutes apart: a Deployment's, which are the ones with
+        # this label, and all the others. Pods that have finished are left out.
+        objects:
+          - name: pods
+            mode: pull
+            label_selector: pod-template-hash
+            field_selector: status.phase!=Succeeded,status.phase!=Failed
+            interval: 4m
+            # Not at once: k8s_attributes needs its own list of the pods first, to name each one's workload.
+            initial_delay: 30s
+          - name: pods
+            mode: pull
+            label_selector: "!pod-template-hash"
+            field_selector: status.phase!=Succeeded,status.phase!=Failed
+            interval: 4m
+            initial_delay: 150s
 
     processors:
       memory_limiter:
@@ -88,7 +109,9 @@ data:
         error_mode: ignore
         metrics:
           metric:
-            - 'not IsMatch(metric.name, "^k8s\\.(container\\.(cpu|memory)_request|pod\\.phase|node\\.allocatable_(cpu|memory)|pod\\.cpu\\.usage|pod\\.memory\\.working_set)$")'
+            - 'not IsMatch(metric.name, "^k8s\\.(container\\.((cpu|memory)_request|memory_limit)|container\\.ready|container\\.runtime_hint|pod\\.phase|node\\.allocatable_(cpu|memory)|pod\\.cpu\\.usage|pod\\.memory\\.working_set)$")'
+            # Without `images`, this one is here for the containers whose image's name says Java, and for no others.
+            - 'metric.name == "k8s.container.ready" and not (((IsMatch(resource.attributes["container.image.name"], "(^|[/._-])(java|jre|jdk|openjdk|temurin|corretto|amazoncorretto|zulu|liberica|semeru|graalvm|tomcat|jetty|wildfly|spring|keycloak|kafka|zookeeper|cassandra|elasticsearch|opensearch|logstash|solr|activemq|jenkins|sonarqube|nexus3|neo4j|flink|spark|trino|debezium)[0-9]*([._-][^/]*)?$") or IsMatch(resource.attributes["container.image.name"], "(^|/)debezium/[^/]+$")) and not IsMatch(resource.attributes["container.image.name"], "(^|[/._-])(exporter|operator|ui|dashboard|dashboards|console|client|clients|cli|proxy|consumer|producer|curator|medusa|backup|monitor|head|hq|sidecar|fluentd|fluent|python|nodejs|golang|go|php|ruby|dotnet|rust)([._-][^/]*)?$")) or IsMatch(resource.attributes["container.image.name"], "(^|/)(keycloak-operator|flink-kubernetes-operator|kafka-ui)$"))'
       k8s_attributes:
         auth_type: serviceAccount
         passthrough: false
@@ -103,6 +126,39 @@ data:
             - k8s.daemonset.name
             - k8s.job.name
             - k8s.cronjob.name
+          labels:
+            # What each node is, from the nodes the agent already lists. The processor puts a node's labels on every
+            # resource that names the node; transform/labels below sends them on the two node series alone.
+            - tag_name: qloudpulse.node.label.node_kubernetes_io_instance_type
+              key: "node.kubernetes.io/instance-type"
+              from: node
+            - tag_name: qloudpulse.node.label.topology_kubernetes_io_region
+              key: "topology.kubernetes.io/region"
+              from: node
+            - tag_name: qloudpulse.node.label.topology_kubernetes_io_zone
+              key: "topology.kubernetes.io/zone"
+              from: node
+            - tag_name: qloudpulse.node.label.kubernetes_io_os
+              key: "kubernetes.io/os"
+              from: node
+            - tag_name: qloudpulse.node.label.kubernetes_azure_com_priority
+              key: "kubernetes.azure.com/priority"
+              from: node
+            - tag_name: qloudpulse.node.label.kubernetes_azure_com_scalesetpriority
+              key: "kubernetes.azure.com/scalesetpriority"
+              from: node
+            - tag_name: qloudpulse.node.label.kubernetes_azure_com_agentpool
+              key: "kubernetes.azure.com/agentpool"
+              from: node
+            - tag_name: qloudpulse.node.label.node_role_kubernetes_io_master
+              key: "node-role.kubernetes.io/master"
+              from: node
+            - tag_name: qloudpulse.node.label.node_role_kubernetes_io_infra
+              key: "node-role.kubernetes.io/infra"
+              from: node
+            - tag_name: qloudpulse.node.label.node_role_kubernetes_io_worker
+              key: "node-role.kubernetes.io/worker"
+              from: node
       # The exporter drops resource attributes, so what the series need goes onto the data points.
       transform/labels:
         metric_statements:
@@ -123,9 +179,106 @@ data:
               - set(attributes["k8s_workload_kind"], "Job") where resource.attributes["k8s.job.name"] != nil
               - set(attributes["k8s_workload_name"], resource.attributes["k8s.cronjob.name"]) where resource.attributes["k8s.cronjob.name"] != nil
               - set(attributes["k8s_workload_kind"], "CronJob") where resource.attributes["k8s.cronjob.name"] != nil
+              # That the image's name says Java, and not the name.
+              - 'set(attributes["runtime_hint"], "java") where metric.name == "k8s.container.ready" and (((IsMatch(resource.attributes["container.image.name"], "(^|[/._-])(java|jre|jdk|openjdk|temurin|corretto|amazoncorretto|zulu|liberica|semeru|graalvm|tomcat|jetty|wildfly|spring|keycloak|kafka|zookeeper|cassandra|elasticsearch|opensearch|logstash|solr|activemq|jenkins|sonarqube|nexus3|neo4j|flink|spark|trino|debezium)[0-9]*([._-][^/]*)?$") or IsMatch(resource.attributes["container.image.name"], "(^|/)debezium/[^/]+$")) and not IsMatch(resource.attributes["container.image.name"], "(^|[/._-])(exporter|operator|ui|dashboard|dashboards|console|client|clients|cli|proxy|consumer|producer|curator|medusa|backup|monitor|head|hq|sidecar|fluentd|fluent|python|nodejs|golang|go|php|ruby|dotnet|rust)([._-][^/]*)?$")) or IsMatch(resource.attributes["container.image.name"], "(^|/)(keycloak-operator|flink-kubernetes-operator|kafka-ui)$"))'
               # Labels on one series per pod, so that they do not multiply the others.
+          # What each node is, on the two node series alone, so that it does not multiply the others. A label the node
+          # does not carry sets nothing. One it carries with an empty value, as the role labels are, is sent as "true":
+          # an empty label value does not reach qloudpulse.
+          - context: datapoint
+            conditions:
+              - metric.name == "k8s.node.allocatable_cpu"
+              - metric.name == "k8s.node.allocatable_memory"
+            statements:
+              - set(attributes["k8s_node_label_node_kubernetes_io_instance_type"], resource.attributes["qloudpulse.node.label.node_kubernetes_io_instance_type"]) where resource.attributes["qloudpulse.node.label.node_kubernetes_io_instance_type"] != nil
+              - set(attributes["k8s_node_label_node_kubernetes_io_instance_type"], "true") where attributes["k8s_node_label_node_kubernetes_io_instance_type"] == ""
+              - set(attributes["k8s_node_label_topology_kubernetes_io_region"], resource.attributes["qloudpulse.node.label.topology_kubernetes_io_region"]) where resource.attributes["qloudpulse.node.label.topology_kubernetes_io_region"] != nil
+              - set(attributes["k8s_node_label_topology_kubernetes_io_region"], "true") where attributes["k8s_node_label_topology_kubernetes_io_region"] == ""
+              - set(attributes["k8s_node_label_topology_kubernetes_io_zone"], resource.attributes["qloudpulse.node.label.topology_kubernetes_io_zone"]) where resource.attributes["qloudpulse.node.label.topology_kubernetes_io_zone"] != nil
+              - set(attributes["k8s_node_label_topology_kubernetes_io_zone"], "true") where attributes["k8s_node_label_topology_kubernetes_io_zone"] == ""
+              - set(attributes["k8s_node_label_kubernetes_io_os"], resource.attributes["qloudpulse.node.label.kubernetes_io_os"]) where resource.attributes["qloudpulse.node.label.kubernetes_io_os"] != nil
+              - set(attributes["k8s_node_label_kubernetes_io_os"], "true") where attributes["k8s_node_label_kubernetes_io_os"] == ""
+              - set(attributes["k8s_node_label_kubernetes_azure_com_priority"], resource.attributes["qloudpulse.node.label.kubernetes_azure_com_priority"]) where resource.attributes["qloudpulse.node.label.kubernetes_azure_com_priority"] != nil
+              - set(attributes["k8s_node_label_kubernetes_azure_com_priority"], "true") where attributes["k8s_node_label_kubernetes_azure_com_priority"] == ""
+              - set(attributes["k8s_node_label_kubernetes_azure_com_scalesetpriority"], resource.attributes["qloudpulse.node.label.kubernetes_azure_com_scalesetpriority"]) where resource.attributes["qloudpulse.node.label.kubernetes_azure_com_scalesetpriority"] != nil
+              - set(attributes["k8s_node_label_kubernetes_azure_com_scalesetpriority"], "true") where attributes["k8s_node_label_kubernetes_azure_com_scalesetpriority"] == ""
+              - set(attributes["k8s_node_label_kubernetes_azure_com_agentpool"], resource.attributes["qloudpulse.node.label.kubernetes_azure_com_agentpool"]) where resource.attributes["qloudpulse.node.label.kubernetes_azure_com_agentpool"] != nil
+              - set(attributes["k8s_node_label_kubernetes_azure_com_agentpool"], "true") where attributes["k8s_node_label_kubernetes_azure_com_agentpool"] == ""
+              - set(attributes["k8s_node_label_node_role_kubernetes_io_master"], resource.attributes["qloudpulse.node.label.node_role_kubernetes_io_master"]) where resource.attributes["qloudpulse.node.label.node_role_kubernetes_io_master"] != nil
+              - set(attributes["k8s_node_label_node_role_kubernetes_io_master"], "true") where attributes["k8s_node_label_node_role_kubernetes_io_master"] == ""
+              - set(attributes["k8s_node_label_node_role_kubernetes_io_infra"], resource.attributes["qloudpulse.node.label.node_role_kubernetes_io_infra"]) where resource.attributes["qloudpulse.node.label.node_role_kubernetes_io_infra"] != nil
+              - set(attributes["k8s_node_label_node_role_kubernetes_io_infra"], "true") where attributes["k8s_node_label_node_role_kubernetes_io_infra"] == ""
+              - set(attributes["k8s_node_label_node_role_kubernetes_io_worker"], resource.attributes["qloudpulse.node.label.node_role_kubernetes_io_worker"]) where resource.attributes["qloudpulse.node.label.node_role_kubernetes_io_worker"] != nil
+              - set(attributes["k8s_node_label_node_role_kubernetes_io_worker"], "true") where attributes["k8s_node_label_node_role_kubernetes_io_worker"] == ""
       batch:
         timeout: 10s
+      # The first step after k8s_objects/runtime_hint, and it has to stay first and has to stay this processor. It
+      # drops every key not listed, so of a pod it keeps its name, its uid, its containers' names and their
+      # environment variables' names: no value, no command line, no annotation. Then it masks every name left that is
+      # neither one of the Java variables nor written as Kubernetes writes a pod's or a container's name (lower case).
+      # A processor that runs OTTL (transform, filter) must not come before it: at log level debug those write the
+      # whole record to the log before their first statement runs.
+      redaction/runtime_hint:
+        allow_all_keys: false
+        allowed_keys: [k8s.namespace.name, metadata, uid, name, spec, containers, env]
+        allowed_values:
+          - '^(JAVA_TOOL_OPTIONS|JDK_JAVA_OPTIONS|_JAVA_OPTIONS|JAVA_OPTS|JAVA_HOME|CATALINA_OPTS|SPRING_PROFILES_ACTIVE)$'
+          - '^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$'
+        blocked_values: ['(?s)^.*$']
+        summary: silent
+      # One record per pod becomes one per container.
+      transform/runtime_hint_pod:
+        error_mode: ignore
+        log_statements:
+          - context: log
+            statements:
+              - set(attributes["k8s.pod.uid"], body["metadata"]["uid"])
+              - set(attributes["k8s.pod.name"], body["metadata"]["name"])
+              - set(cache["containers"], body["spec"]["containers"])
+              - set(body, cache["containers"])
+      unroll/runtime_hint: {}
+      # The yes, and nothing else. The variables are matched by their whole name, as the keys of a map.
+      transform/runtime_hint_container:
+        error_mode: ignore
+        log_statements:
+          - context: log
+            statements:
+              - set(attributes["k8s.container.name"], body["name"])
+              - set(cache["env"], SliceToMap(body["env"], ["name"], ["name"])) where body["env"] != nil
+              - set(attributes["runtime_hint"], "java") where cache["env"] != nil and cache["env"]["JAVA_TOOL_OPTIONS"] != nil
+              - set(attributes["runtime_hint"], "java") where cache["env"] != nil and cache["env"]["JDK_JAVA_OPTIONS"] != nil
+              - set(attributes["runtime_hint"], "java") where cache["env"] != nil and cache["env"]["_JAVA_OPTIONS"] != nil
+              - set(attributes["runtime_hint"], "java") where cache["env"] != nil and cache["env"]["JAVA_OPTS"] != nil
+              - set(attributes["runtime_hint"], "java") where cache["env"] != nil and cache["env"]["JAVA_HOME"] != nil
+              - set(attributes["runtime_hint"], "java") where cache["env"] != nil and cache["env"]["CATALINA_OPTS"] != nil
+              - set(attributes["runtime_hint"], "java") where cache["env"] != nil and cache["env"]["SPRING_PROFILES_ACTIVE"] != nil
+              - set(body, "")
+      filter/runtime_hint:
+        error_mode: ignore
+        logs:
+          log_record:
+            - attributes["runtime_hint"] == nil
+      # The names on the resource, where k8s_attributes and transform/labels look for them.
+      groupbyattrs/runtime_hint:
+        keys: [k8s.pod.uid, k8s.pod.name, k8s.container.name]
+
+    connectors:
+      # One series per container that looks like Java, and none for the others. It takes the attributes named here and
+      # no more.
+      signal_to_metrics/runtime_hint:
+        error_mode: ignore
+        logs:
+          - name: k8s.container.runtime_hint
+            description: The container sets an environment variable that Java programs use
+            include_resource_attributes:
+              - key: k8s.namespace.name
+              - key: k8s.pod.uid
+              - key: k8s.pod.name
+              - key: k8s.container.name
+            attributes:
+              - key: runtime_hint
+            gauge:
+              value: "1"
 
     exporters:
       prometheus_remote_write:
@@ -147,9 +300,15 @@ data:
           level: none
       pipelines:
         metrics:
-          receivers: [k8s_cluster, receiver_creator]
+          receivers: [k8s_cluster, receiver_creator, signal_to_metrics/runtime_hint]
           processors: [memory_limiter, filter/only_cost_metrics, k8s_attributes, transform/labels, batch]
           exporters: [prometheus_remote_write]
+        # The only pipeline that sees a pod's spec. It ends in the connector, never in an exporter, and
+        # redaction/runtime_hint comes first. scripts/check-runtime-hint.py fails when either stops being true.
+        logs/runtime_hint:
+          receivers: [k8s_objects/runtime_hint]
+          processors: [redaction/runtime_hint, transform/runtime_hint_pod, unroll/runtime_hint, transform/runtime_hint_container, filter/runtime_hint, groupbyattrs/runtime_hint]
+          exporters: [signal_to_metrics/runtime_hint]
 ---
 apiVersion: v1
 kind: ConfigMap
@@ -273,7 +432,7 @@ spec:
                   name: qloudpulse-agent
                   key: token
             - name: GOMEMLIMIT
-              value: "400MiB"
+              value: "600MiB"
           ports:
             - name: health
               containerPort: 13133
@@ -297,7 +456,7 @@ spec:
             timeoutSeconds: 5
           resources:
             limits:
-              memory: 512Mi
+              memory: 768Mi
             requests:
               cpu: 25m
               memory: 96Mi
@@ -309,3 +468,5 @@ spec:
         - name: config
           configMap:
             name: qloudpulse-agent-config
+      nodeSelector:
+        kubernetes.io/os: linux

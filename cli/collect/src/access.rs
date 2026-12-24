@@ -5,6 +5,7 @@
 //! A [`Problem`] holds account ids, role ARNs and IAM action names, each checked for its shape, and never an error's
 //! text, a session's ARN or an IAM user's name.
 
+use crate::aws::session::RenewalFailed;
 use crate::callplan::CallPlan;
 use crate::record::Record;
 use regex::Regex;
@@ -63,7 +64,7 @@ pub enum Cause {
 }
 
 /// The codes AWS refuses a call with for want of a permission.
-const REFUSED: &[&str] = &["AccessDenied", "AccessDeniedException", "UnauthorizedOperation"];
+pub(crate) const REFUSED: &[&str] = &["AccessDenied", "AccessDeniedException", "UnauthorizedOperation"];
 
 /// Whether `e` or one of its causes says any of `words`.
 fn says(e: &anyhow::Error, words: &[&str]) -> bool {
@@ -76,6 +77,10 @@ fn says(e: &anyhow::Error, words: &[&str]) -> bool {
 /// Sorts an error from reading credentials, assuming a role or asking whose credentials they are. `own`: the call was
 /// made with the client's own credentials, not from the hub's session. `profile`: the config's, to name in the words.
 pub fn cause(e: &anyhow::Error, own: bool, profile: Option<&str>) -> Cause {
+    // In the middle of a run: sorted as the error it got when it was asked again.
+    if let Some(f) = e.downcast_ref::<RenewalFailed>() {
+        return cause(&f.error, f.own, profile);
+    }
     let unreachable = [
         "dispatch failure",
         "request has timed out",

@@ -64,6 +64,7 @@
       }
     },
     "images": { "type": "boolean" },
+    "runtimeHint": { "type": "boolean" },
     "image": {
       "type": "object",
       "properties": {
@@ -81,6 +82,7 @@
       }
     },
     "goMemLimit": { "type": "string" },
+    "nodeSelector": { "type": "object", "additionalProperties": { "type": "string" } },
     "profiles": {
       "type": "object",
       "additionalProperties": false,

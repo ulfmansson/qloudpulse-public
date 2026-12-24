@@ -584,9 +584,12 @@ mod tests {
     }
 
     /// An Athena that fails the first bill query for lack of resource_tags, and answers RUNNING once per query.
+    #[derive(Default)]
     struct FakeAthena {
         polls: Mutex<std::collections::HashMap<String, u32>>,
         starts: Mutex<Vec<String>>,
+        /// Every `StartQueryExecution` as it arrived: what AWS was asked.
+        asked: Mutex<Vec<Value>>,
     }
 
     impl Transport for FakeAthena {
@@ -603,6 +606,7 @@ mod tests {
                 "StartQueryExecution" => {
                     let mut starts = self.starts.lock().unwrap();
                     starts.push(body["QueryString"].as_str().unwrap().to_string());
+                    self.asked.lock().unwrap().push(body.clone());
                     json!({"QueryExecutionId": format!("q{}", starts.len())})
                 }
                 "GetQueryExecution" => {
@@ -617,8 +621,15 @@ mod tests {
                     } else {
                         "SUCCEEDED"
                     };
-                    json!({"QueryExecution": {"Status": {"State": state,
-                        "StateChangeReason": "COLUMN_NOT_FOUND: line 12:15: Column 'resource_tags' cannot be resolved"}}})
+                    // As Athena answers: the query, where its result is, and the workgroup and database again.
+                    let asked = &self.asked.lock().unwrap()[id[1..].parse::<usize>().unwrap() - 1];
+                    let location = format!("s3://athena-results/{}/{id}.csv", asked["WorkGroup"].as_str().unwrap());
+                    json!({"QueryExecution": {"QueryExecutionId": id, "Query": asked["QueryString"],
+                        "ResultConfiguration": {"OutputLocation": location},
+                        "QueryExecutionContext": asked["QueryExecutionContext"],
+                        "Status": {"State": state,
+                        "StateChangeReason": "COLUMN_NOT_FOUND: line 12:15: Column 'resource_tags' cannot be resolved"},
+                        "WorkGroup": asked["WorkGroup"]}})
                 }
                 "GetQueryResults" => json!({"ResultSet": {"Rows": []}}),
                 other => panic!("unexpected {other}"),
@@ -633,14 +644,11 @@ mod tests {
 
     #[test]
     fn falls_back_without_tags_and_records_only_the_final_poll() {
-        let fake = FakeAthena {
-            polls: Mutex::new(Default::default()),
-            starts: Mutex::new(vec![]),
-        };
+        let fake = FakeAthena::default();
         let caller = Caller::new(CallPlan::embedded(), &fake, vec![]);
         let account = Account {
             id: "111122223333".into(),
-            credentials: Credentials::new("A", "s", None, None, "t"),
+            credentials: Credentials::new("A", "s", None, None, "t").into(),
         };
         let s = CurSettings {
             region: "eu-west-1".into(),
@@ -664,5 +672,154 @@ mod tests {
             polls.iter().all(|r| !r.response.body.contains("RUNNING")),
             "the final state only"
         );
+    }
+
+    /// A bill read and packed.
+    struct Packed {
+        config: crate::config::Config,
+        pseudonyms: crate::pseudonym::Pseudonymizer,
+        /// Every `StartQueryExecution` as AWS got it.
+        asked: Vec<Value>,
+        /// The raw snapshot's records.
+        raw: Vec<crate::record::Record>,
+        outcome: crate::collect::Outcome,
+        /// The bundle's, read back from it.
+        packed: Vec<crate::record::Record>,
+    }
+
+    /// Reads the bill from a fake Athena with `names` (lines of `[cur]`) and packs it, with no rule that redacts.
+    fn read_and_pack(names: &str) -> Packed {
+        let dir = tempfile::tempdir().unwrap();
+        let text = format!(
+            "source_id = \"main\"\noutput_dir = \"{}\"\n[cur]\naccount = \"111122223333\"\n{names}",
+            dir.path().join("out").display()
+        );
+        let config: crate::config::Config = toml::from_str(&text).unwrap();
+        config.check().unwrap();
+        let now: Timestamp = "2026-11-21T07:05:00Z".parse().unwrap();
+        let mut s = crate::run::Client::cur_settings(config.cur.as_ref().unwrap(), now, QUERY_TIMEOUT);
+        s.first_poll = Duration::ZERO;
+        let fake = FakeAthena::default();
+        let caller = Caller::new(CallPlan::embedded(), &fake, vec![]);
+        let account = Account {
+            id: "111122223333".into(),
+            credentials: Credentials::new("A", "s", None, None, "t").into(),
+        };
+        let (cur, _) = collect(&caller, &account, &s).unwrap();
+        let raw = caller.into_records();
+        let outcome = crate::collect::Outcome {
+            cur: Some(cur),
+            ..Default::default()
+        };
+        let meta = crate::snapshot::SnapshotMeta {
+            tool_version: "t".into(),
+            call_plan_version: "p".into(),
+            window: crate::window::Window::last_full_hour(now),
+            collected_at: now,
+            outcome: outcome.clone(),
+        };
+        let snapshot = crate::snapshot::Snapshot::write(dir.path().join("raw"), meta, raw.clone()).unwrap();
+        let pseudonyms = crate::pseudonym::Pseudonymizer::new(vec![7; 32], false);
+        // Not with --allow-findings: the scan reads what is packed, and finds nothing in it.
+        let path = crate::bundle::pack(&config, text.as_bytes(), &pseudonyms, &snapshot, false).unwrap();
+        // `verify`: every file against the manifest.
+        let packed = crate::bundle::open(&path).unwrap().records;
+        Packed {
+            config,
+            pseudonyms,
+            asked: fake.asked.into_inner().unwrap(),
+            raw,
+            outcome,
+            packed,
+        }
+    }
+
+    /// `StartQueryExecution`'s random `ClientRequestToken` left out, which no two runs share and the replay ignores.
+    fn without_tokens(records: &[crate::record::Record]) -> Vec<crate::record::Record> {
+        let mut out = records.to_vec();
+        for r in out.iter_mut().filter(|r| r.operation == "StartQueryExecution") {
+            let mut body: Value = serde_json::from_str(&r.request.body).unwrap();
+            body["ClientRequestToken"] = json!("");
+            r.request.body = body.to_string();
+        }
+        out
+    }
+
+    const OWN_NAMES: &str = "workgroup = \"acme-cost\"\ndatabase = \"acme_bill\"\ntable = \"acme_export\"\n";
+
+    #[test]
+    fn a_bill_under_the_companys_own_names_is_packed_under_the_standard_ones() {
+        let own = read_and_pack(OWN_NAMES);
+        // AWS was asked with the company's names.
+        assert_eq!(own.asked.len(), 4, "bill, bill without tags, commitments, coverage");
+        for asked in &own.asked {
+            assert_eq!(asked["WorkGroup"], "acme-cost");
+            assert_eq!(asked["QueryExecutionContext"]["Database"], "acme_bill");
+            let sql = asked["QueryString"].as_str().unwrap();
+            assert!(sql.contains("\nFROM \"acme_bill\".\"acme_export\"\nWHERE "), "{sql}");
+        }
+        assert!(
+            serde_json::to_string(&own.raw).unwrap().contains("acme-cost"),
+            "the raw snapshot keeps them"
+        );
+        // The bundle's requests are the ones qloudpulse's replay makes.
+        let starts: Vec<Value> = own
+            .packed
+            .iter()
+            .filter(|r| r.operation == "StartQueryExecution")
+            .map(|r| serde_json::from_str(&r.request.body).unwrap())
+            .collect();
+        assert_eq!(starts.len(), 4);
+        for start in &starts {
+            assert_eq!(start["WorkGroup"], "qloudpulse-cost");
+            assert_eq!(
+                start["QueryExecutionContext"],
+                json!({"Catalog": "AwsDataCatalog", "Database": "qloudpulse_cur"})
+            );
+            let sql = start["QueryString"].as_str().unwrap();
+            assert!(sql.contains("\nFROM \"qloudpulse_cur\".\"cur2\"\nWHERE "), "{sql}");
+        }
+        let periods = vec!["2026-10".to_string(), "2026-11".to_string()];
+        assert_eq!(
+            starts[0]["QueryString"],
+            cur_query("qloudpulse_cur", "cur2", &periods, true, &[], true)
+        );
+        assert_eq!(
+            starts[3]["QueryString"],
+            coverage_query("qloudpulse_cur", "cur2", &periods)
+        );
+        // Nor do the answers name them: the query, the workgroup, the database and the result location.
+        let all = serde_json::to_string(&own.packed).unwrap();
+        assert!(!all.contains("acme"), "{all}");
+        assert_eq!(own.packed.len(), own.raw.len(), "every record is there");
+
+        // The same records as a bill under the standard names gives, so whatever reads one reads the other.
+        let standard = read_and_pack("");
+        assert_eq!(without_tokens(&own.packed), without_tokens(&standard.packed));
+
+        // `analyze` reads the bundle, and the rules editor's preview shows what `pack` wrote: of all records, and of
+        // one by itself.
+        let report = crate::analyze::analyze("bundle", &own.packed, Some(&own.config), false);
+        assert_eq!(report.operations["athena:StartQueryExecution"], 4);
+        assert!(report.scan.blocking().is_empty());
+        let (preview, _) = crate::ui::rules::redact(&own.config, &own.pseudonyms, own.raw.clone(), &own.outcome);
+        assert_eq!(preview, own.packed);
+        let poll = own.raw.iter().position(|r| r.operation == "GetQueryExecution").unwrap();
+        let (one, _) =
+            crate::ui::rules::redact(&own.config, &own.pseudonyms, vec![own.raw[poll].clone()], &own.outcome);
+        assert_eq!(one, vec![own.packed[poll].clone()]);
+    }
+
+    #[test]
+    fn a_bill_under_the_standard_names_is_packed_as_it_was_read() {
+        let standard = read_and_pack("");
+        for asked in &standard.asked {
+            assert_eq!(asked["WorkGroup"], "qloudpulse-cost");
+            assert_eq!(asked["QueryExecutionContext"]["Database"], "qloudpulse_cur");
+        }
+        assert_eq!(standard.packed, standard.raw, "not a byte differs");
+        // Named in the config as the defaults are: the same.
+        let named = read_and_pack("workgroup = \"qloudpulse-cost\"\ndatabase = \"qloudpulse_cur\"\ntable = \"cur2\"\n");
+        assert_eq!(named.packed, named.raw);
     }
 }

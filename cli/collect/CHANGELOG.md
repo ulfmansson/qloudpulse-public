@@ -13,6 +13,78 @@ whose section has no date, or while Unreleased still has lines.
 - **`collector stopped` in the log has the account's name**, as `account_name` beside `account`, when the client reads an
   organization. It is left out with `account_ids = "pseudonymize"`, and an account that only `[[accounts]]` names has
   its ID alone. No new IAM action is needed.
+- **The local UI's AWS accounts page lists the accounts `exclude` leaves out.** The page listed only the accounts that
+  are read, so an organization of 14 accounts with eight in `[organization] exclude` read as "6 accounts", and nothing
+  said where the others were. They are now on the list as **Not read**, with their names once the organization was
+  listed, the line under the heading says "6 accounts read, 8 not read", and a **Not read** filter shows them alone.
+  An id in `exclude` that the organization does not list as an active account says so. Which accounts are read is
+  unchanged, and so is the config file. [AWS accounts and the setup](../../docs/collect.md#aws-accounts-and-the-setup).
+
+## [0.4.1] - 2026-12-23
+
+- **A bill in a workgroup, database or table of your own name reaches qloudpulse.** With `workgroup`, `database` or
+  `table` set under `[cur]` to anything but the defaults, the bundle held the bill's requests under your names, and
+  qloudpulse, which asks for the bill under `qloudpulse-cost`, `qloudpulse_cur` and `cur2` and matches the whole
+  request, found none of them: no bill was stored, and the run said the bundle lacked
+  `athena:StartQueryExecution`. AWS is still asked with your names, and `pack` now writes the bill's requests and
+  what their answers repeat under the standard ones, so your names also stay on your machine. A bill under the
+  default names is packed as before, byte for byte. Nothing to change in the config; a raw snapshot collected before
+  this can be packed again. [The bill](../../docs/collect.md#the-bill).
+- **qloudpulse shows when your collector runs next.** With `[deliver.qloudpulse]`, `run` and `run --ui` now tell
+  qloudpulse after each cycle when the next one starts and how many hours apart they run
+  (`POST /v1/collect-source-schedule`), and the Collection page says that the data comes from your collector and when
+  it runs next. `run --once` says that it schedules no run itself, and shows as a single run. Nothing else of `[run]`
+  and no account is sent, so this is sent with `account_ids = "pseudonymize"` too. A qloudpulse without the route
+  answers 404, which changes nothing.
+  [When it runs next](../../docs/collect.md#when-it-runs-next-on-qloudpulse).
+
+## [0.4.0] - 2026-12-23
+
+- **S3 answers again.** Every S3 and S3 Control request was sent with `x-amz-content-sha256` twice, and AWS refused it
+  as `SignatureDoesNotMatch`: no bucket, bucket setting or account's public access block was read, and `[deliver.s3]`
+  could not upload. The header is now sent and signed once.
+- **No credentials in the raw snapshot.** Some AWS error answers repeat the request they refuse, S3's with the role's
+  access key and session token, and those were recorded in the raw snapshot and would have left in a bundle packed with
+  `--allow-findings`. They are now taken out before an answer is recorded, for every service; the error's code and
+  message stay. Snapshots collected before this still hold them: delete the ones in `work_dir/raw` you do not need.
+- **The scan finds AWS session tokens**, as `aws-session-token`, and stops `pack` for them.
+- **A Secrets Manager secret's ARN no longer stops `pack`.** Its `secret:<name>` was taken for a password, so a bill with
+  such secrets on it could not be packed. A real `secret: value` still stops it, also beside such an ARN.
+- **Email addresses in the ARNs of users, roles and their sessions are hidden by default.** The bill names whoever signs
+  in through IAM Identity Center in its resource ids, which stopped `pack`, and no rule could reach them. Each address
+  is now replaced by the pseudonym it has as a tag's value, in answers, errors and requests, and the rest of the ARN
+  stays. An address anywhere else still stops `pack`. **This also applies where `[scan]` allows addresses**: to keep
+  sending them, set `arn_emails = "keep"` under `[identifiers]`.
+  [Rules](../../docs/collect.md#rules).
+
+## [0.3.1] - 2026-12-17
+
+- **`run` reads the bill once a day whenever the machine is awake**, with the inventory behind it, the forecast,
+  carbon and the spot price history. Only a cycle that started in the hour `[run] daily_hour` read them, so a laptop
+  asleep at that hour sent none that day, and `every_hours = 6` with `daily_hour = 7` never did. Now the first cycle at
+  or after `daily_hour` on a UTC day reads them, or the day's last cycle when `every_hours` starts none that late.
+  `output_dir/.last-daily` notes it. A bill that AWS refuses still waits for the next day, since each try may cost an
+  Athena query. The first start after `daily_hour` reads them at once. `run --once` does the same where it finds what
+  an earlier one left in `output_dir`; with nothing there, as in a CronJob without a volume, it reads them in
+  `daily_hour` alone, as before. [The daily part](../../docs/collect.md#the-daily-part).
+- **A run longer than an hour no longer loses its access to AWS on the way.** Each role was assumed once, as the run
+  started, and AWS ends such a session after an hour. A daily run that took longer went on with credentials that had
+  ended: the inventory behind the bill and the carbon estimate were refused (`ExpiredToken`), and only carbon was
+  among the failures. Every role (`[[accounts]]`, the organization's hub and its members', `[cur]`) is now assumed
+  again five minutes before its session ends, with your credentials as they are then. A role that cannot be assumed
+  again is in the log, the manifest and the report of missing access, as one refused at the start is, and what was
+  read is kept. When it is the management account's, the run is marked `incomplete`. No new IAM action is needed.
+  [Longer than an hour](../../docs/collect.md#every-hour).
+- **The daily inventory behind the bill says what it could not read.** It went on past a call that failed and said
+  nothing, so a run with hundreds of calls refused looked complete. The manifest's `failures`, the log and Run history
+  now have one line for each account and error with how many calls it stopped, such as
+  `111122223333 infra: 220 calls failed: ExpiredToken`. Not listed: a resource that is gone, a setting that does not
+  exist, and access refused, which is in [What to change in AWS](../../docs/collect.md#what-to-change-in-aws).
+- **The daily inventory reads accounts side by side**, as many at a time as `[run] parallel` says, instead of one by
+  one. Each account's calls keep their order. [Every hour](../../docs/collect.md#every-hour).
+- **After the machine wakes from sleep, `run` starts a cycle that came due meanwhile within a minute.** It started as
+  much too late as the machine had slept: a laptop asleep from 07:10 to 11:00 ran its 08:05 cycle around 11:55. A
+  system clock that is set while `run` waits is followed too. [Every hour](../../docs/collect.md#every-hour).
 
 ## [0.3.0] - 2026-12-16
 

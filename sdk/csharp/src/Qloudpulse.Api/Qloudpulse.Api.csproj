@@ -1,0 +1,42 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFrameworks>net8.0;netstandard2.0</TargetFrameworks>
+    <LangVersion>12</LangVersion>
+    <Nullable>enable</Nullable>
+    <RootNamespace>Qloudpulse.Api</RootNamespace>
+    <AssemblyName>Qloudpulse.Api</AssemblyName>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <!-- Kiota's generated code: missing XML comments on a few members, and nullable annotations it writes itself. -->
+    <NoWarn>$(NoWarn);CS1591;CS8618;CS8625</NoWarn>
+    <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
+    <Deterministic>true</Deterministic>
+
+    <!-- A proposed NuGet id: nothing is published under it yet. -->
+    <PackageId>Qloudpulse.Api</PackageId>
+    <Version>0.1.0</Version>
+    <Authors>qloudpulse</Authors>
+    <Description>A client for qloudpulse's public API (/v1), generated with Kiota from its OpenAPI contract, with a thin layer for tokens, refusals, rate limits and deprecations.</Description>
+    <PackageLicenseExpression>Apache-2.0</PackageLicenseExpression>
+    <PackageProjectUrl>https://github.com/ulfmansson/qloudpulse-public/tree/main/sdk/csharp</PackageProjectUrl>
+    <RepositoryUrl>https://github.com/ulfmansson/qloudpulse-public</RepositoryUrl>
+    <PackageTags>qloudpulse;cloud-cost;finops;kiota</PackageTags>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <None Include="../../README.md" Pack="true" PackagePath="/" />
+    <None Remove="Generated/kiota-lock.json" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Kiota.Bundle" Version="2.2.0" />
+    <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" Version="8.0.3" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="Qloudpulse.Api.Tests" />
+  </ItemGroup>
+
+</Project>

@@ -11,6 +11,7 @@ use regex::Regex;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::Ipv4Addr;
+use std::ops::Range;
 use std::sync::OnceLock;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -77,6 +78,9 @@ pub struct ScanConfig {
     pub allow_values: Vec<String>,
 }
 
+/// An email address, as the scan finds one and [`crate::identifiers`] hides one in an ARN.
+pub(crate) const EMAIL: &str = r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}\b";
+
 struct Rule {
     kind: &'static str,
     severity: Severity,
@@ -90,6 +94,13 @@ fn rules() -> &'static [Rule] {
         vec![
             r("aws-access-key", Severity::Block, r"\b(?:AKIA|ASIA)[A-Z0-9]{16}\b"),
             r("aws-secret-key", Severity::Block, r#"(?i)(?:aws_secret_access_key|secretaccesskey)["':=\s]+[A-Za-z0-9/+=]{40}"#),
+            // STS's tokens by how they start, and any other after the name of the header or the variable it goes in. An
+            // error answer loses its own before it is recorded (`aws::error_answer`); this one is for the rest.
+            r(
+                "aws-session-token",
+                Severity::Block,
+                r#"\b(?:IQoJb3JpZ2lu|F(?:wo|Qo)GZXIvYXdz|[AF]QoDYXdz)[A-Za-z0-9/+=%_-]{50,}|(?i:x-amz-security-token|aws_session_token)["']?\s*[:=]\s*["']?[A-Za-z0-9/+=%_-]{20,}"#,
+            ),
             r("private-key", Severity::Block, r"-----BEGIN [A-Z ]*PRIVATE KEY-----"),
             r("jwt", Severity::Block, r"\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}"),
             r("github-token", Severity::Block, r"\bgh[pousr]_[A-Za-z0-9]{36}\b"),
@@ -102,10 +113,49 @@ fn rules() -> &'static [Rule] {
                 Severity::Block,
                 r#"(?i)\b(?:password|passwd|pwd|secret|api[_-]?key|access[_-]?token|auth[_-]?token)\b\s*[:=]\s*["']?[^\s"'<>,;&]{6,}"#,
             ),
-            r("email", Severity::Block, r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}\b"),
+            r("email", Severity::Block, EMAIL),
             r("public-ip", Severity::Warn, r"\b(?:\d{1,3}\.){3}\d{1,3}\b"),
         ]
     })
+}
+
+/// Where the ARNs of Secrets Manager's secrets in `text` say `secret:<name>-<suffix>`, in any partition: the secret's
+/// name and the 6 characters AWS adds to it, never its value. A name without those is not such an ARN.
+fn secret_names(text: &str) -> impl Iterator<Item = Range<usize>> {
+    static R: OnceLock<Regex> = OnceLock::new();
+    let re = R.get_or_init(|| {
+        Regex::new(
+            r"\barn:aws(?:-[a-z]+)*:secretsmanager:[a-z]+(?:-[a-z]+)+-[0-9]+:[0-9]{12}:(secret:[A-Za-z0-9/_+=.@!-]+)",
+        )
+        .expect("valid")
+    });
+    re.captures_iter(text).filter_map(|c| {
+        let name = c.get(1).expect("the group is not optional");
+        let (_, suffix) = name.as_str().rsplit_once('-')?;
+        (suffix.len() == 6 && suffix.bytes().all(|b| b.is_ascii_alphanumeric())).then(|| name.range())
+    })
+}
+
+/// What `rule` finds in `text`. `secret: value` is a secret, and the `secret:<name>` of a Secrets Manager ARN is not:
+/// the search goes on right after that name, so what follows it is still looked at.
+fn findings<'t>(rule: &Rule, text: &'t str) -> Vec<&'t str> {
+    if rule.kind != "secret-assignment" {
+        return rule.re.find_iter(text).map(|m| m.as_str()).collect();
+    }
+    let mut names = secret_names(text).peekable();
+    let mut found = Vec::new();
+    let mut at = 0;
+    while let Some(m) = rule.re.find_at(text, at) {
+        while names.next_if(|n| n.end <= m.start()).is_some() {}
+        at = match names.peek() {
+            Some(name) if name.contains(&m.start()) => name.end,
+            _ => {
+                found.push(m.as_str());
+                m.end()
+            }
+        };
+    }
+    found
 }
 
 /// A tag key that names a secret: its value is a finding whatever it looks like.
@@ -159,11 +209,11 @@ pub fn scan(records: &[Record], config: &ScanConfig) -> ScanReport {
         let op = format!("{}:{}", r.service, r.operation);
         let text = &r.response.body;
         for rule in rules() {
-            for m in rule.re.find_iter(text) {
-                if rule.kind == "public-ip" && !is_public(m.as_str()) {
+            for value in findings(rule, text) {
+                if rule.kind == "public-ip" && !is_public(value) {
                     continue;
                 }
-                add(rule.kind, rule.severity, m.as_str(), &op);
+                add(rule.kind, rule.severity, value, &op);
             }
         }
         visit_tags(&Body::parse(text.as_bytes()), &mut |t| {
@@ -255,5 +305,78 @@ mod tests {
             clean.blocking().is_empty(),
             "an encrypted value is not a finding: {clean:?}"
         );
+    }
+    #[test]
+    fn a_secrets_manager_arn_is_a_name_and_not_a_secret() {
+        for arn in [
+            "arn:aws:secretsmanager:eu-west-1:111122223333:secret:prod/db-password-AbC123",
+            "arn:aws-cn:secretsmanager:cn-north-1:111122223333:secret:orders-AbC123",
+            "arn:aws-us-gov:secretsmanager:us-gov-west-1:111122223333:secret:a/b/c_d+e=f.g@h-9zZ9zZ",
+            "arn:aws-iso-b:secretsmanager:us-isob-east-1:111122223333:secret:orders-AbC123",
+            "arn:aws-eusc:secretsmanager:eusc-de-east-1:111122223333:secret:orders-AbC123",
+        ] {
+            for body in [
+                format!(r#"{{"Rows":[{{"Data":[{{"VarCharValue":"{arn}"}},{{"VarCharValue":"{arn}"}}]}}]}}"#),
+                format!("<R><arn>{arn}</arn></R>"),
+                arn.to_string(),
+            ] {
+                let report = scan(&[record(&body)], &ScanConfig::default());
+                assert!(report.kinds.is_empty(), "{body}: {report:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_secret_beside_a_secrets_manager_arn_still_blocks() {
+        const ARN: &str = "arn:aws:secretsmanager:eu-west-1:111122223333:secret:orders-AbC123";
+        for (body, count) in [
+            ("secret:hunter2hunter2".to_string(), 1),
+            (format!("{ARN} secret: hunter2hunter2"), 1),
+            (format!("secret=hunter2hunter2 {ARN}"), 1),
+            (
+                format!(r#"{{"a":"{ARN}","b":"password: hunter2hunter2","c":"{ARN}"}}"#),
+                1,
+            ),
+            // With no space between: the ARN ends where its name does.
+            (format!("{ARN}|password=hunter2hunter2"), 1),
+            (format!("{ARN}:secret:hunter2hunter2"), 1),
+            (format!("password={ARN}"), 1),
+            // Not that ARN: another service, no account, no suffix, a longer one.
+            ("arn:aws:ssm:eu-west-1:111122223333:secret:orders-AbC123".to_string(), 1),
+            ("arn:aws:secretsmanager:eu-west-1::secret:orders-AbC123".to_string(), 1),
+            (
+                "arn:aws:secretsmanager:eu-west-1:111122223333:secret:hunter2hunter2".to_string(),
+                1,
+            ),
+            (format!("{ARN}4"), 1),
+        ] {
+            let report = scan(&[record(&body)], &ScanConfig::default());
+            let found = report.kinds.get("secret-assignment").map_or(0, |k| k.count);
+            assert_eq!(found, count, "{body}");
+            assert_eq!(report.blocking().len(), 1, "{body}");
+        }
+    }
+
+    #[test]
+    fn a_session_token_blocks() {
+        // Made up, in the shape of STS's.
+        let token = format!("IQoJb3JpZ2luX2VjE{}/+w==", "Made0Up1".repeat(20));
+        for body in [
+            format!("<R><Token-0>{token}</Token-0></R>"),
+            format!(r#"{{"message":"x-amz-security-token:{token}\nx"}}"#),
+            "x-amz-security-token: a-token-of-another-shape".to_string(),
+            "aws_session_token = a-token-of-another-shape".to_string(),
+        ] {
+            let report = scan(&[record(&body)], &ScanConfig::default());
+            assert_eq!(report.kinds["aws-session-token"].count, 1, "{body}");
+            assert_eq!(report.blocking().len(), 1, "{body}");
+        }
+        // What an error answer keeps once the token is taken out of it.
+        for body in [
+            "SignedHeaders=host;x-amz-date;x-amz-security-token, Signature=[removed]",
+            "x-amz-security-token:[removed]",
+        ] {
+            assert!(scan(&[record(body)], &ScanConfig::default()).kinds.is_empty(), "{body}");
+        }
     }
 }

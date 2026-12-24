@@ -1,0 +1,166 @@
+# Checks a release of the Go library (sdk/go) for a tag sdk/go/v<version>, and then asks proxy.golang.org for it. Go has
+# no registry to upload to: the tag is the release, as soon as it is pushed (https://go.dev/doc/modules/publishing), so
+# this workflow publishes nothing. It says whether the tagged commit was fit to release, and makes the version show up
+# in the module proxy and on pkg.go.dev without waiting for a first user to ask. A person pushes the tag, and an agent
+# never does (sdk/RELEASING.md).
+#
+# A version, once a proxy or the checksum database has it, can never be changed or removed, only retracted by a later
+# version (https://proxy.golang.org, https://go.dev/ref/mod#go-mod-file-retract). So the same checks are to be run
+# before the tag is pushed: sdk/release-check.sh go sdk/go/v<version>, and this workflow on the pull request that
+# prepares the release. What it checks: the tag fits the module path (a v2 and later needs /v2 in go.mod), CHANGELOG.md
+# has the version's section, dated, the commit is on main, the repository is the one the module path names, api/ and
+# problem_types.go are what the pinned Kiota makes from sdk/contract/openapi.json, and go vet and go test pass.
+#
+# Every action is pinned by commit; Go by version; Kiota by version and SHA-256 in sdk/kiota.sh.
+name: Go library release
+
+on:
+  push:
+    tags: ["sdk/go/v[0-9]+.[0-9]+.[0-9]+*"]
+  pull_request:
+    paths:
+      - "sdk/go/**"
+      - "sdk/contract/**"
+      - "sdk/kiota.sh"
+      - "sdk/release-check*.sh"
+      - ".github/workflows/sdk-go-release.yml"
+
+# Nothing by default; each job asks for what it needs.
+permissions: {}
+
+concurrency:
+  group: sdk-go-release-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  GO_VERSION: "1.26.12" # as in sdk-go-checks.yml
+  GOTOOLCHAIN: local
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  gate:
+    name: Version, CHANGELOG and module path
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0 # main's history, to check the tag is on it
+      - name: The gate itself, on fixtures
+        run: sh sdk/release-check.test.sh
+      - name: The tag, go.mod and CHANGELOG.md agree, and the commit is on main
+        if: startsWith(github.ref, 'refs/tags/sdk/go/v')
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          sh sdk/release-check.sh go "$TAG"
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/main \
+            || { echo "::error::$GITHUB_SHA is not on main; release only what main has"; exit 1; }
+      # The module path is github.com/<owner>/<repo>/sdk/go: a tag in any other repository is a version nobody can
+      # `go get`. Until the repository has moved to the qloudpulse organization, this fails, and says so.
+      - name: This repository is the one the module path names
+        env:
+          IS_TAG: ${{ startsWith(github.ref, 'refs/tags/sdk/go/v') }}
+        run: |
+          module=$(sed -n 's/^module \(.*\)$/\1/p' sdk/go/go.mod)
+          repo=$(printf '%s\n' "$module" | sed -n 's|^github\.com/\([^/]*/[^/]*\)/sdk/go\(/v[0-9]*\)\{0,1\}$|\1|p')
+          [ -n "$repo" ] || { echo "::error::sdk/go/go.mod's module $module is not github.com/<owner>/<repo>/sdk/go"; exit 1; }
+          if [ "$repo" = "$GITHUB_REPOSITORY" ]; then
+            echo "the module path $module is in this repository"
+          elif [ "$IS_TAG" = true ]; then
+            echo "::error::the module path $module is in $repo, and this is $GITHUB_REPOSITORY: move the repository first (sdk/RELEASING.md)"
+            exit 1
+          else
+            echo "::warning::the module path $module is in $repo, and this is $GITHUB_REPOSITORY: a tag here could not be fetched by go get"
+          fi
+
+  generated:
+    name: generated code
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: sdk/go
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache-dependency-path: sdk/go/go.sum
+      - name: Kiota's version, for the cache key
+        id: kiota
+        working-directory: .
+        run: echo "version=$(sed -n 's/^KIOTA_VERSION=//p' sdk/kiota.sh)" >>"$GITHUB_OUTPUT"
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/qloudpulse/kiota-${{ steps.kiota.outputs.version }}-linux-x64
+          key: kiota-${{ steps.kiota.outputs.version }}-${{ hashFiles('sdk/kiota.sh') }}
+      - name: api/ and problem_types.go are what Kiota and the contract make
+        run: ./generate.sh --check
+
+  test:
+    name: go vet and go test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: sdk/go
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache-dependency-path: sdk/go/go.sum
+      - name: go.mod and go.sum are tidy
+        run: go mod tidy -diff
+      - run: go build ./...
+      - run: go vet ./...
+      - run: go test -race -count=1 ./...
+
+  proxy:
+    # Asks the module proxy for the new version, as https://go.dev/doc/modules/publishing does by hand; pkg.go.dev
+    # picks it up from there. It changes nothing a later run could not, and needs no environment: the release was
+    # the tag.
+    name: Ask proxy.golang.org for it
+    if: startsWith(github.ref, 'refs/tags/sdk/go/v')
+    needs: [gate, generated, test]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions: {}
+    steps:
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: false
+      - name: go list -m, through proxy.golang.org
+        env:
+          TAG: ${{ github.ref_name }}
+          MODULE_REPO: ${{ github.repository }}
+        run: |
+          version=${TAG#sdk/go/}
+          major=${version%%.*}
+          module=github.com/$MODULE_REPO/sdk/go
+          case "$major" in v0 | v1) ;; *) module=$module/$major ;; esac
+          # A version asked for before its tag was pushed can take up to 30 minutes to appear (https://proxy.golang.org).
+          for attempt in 1 2 3 4 5; do
+            if GOPROXY=https://proxy.golang.org go list -m "$module@$version"; then
+              echo "proxy.golang.org has $module@$version: https://pkg.go.dev/$module@$version" >>"$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            sleep 60
+          done
+          echo "::warning::proxy.golang.org did not have $module@$version yet; it is released all the same, as the tag"

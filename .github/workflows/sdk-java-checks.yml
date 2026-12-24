@@ -1,0 +1,66 @@
+# The Java library's checks, on every pull request and on main: its generated code is what Kiota makes from
+# sdk/contract/openapi.json (so nobody edited it by hand and nobody forgot to regenerate), and `mvn verify` on Java 17,
+# the oldest Java it supports. Every action is pinned by commit; Kiota is pinned by version and SHA-256 in
+# sdk/kiota.sh. Maven's downloads are kept in the Actions cache, saved by main's runs only.
+name: SDK Java checks
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sdk-java-checks-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+defaults:
+  run:
+    shell: bash
+    working-directory: sdk/java
+
+jobs:
+  generated:
+    name: generated code matches the contract
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Kiota's version, for the cache key
+        id: kiota
+        run: echo "version=$(sed -n 's/^KIOTA_VERSION=//p' ../kiota.sh)" >>"$GITHUB_OUTPUT"
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/qloudpulse/kiota-${{ steps.kiota.outputs.version }}-linux-x64
+          key: kiota-${{ steps.kiota.outputs.version }}-${{ hashFiles('sdk/kiota.sh') }}
+      - run: ./generate.sh --check
+
+  verify:
+    name: mvn verify (Java 17)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: github.ref != 'refs/heads/main'
+        with:
+          path: ~/.m2/repository
+          key: maven-${{ runner.os }}-${{ hashFiles('sdk/java/pom.xml') }}
+          restore-keys: maven-${{ runner.os }}-
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: github.ref == 'refs/heads/main'
+        with:
+          path: ~/.m2/repository
+          key: maven-${{ runner.os }}-${{ hashFiles('sdk/java/pom.xml') }}
+          restore-keys: maven-${{ runner.os }}-
+      # The runner image ships Temurin 17 and Maven; the library is compiled for 17 and tested on it.
+      - run: |
+          [ -n "${JAVA_HOME_17_X64:-}" ] || { echo "::error::no JAVA_HOME_17_X64 on this runner"; exit 1; }
+          JAVA_HOME=$JAVA_HOME_17_X64 mvn -B -ntp verify

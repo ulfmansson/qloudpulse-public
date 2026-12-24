@@ -8,11 +8,15 @@ use crate::bundle;
 use crate::callplan::CallPlan;
 use crate::check::Check;
 use crate::collect::{self, OrganizationOutcome, Run};
-use crate::config::{Config, OrganizationConfig};
+use crate::config::{Config, IdAction, OrganizationConfig};
+use crate::daily;
 use crate::deliver::Deliverer;
+use crate::identifiers::hide_arn_emails;
 use crate::log;
 use crate::pseudonym::Pseudonymizer;
+use crate::record::Record;
 use crate::snapshot::{Snapshot, SnapshotMeta};
+use crate::stop::Stop;
 use crate::window::Window;
 use crate::window::{HOUR, trunc_hour, utc_hour};
 use anyhow::{Context, Result};
@@ -52,7 +56,7 @@ pub struct Missing {
 /// Whether a collection read the bill.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub enum Bill {
-    /// It did not try: no `[cur]`, or another hour than the daily one.
+    /// It did not try: no `[cur]`, or not the cycle that reads the daily parts.
     #[default]
     NotDue,
     Read,
@@ -211,13 +215,26 @@ impl Client {
         }
     }
 
-    /// Reads every configured account and region into a raw snapshot.
+    /// Reads every configured account and region into a raw snapshot, for a person to look at. The daily parts are
+    /// read in their own hour or with [`Client::force_daily`]: unlike a cycle's, such a snapshot may never be sent, so
+    /// it neither makes up for a daily part that was missed nor counts as one.
     pub fn collect(&self, now: Timestamp) -> Result<Snapshot> {
-        let read = self.collect_in_memory(now);
+        self.write(self.read_and_keep_roles(now, self.in_daily_hour(now))?)
+    }
+
+    fn in_daily_hour(&self, now: Timestamp) -> bool {
+        self.force_daily || utc_hour(now) == self.config.run.daily_hour
+    }
+
+    fn read_and_keep_roles(&self, now: Timestamp, daily: bool) -> Result<(SnapshotMeta, Vec<Record>)> {
+        let read = self.read_in_memory(now, daily);
         if let Some(access) = self.access.lock().ok().as_deref().and_then(Option::as_ref) {
             crate::role_status::keep(self, access, now);
         }
-        let (meta, records) = read?;
+        read
+    }
+
+    fn write(&self, (meta, records): (SnapshotMeta, Vec<Record>)) -> Result<Snapshot> {
         crate::paths::create_data_dir(&self.config.work_dir)
             .with_context(|| format!("creating {}", self.config.work_dir.display()))?;
         let snapshot = Snapshot::write(Snapshot::dir_for(&self.config.work_dir, &meta.window), meta, records)?;
@@ -232,11 +249,15 @@ impl Client {
     }
 
     /// The same reading as [`Client::collect`], kept in memory: the local UI's sample never touches the disk.
-    pub fn collect_in_memory(&self, now: Timestamp) -> Result<(SnapshotMeta, Vec<crate::record::Record>)> {
+    pub fn collect_in_memory(&self, now: Timestamp) -> Result<(SnapshotMeta, Vec<Record>)> {
+        self.read_in_memory(now, self.in_daily_hour(now))
+    }
+
+    fn read_in_memory(&self, now: Timestamp, daily: bool) -> Result<(SnapshotMeta, Vec<Record>)> {
         let caller = self.caller();
         self.set_missing(Missing::default());
         let mut access = Access::default();
-        let read = self.read(&caller, now, &mut access);
+        let read = self.read(&caller, now, daily, &mut access);
         let records = caller.into_records();
         access.refused_calls(&records, CallPlan::embedded());
         access.finished = read.is_ok();
@@ -481,8 +502,9 @@ impl Client {
         })
     }
 
-    /// Reads everything through `caller`, which records it, and notes in `access` what was missing.
-    fn read(&self, caller: &Caller, now: Timestamp, access: &mut Access) -> Result<SnapshotMeta> {
+    /// Reads everything through `caller`, which records it, and notes in `access` what was missing. With `daily` the
+    /// daily parts too. An error comes before any of those is asked for (see [`crate::daily`]).
+    fn read(&self, caller: &Caller, now: Timestamp, daily: bool, access: &mut Access) -> Result<SnapshotMeta> {
         let window = Window::last_full_hour(now);
         let home = &self.config.home_region;
         let Reached {
@@ -516,7 +538,6 @@ impl Client {
             Some(r) => r.clone(),
             None => collect::enabled_regions(caller, &accounts[0], home).context("listing enabled regions")?,
         };
-        let daily = self.force_daily || utc_hour(now) == self.config.run.daily_hour;
         access.daily = daily;
         let run = Run {
             caller,
@@ -540,6 +561,7 @@ impl Client {
             ],
         );
         let mut outcome = run.collect(&accounts, &regions);
+        let mut bill_payer = None;
         if daily && let Some(c) = &self.config.cur {
             match self.payer(c, &accounts, hub.as_ref()) {
                 Err(e) => {
@@ -554,6 +576,7 @@ impl Client {
                         None if !accounts.iter().any(|a| a.id == payer.id) => access.hub.clone(),
                         None => access.roles.get(&payer.id).cloned(),
                     };
+                    bill_payer = Some(payer.clone());
                     self.at(Phase::Reading("the bill"));
                     match self.read_bill(caller, c, &payer, now) {
                         Ok((cur, rows)) => {
@@ -561,11 +584,19 @@ impl Client {
                             missing.bill = Bill::Read;
                             self.at(Phase::Reading("the resources on the bill"));
                             let today = now.to_zoned_datetime(jiff::tz::TimeZone::UTC).date().to_string();
-                            for account in &accounts {
-                                if let Err(e) = collect::infra::collect(&run, account, &rows, &today) {
-                                    failures.push(format!("{} infra: {e:#}", account.id));
-                                }
-                            }
+                            // Without a key nothing can be packed either: `pack` says so.
+                            let pseudonyms = (self.config.identifiers.arn_emails == IdAction::Pseudonymize)
+                                .then(|| Pseudonymizer::load(&self.config.key_file, false).ok())
+                                .flatten();
+                            let packed = |id: &str| match &pseudonyms {
+                                Some(p) => hide_arn_emails(id, p).0,
+                                None => id.to_string(),
+                            };
+                            // No account's calls follow from another's answers, so they can go side by side. Within
+                            // one they keep qloudpulse's order.
+                            failures.extend(run.side_by_side(accounts.len(), |i| {
+                                collect::infra::collect(&run, &accounts[i], &rows, &today, &packed)
+                            }));
                         }
                         Err(e) => {
                             log::warn(
@@ -594,6 +625,18 @@ impl Client {
                 }
             }
         }
+        let sessions = hub.iter().map(|a| (Purpose::Organization, a));
+        let sessions = sessions.chain(accounts.iter().map(|a| (Purpose::Account, a)));
+        let sessions = sessions.chain(bill_payer.iter().map(|a| (Purpose::Bill, a)));
+        failures.extend(self.not_renewed(sessions, access));
+        if let Some(org) = &self.config.organization
+            && let Some(account) = accounts.iter().find(|a| a.id == org.management_account())
+            && let Some(lost) = account.credentials.lost()
+        {
+            missing
+                .accounts
+                .push(format!("the management account {}, in part: {lost}", account.id));
+        }
         outcome.failures.splice(0..0, failures);
         outcome.organization = organization;
         self.set_missing(missing);
@@ -604,6 +647,62 @@ impl Client {
             collected_at: now,
             outcome,
         })
+    }
+
+    /// Notes each role among `sessions` that ended while the run went on and could not be assumed again, once, as
+    /// [`Client::reach`] notes one that could not be assumed at all. One line for each, for the manifest,
+    /// which says why the calls that went without failed.
+    fn not_renewed<'a>(
+        &self,
+        sessions: impl Iterator<Item = (Purpose, &'a Account)>,
+        access: &mut Access,
+    ) -> Vec<String> {
+        let profile = self.config.profile.as_deref();
+        let mut lines = Vec::new();
+        let mut told = std::collections::BTreeSet::new();
+        let mut no_credentials = false;
+        for (purpose, account) in sessions {
+            let Some(lost) = account.credentials.lost() else {
+                continue;
+            };
+            if !told.insert(lost.role.clone()) {
+                continue;
+            }
+            let (role, own) = (lost.role.clone(), lost.own);
+            let e = anyhow::Error::from(lost);
+            // A member waits for the hub, so the role may be in another account than the one read.
+            let id = role.as_deref().and_then(crate::access::role_account);
+            let id = id.unwrap_or_else(|| account.id.clone());
+            lines.push(format!("{id}: {e:#}"));
+            let words = match &role {
+                Some(role) => access.not_assumed(purpose, role, &e, own, profile),
+                None => access.own_failed(&e, profile),
+            };
+            if let Some(words) = words {
+                if !no_credentials {
+                    Self::no_credentials(access, &words, &e);
+                    no_credentials = true;
+                }
+                continue;
+            }
+            let what = match (&role, purpose) {
+                (None, _) => "the AWS credentials could not be read again",
+                (_, Purpose::Organization) => "the organization's hub role could not be assumed again",
+                (_, Purpose::Account) => "the account's role could not be assumed again",
+                (_, Purpose::Bill) => "the bill's role could not be assumed again",
+            };
+            let mut fields = vec![("account", id.clone())];
+            fields.extend(role.clone().map(|r| ("role", r)));
+            let failure = Failure {
+                what: what.into(),
+                account: Some(id),
+                error: format!("{e:#}"),
+                refused: role.is_some() && cause(&e, own, profile) == Cause::Refused,
+                role,
+            };
+            Self::failed(access, "credentials not renewed", &fields, failure);
+        }
+        lines
     }
 
     /// The payer account's credentials: the `[cur]` role when set, else the payer among the accounts read, else the
@@ -829,9 +928,56 @@ impl Client {
         }
     }
 
-    /// Collect, pack, drop the raw snapshot (unless kept), deliver everything pending, prune.
+    /// When the `run` loop of this client starts its cycles.
+    pub fn schedule(&self) -> Schedule {
+        Schedule::of(&self.config)
+    }
+
+    /// What the loop tells qloudpulse after a cycle that started at `last`, seen at `now`: the start it then waits for
+    /// ([`Schedule::next`]) and how often it runs.
+    pub fn next_run(&self, now: Timestamp, last: Option<Timestamp>) -> NextRun {
+        let schedule = self.schedule();
+        NextRun {
+            at: schedule.next(now, last),
+            every_hours: schedule.every_hours,
+        }
+    }
+
+    /// After a cycle of `run`, failed or not: tells qloudpulse when this process runs next, or with `None` (after
+    /// `run --once`) that it schedules no run itself ([`crate::schedule_report`]).
+    pub fn tell_next_run(&self, next: Option<NextRun>) {
+        #[cfg(feature = "upload")]
+        crate::schedule_report::after_run(&self.config, next);
+        #[cfg(not(feature = "upload"))]
+        let _ = next;
+    }
+
+    /// The one cycle of `run --once`.
+    ///
+    /// With nothing in `output_dir` from an earlier cycle, the daily parts are read in their own hour alone: a CronJob
+    /// whose pod has no volume starts like that every hour, and would pay for the bill each time.
     pub fn cycle(&self, now: Timestamp) -> Result<PathBuf> {
-        let snapshot = self.collect(now)?;
+        let earlier = daily::known(&self.config) || self.config.output_dir.join(LAST_PACKED).exists();
+        let hour = earlier || self.in_daily_hour(now);
+        self.cycle_with(now, hour && daily::due(&self.config, now))
+    }
+
+    /// Collect, pack, drop the raw snapshot (unless kept), deliver everything pending, prune.
+    fn cycle_with(&self, now: Timestamp, daily: bool) -> Result<PathBuf> {
+        let started = (daily || self.force_daily)
+            .then(|| daily::start(&self.config, now))
+            .transpose()?;
+        let read = self.read_and_keep_roles(now, started.is_some());
+        if read.is_err()
+            && let Some(s) = &started
+        {
+            s.nothing_read();
+        }
+        let snapshot = self.write(read?)?;
+        // Before packing: what the scan stops is in the raw snapshot, and is not paid for again.
+        if let Some(s) = started {
+            s.read();
+        }
         self.at(Phase::Packing);
         // A bundle the scan stops is not written, and its raw snapshot is kept so you can look at it.
         let bundle = self
@@ -896,13 +1042,14 @@ impl Client {
             })
     }
 
-    /// A cycle of the `run` loop: [`Client::cycle`], unless the window's bundle was packed already. A process that
-    /// starts again within the hour (a pod that restarts) then collects nothing a second time, even when the bundle
-    /// was delivered and deleted meanwhile; it still delivers what is owed.
+    /// A cycle of the `run` loop, with the daily parts when the day's are not read yet ([`crate::daily`]), unless the
+    /// window's bundle was packed already. A process that starts again within the hour (a pod that restarts) then
+    /// collects nothing a second time, even when the bundle was delivered and deleted meanwhile; it still delivers
+    /// what is owed.
     pub fn turn(&self, now: Timestamp) -> Result<Turn> {
         let path = self.bundle_path(now);
         if !self.already_packed(&path) {
-            return self.cycle(now).map(Turn::Packed);
+            return self.cycle_with(now, daily::due(&self.config, now)).map(Turn::Packed);
         }
         log::info(
             "already collected",
@@ -933,7 +1080,8 @@ impl Client {
     }
 
     /// Runs a cycle when `run` starts, then one at each aligned time, until [`crate::stop::STOP`] is asked: at once
-    /// while it waits, after the running cycle otherwise. A failed cycle is logged and the loop goes on.
+    /// while it waits, after the running cycle otherwise. A failed cycle is logged and the loop goes on. After each
+    /// cycle qloudpulse is told when the next one starts ([`Client::tell_next_run`]), unless a stop was asked.
     ///
     /// Before each cycle after the first the config at `path` is synced with qloudpulse
     /// ([`crate::source_setup`]), and read again when it changed, whoever changed it; one that no longer loads keeps
@@ -942,13 +1090,8 @@ impl Client {
         let stop = &crate::stop::STOP;
         let mut last = None;
         while stop.asked().is_none() {
-            let now = Timestamp::now();
-            let next = due(now, last, self.config.run.every_hours, self.config.run.minute);
-            if next > now {
-                log::info("waiting", &[("next", next.to_string())]);
-                if stop.sleep(std::time::Duration::try_from(next.duration_since(now)).unwrap_or_default()) {
-                    break;
-                }
+            if wait_until_due(stop, last, self.schedule(), |_| ()) {
+                break;
             }
             // The window is the last full hour before this moment, however long the sync takes.
             let started = Timestamp::now();
@@ -962,9 +1105,44 @@ impl Client {
                 log::error("cycle failed", &[("error", format!("{e:#}"))]);
             }
             self.tell_access();
+            // The config the next wait runs on is this one: it is read again only after that wait.
+            if stop.asked().is_none() {
+                self.tell_next_run(Some(self.next_run(Timestamp::now(), last)));
+            }
         }
         log::info("stopped", &[]);
     }
+}
+
+/// How the `run` loop is timed: `[run] every_hours` as it runs (`--every` wins over the file) and `[run] minute`.
+///
+/// The one place the next start is worked out ([`Schedule::next`]): the wait, its `waiting next=` log line, the local
+/// UI's next run and what qloudpulse is told ([`NextRun`]) all read it from here, so they cannot disagree.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Schedule {
+    pub every_hours: u32,
+    pub minute: u32,
+}
+
+impl Schedule {
+    pub fn of(config: &Config) -> Schedule {
+        Schedule {
+            every_hours: config.run.every_hours,
+            minute: config.run.minute,
+        }
+    }
+
+    /// When the cycle after the one that started at `last` starts, seen at `now` ([`next_start`]).
+    pub fn next(self, now: Timestamp, last: Option<Timestamp>) -> Timestamp {
+        next_start(now, last, self.every_hours, self.minute)
+    }
+}
+
+/// When the `run` loop starts its next cycle, and every how many hours it runs, as qloudpulse is told after a cycle.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NextRun {
+    pub at: Timestamp,
+    pub every_hours: u32,
 }
 
 /// When the `run` loop's next cycle starts. `last` is when its previous one started; `None` when `run` has just
@@ -991,9 +1169,221 @@ pub fn next_run(now: Timestamp, every_hours: u32, minute: u32) -> Timestamp {
     t
 }
 
+/// How long the `run` loop waits at most before it reads the clock again.
+const CLOCK_STEP: SignedDuration = SignedDuration::from_mins(1);
+
+/// Waits until the `run` loop's next cycle is [`due`], and logs and tells `waiting` when that is, unless it is now.
+/// True when a stop was asked meanwhile, which ends the wait at once.
+///
+/// The time is read from the system's clock at least every [`CLOCK_STEP`]: the clock a sleep is timed by stands still
+/// while a laptop sleeps (on macOS and Linux), so one long sleep would end as much too late as the laptop slept. A
+/// cycle that came due meanwhile starts within a minute after it wakes.
+pub(crate) fn wait_until_due(
+    stop: &Stop,
+    last: Option<Timestamp>,
+    schedule: Schedule,
+    mut waiting: impl FnMut(Timestamp),
+) -> bool {
+    wait_by(
+        Timestamp::now,
+        |step| stop.sleep(step),
+        |now| schedule.next(now, last),
+        |next| {
+            waiting(next);
+            log::info("waiting", &[("next", next.to_string())]);
+        },
+    )
+}
+
+/// [`wait_until_due`] by any clock: `sleep` is true when a stop was asked, and `next` is when the cycle starts, as
+/// seen from the time it is given.
+fn wait_by(
+    clock: impl Fn() -> Timestamp,
+    mut sleep: impl FnMut(std::time::Duration) -> bool,
+    next: impl Fn(Timestamp) -> Timestamp,
+    mut waiting: impl FnMut(Timestamp),
+) -> bool {
+    let mut told = None;
+    loop {
+        let now = clock();
+        let next = next(now);
+        if next <= now {
+            return false;
+        }
+        if told != Some(next) {
+            waiting(next);
+            told = Some(next);
+        }
+        let step = next.duration_since(now).min(CLOCK_STEP);
+        if sleep(std::time::Duration::try_from(step).unwrap_or_default()) {
+            return true;
+        }
+    }
+}
+
+/// [`due`], for a clock that may have been set since the last cycle.
+///
+/// - Set forward past the next cycle: it is due now.
+/// - Set back a little, as when the clock is synced: the next cycle stays where it was.
+/// - Set back so far that the last cycle started more than an hour from now: that start was read off a wrong clock,
+///   and the loop would wait until the right one gets there, be it a year. It goes on as if just started.
+fn next_start(now: Timestamp, last: Option<Timestamp>, every_hours: u32, minute: u32) -> Timestamp {
+    let last = last.filter(|started| started.duration_since(now) <= HOUR);
+    due(now, last, every_hours, minute)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::cell::{Cell, RefCell};
+    use std::time::Duration;
+
+    /// Waits for the cycle after the one at `last`, from `from` on, by a clock that a sleep moves on. At each time in
+    /// `jumps` the clock is moved by that many minutes beside it: forward as a laptop's sleep does, which no sleep's
+    /// duration counts, or as someone sets it. Returns when the wait ended and what it said it waits for.
+    fn wait(from: &str, last: Option<&str>, jumps: &[(&str, i64)]) -> (Timestamp, Vec<Timestamp>) {
+        let hourly = Schedule {
+            every_hours: 1,
+            minute: 5,
+        };
+        wait_on(hourly, from, last, jumps)
+    }
+
+    /// [`wait`] on `schedule`.
+    fn wait_on(
+        schedule: Schedule,
+        from: &str,
+        last: Option<&str>,
+        jumps: &[(&str, i64)],
+    ) -> (Timestamp, Vec<Timestamp>) {
+        let clock = Cell::new(at(from));
+        let jumps = RefCell::new(jumps.iter().map(|(t, m)| (at(t), *m)).collect::<Vec<_>>());
+        let mut said = Vec::new();
+        let stopped = wait_by(
+            || clock.get(),
+            |step| {
+                let mut left = SignedDuration::try_from(step).unwrap();
+                let mut jumps = jumps.borrow_mut();
+                while let Some((t, minutes)) = jumps.first().copied()
+                    && t <= clock.get() + left
+                {
+                    left -= t.duration_since(clock.get());
+                    clock.set(t + SignedDuration::from_mins(minutes));
+                    jumps.remove(0);
+                }
+                clock.set(clock.get() + left);
+                false
+            },
+            |now| schedule.next(now, last.map(at)),
+            |next| said.push(next),
+        );
+        assert!(!stopped);
+        (clock.get(), said)
+    }
+
+    #[test]
+    fn qloudpulse_is_told_the_start_the_loop_then_waits_for() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("qloudpulse-collect.toml");
+        std::fs::write(&path, "source_id = \"main\"\n[run]\nevery_hours = 1\nminute = 7\n").unwrap();
+        // The cycle started at 07:07 and ended at 07:31.
+        let (last, ended) = ("2026-11-26T07:07:00Z", "2026-11-26T07:31:00Z");
+        for (every, next, every_hours) in [
+            (None, "2026-11-26T08:07:00Z", 1),
+            // --every wins over the file.
+            (Some(6), "2026-11-26T12:07:00Z", 6),
+        ] {
+            let client = Client::open(&path, every).unwrap();
+            let told = client.next_run(at(ended), Some(at(last)));
+            assert_eq!(
+                told,
+                NextRun {
+                    at: at(next),
+                    every_hours
+                }
+            );
+            let (started, said) = wait_on(client.schedule(), ended, Some(last), &[]);
+            assert_eq!((started, said), (told.at, vec![told.at]), "--every {every:?}");
+        }
+        // A cycle that ran past the next start: told that start, and the loop goes on at once.
+        let client = Client::open(&path, None).unwrap();
+        let told = client.next_run(at("2026-11-26T08:09:00Z"), Some(at(last)));
+        assert_eq!(told.at, at("2026-11-26T08:07:00Z"));
+        let (started, said) = wait_on(client.schedule(), "2026-11-26T08:09:00Z", Some(last), &[]);
+        assert_eq!((started, said), (at("2026-11-26T08:09:00Z"), vec![]));
+    }
+
+    #[test]
+    fn a_cycle_that_came_due_while_the_machine_slept_starts_within_a_minute() {
+        // Asleep from 07:10 to 11:00, with a cycle due at 08:05.
+        let asleep = [("2026-11-26T07:10:20Z", 230)];
+        let (started, said) = wait("2026-11-26T07:06:00Z", Some("2026-11-26T07:05:00Z"), &asleep);
+        assert!(started >= at("2026-11-26T11:00:20Z"), "{started}");
+        assert!(started <= at("2026-11-26T11:01:20Z"), "{started}");
+        assert_eq!(said, [at("2026-11-26T08:05:00Z")], "said once, not every minute");
+    }
+
+    #[test]
+    fn a_sleep_that_ends_before_the_cycle_is_due_does_not_delay_it() {
+        let asleep = [("2026-11-26T07:10:20Z", 45)];
+        let (started, _) = wait("2026-11-26T07:06:00Z", Some("2026-11-26T07:05:00Z"), &asleep);
+        assert_eq!(started, at("2026-11-26T08:05:00Z"));
+    }
+
+    #[test]
+    fn without_a_sleep_the_cycle_starts_on_time() {
+        let (started, said) = wait("2026-11-26T07:06:30Z", Some("2026-11-26T07:05:00Z"), &[]);
+        assert_eq!(started, at("2026-11-26T08:05:00Z"));
+        assert_eq!(said, [started]);
+        // Just started, before `minute` past.
+        assert_eq!(wait("2026-11-26T07:02:30Z", None, &[]).0, at("2026-11-26T07:05:00Z"));
+        // Nothing to wait for: nothing said.
+        let now = at("2026-11-26T07:30:00Z");
+        assert_eq!(wait("2026-11-26T07:30:00Z", None, &[]), (now, vec![]));
+    }
+
+    #[test]
+    fn a_clock_set_back_during_the_wait_neither_repeats_an_hour_nor_hangs_the_loop() {
+        let last = Some("2026-11-26T07:05:00Z");
+        // By ten minutes, to before the last cycle: that cycle's hour is not started again.
+        let (started, said) = wait("2026-11-26T07:06:00Z", last, &[("2026-11-26T07:08:00Z", -10)]);
+        assert_eq!(started, at("2026-11-26T08:05:00Z"));
+        assert_eq!(said, [started]);
+        // By a year, when the clock was wrong: the next cycle starts within a minute, not in a year.
+        let year = -365 * 24 * 60;
+        let (started, _) = wait("2026-11-26T07:06:00Z", last, &[("2026-11-26T07:20:30Z", year)]);
+        assert!(started >= at("2025-11-26T07:20:30Z"), "{started}");
+        assert!(started <= at("2025-11-26T07:21:30Z"), "{started}");
+    }
+
+    #[test]
+    fn a_clock_set_forward_during_the_wait_starts_the_cycle_that_is_due_by_it() {
+        let forward = [("2026-11-26T07:20:30Z", 24 * 60)];
+        let (started, _) = wait("2026-11-26T07:06:00Z", Some("2026-11-26T07:05:00Z"), &forward);
+        assert!(started <= at("2026-11-27T07:21:30Z"), "{started}");
+    }
+
+    #[test]
+    fn a_stop_ends_the_wait_at_once() {
+        // The next cycle is after the last one, so at least half an hour away.
+        let last = Timestamp::now() + SignedDuration::from_mins(30);
+        let stop = Stop::new();
+        let begun = std::time::Instant::now();
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                std::thread::sleep(Duration::from_millis(20));
+                stop.ask("SIGTERM");
+            });
+            let mut waits = 0;
+            let schedule = Schedule {
+                every_hours: 1,
+                minute: 5,
+            };
+            assert!(wait_until_due(&stop, Some(last), schedule, |_| waits += 1));
+            assert_eq!(waits, 1);
+        });
+        assert!(begun.elapsed() < Duration::from_secs(30));
+    }
 
     fn at(s: &str) -> Timestamp {
         s.parse().unwrap()

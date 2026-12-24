@@ -7,14 +7,22 @@ signed build provenance, so you can check what you run before you run it.
 |---|---|---|---|
 | **The cluster agent** | Connects a Kubernetes cluster to qloudpulse. One pod running the upstream OpenTelemetry Collector, with no code of ours in it. | In your cluster, from a Helm chart or plain YAML | [docs/agent.md](docs/agent.md) |
 | **`qloudpulse-stack`** | Prices an infrastructure change before it is applied and prints a comment for the pull request. Reads Pulumi previews; Terraform and OpenTofu come next. | In CI or on your own machine | [docs/stack.md](docs/stack.md) |
+| **`qloudpulse-term`** | qloudpulse in a terminal: cost now, what changed and why, connections and a change's cost diff, one-shot or full-screen. An experiment. | On your own machine | [docs/term.md](docs/term.md) |
+| **`qloudpulse-api-cli`** | Every operation of qloudpulse's public API (`/v1`) from a shell: the answer as JSON for `jq`, tables, export downloads and completions. Built on the Rust library. | In CI or on your own machine | [docs/api-cli.md](docs/api-cli.md) |
 | **`qloudpulse-collect`** | Reads your AWS accounts with your own credentials and writes a bundle you can open and check before qloudpulse gets it. | On your own machine, or in Kubernetes | [docs/collect.md](docs/collect.md) |
+| **`@qloudpulse/api`** | A TypeScript library for qloudpulse's public API (`/v1`), generated from its contract with Kiota. A preview, not published yet. | In your own Node code | [sdk/typescript](sdk/typescript/README.md) |
+| **`qloudpulse_api`** (Ruby) | A Ruby library for qloudpulse's public API (`/v1`), generated from its contract with Kiota. A preview, not published yet. | In your own Ruby code | [sdk/ruby](sdk/ruby/README.md) |
+| **`github.com/qloudpulse/qloudpulse-public/sdk/go`** | A Go library for qloudpulse's public API (`/v1`), generated from its contract with Kiota. Not published yet. | In your own Go code, Go 1.26 or later | [sdk/go](sdk/go/README.md) |
+| **`Qloudpulse.Api`** (.NET) | A C# library for qloudpulse's public API (`/v1`), generated from its contract with Kiota. Not published yet. | In your own .NET code, .NET 8 or later | [sdk/csharp](sdk/csharp/README.md) |
+| **`com.qloudpulse:qloudpulse-api`** (Java) | A Java library for qloudpulse's public API (`/v1`), generated from its contract with Kiota. A preview, not published yet. | In your own Java 17+ code | [sdk/java](sdk/java/README.md) |
 
 ## The cluster agent
 
 Everything the agent does is in a config you can read, in
 [`templates/configmap.yaml`](charts/qloudpulse-agent/templates/configmap.yaml). It reads the cluster through a
-read-only ClusterRole and sends seven metrics on CPU and memory requests and usage, nothing else, unless you turn on
-`images` to add which image each container runs.
+read-only ClusterRole and sends eight metrics on CPU and memory requests, limits and usage, and marks the containers that
+look like Java. Nothing else is sent, unless you turn on `images` to add which image each container runs. The two node metrics also say what each node is, from ten node
+labels such as its VM size, region and operating system, so that qloudpulse can price it.
 With qloudpulse's Enterprise plan you can also turn on `profiles`: a DaemonSet of Grafana Alloy that profiles which code
 uses the CPU, for Cost by code. It is off by default, and runs as root in each node's PID namespace with seven
 capabilities, which docs/agent.md lists.
@@ -60,8 +68,8 @@ vulnerability.
 
 ## Contributing
 
-We do not accept pull requests; one from outside the maintainers is closed automatically. We do want bug reports and
-feature requests: [open an issue](https://github.com/ulfmansson/qloudpulse-public/issues/new/choose), use **Suggest a
+We do not accept pull requests; one from outside the maintainers is closed without being merged. We do want bug
+reports and feature requests: [open an issue](https://github.com/ulfmansson/qloudpulse-public/issues/new/choose), use **Suggest a
 feature** in qloudpulse, or star what others have asked for on
 [qloudpulse.com/requests.html](https://qloudpulse.com/requests.html). [CONTRIBUTING.md](CONTRIBUTING.md) says why.
 

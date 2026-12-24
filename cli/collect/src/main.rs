@@ -981,6 +981,8 @@ fn run(cli: Cli, config_from_env: bool) -> Result<()> {
                 if packed.is_ok() && !missing.is_empty() {
                     print_error(&anyhow::anyhow!("the bundle was packed without {}", missing.join("; ")));
                 }
+                // Whatever starts this process again (cron, a systemd timer, a CronJob) is not known here.
+                client.tell_next_run(None);
                 // Under the error, as the last line.
                 client.tell_access();
                 if packed.is_err() || !missing.is_empty() {

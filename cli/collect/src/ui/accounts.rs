@@ -308,6 +308,8 @@ pub struct Row {
     pub read: String,
     pub can_change: bool,
     pub change: Option<Change>,
+    /// `[organization] exclude` keeps it from being read: it has no role here, and nothing to change.
+    pub left_out: bool,
 }
 
 /// The form that changes one role, open under its row.
@@ -461,6 +463,7 @@ fn list(s: &Arc<Shared>, config: &Config, q: &Fields, open: Option<Open>) -> Res
                     ""
                 },
             ),
+            left_out: false,
         });
     }
     if let Some(c) = &config.cur {
@@ -506,6 +509,7 @@ fn list(s: &Arc<Shared>, config: &Config, q: &Fields, open: Option<Open>) -> Res
                     ""
                 },
             ),
+            left_out: false,
         });
     }
     let is_default = |id: &str| match &config.organization {
@@ -514,6 +518,11 @@ fn list(s: &Arc<Shared>, config: &Config, q: &Fields, open: Option<Open>) -> Res
     };
     let ids = roles.read_by(config);
     let users = ids.iter().filter(|id| is_default(id)).count();
+    // An account's name with its id under it, or the id alone when the name is not known.
+    let titled = |id: &String| match roles.name(id) {
+        "" => (id.clone(), String::new()),
+        name => (name.to_string(), id.clone()),
+    };
     if config.organization.is_some() || users > 1 {
         shared.push(Row {
             key: DEFAULT.into(),
@@ -539,6 +548,7 @@ fn list(s: &Arc<Shared>, config: &Config, q: &Fields, open: Option<Open>) -> Res
                     "Use our role"
                 },
             ),
+            left_out: false,
         });
     }
 
@@ -563,10 +573,10 @@ fn list(s: &Arc<Shared>, config: &Config, q: &Fields, open: Option<Open>) -> Res
             };
             let checking = busy(&setting) || (by_default && busy(&shared));
             let (read_at, read) = last_read(seen);
-            let name = roles.name(id);
+            let (title, sub) = titled(id);
             Row {
-                title: if name.is_empty() { id.clone() } else { name.into() },
-                sub: if name.is_empty() { String::new() } else { id.clone() },
+                title,
+                sub,
                 role: config
                     .role_of(id)
                     .map(|r| role_name(&r).to_string())
@@ -587,11 +597,36 @@ fn list(s: &Arc<Shared>, config: &Config, q: &Fields, open: Option<Open>) -> Res
                     if by_default { "" } else { "Use the default role" },
                 ),
                 key,
+                left_out: false,
             }
         })
         .collect();
+    let total = rows.len();
+    // What `exclude` leaves out is listed too, so that nobody takes it for missing. It has no role to check or change.
+    let left_out = roles.left_out(config);
+    rows.extend(left_out.iter().map(|(id, listed)| {
+        let (title, sub) = titled(id);
+        let detail = match listed {
+            Some(false) => "In exclude in the config file, but the organization lists no active account with this id.",
+            _ => "Left out by exclude in the config file. Remove its id there to read it.",
+        };
+        Row {
+            key: String::new(),
+            title,
+            sub,
+            role: String::new(),
+            kind: "",
+            status: Status::new("", "Not read", detail),
+            read_at: String::new(),
+            read: String::new(),
+            can_change: false,
+            change: None,
+            left_out: true,
+        }
+    }));
     let opened = shared.iter().chain(&rows).any(|r| r.change.is_some());
     let rank = |r: &Row| match r.status.class {
+        _ if r.left_out => 3,
         "bad" => 0,
         "wait" => 1,
         _ => 2,
@@ -600,10 +635,13 @@ fn list(s: &Arc<Shared>, config: &Config, q: &Fields, open: Option<Open>) -> Res
 
     let bad = rows.iter().chain(&shared).filter(|r| r.status.needs_change()).count();
     let unknown = rows.iter().filter(|r| r.status.class == "wait").count();
-    let total = rows.len();
     let summary = format!(
-        "{total} account{}. {}",
+        "{total} account{}{}. {}",
         if total == 1 { "" } else { "s" },
+        match left_out.len() {
+            0 => String::new(),
+            n => format!(" read, {n} not read"),
+        },
         match (bad, unknown) {
             (0, 0) => "All roles work.".to_string(),
             (0, n) => format!("{n} not checked yet."),
@@ -614,17 +652,25 @@ fn list(s: &Arc<Shared>, config: &Config, q: &Fields, open: Option<Open>) -> Res
     let show = q.get("show").map(String::as_str).unwrap_or("all");
     let is = |r: &Row, key: &str| match key {
         "bad" => r.status.needs_change(),
-        "other" => r.kind != "Default",
+        "other" => !r.left_out && r.kind != "Default",
+        "excluded" => r.left_out,
         _ => true,
     };
-    let filters = [("all", "All"), ("bad", "Needs a change"), ("other", "Other role")]
-        .map(|(key, label)| Filter {
-            key,
-            label,
-            count: rows.iter().filter(|r| is(r, key)).count(),
-            on: show == key,
-        })
-        .into();
+    let filters = [
+        ("all", "All"),
+        ("bad", "Needs a change"),
+        ("other", "Other role"),
+        ("excluded", "Not read"),
+    ]
+    .into_iter()
+    .filter(|(key, _)| *key != "excluded" || !left_out.is_empty())
+    .map(|(key, label)| Filter {
+        key,
+        label,
+        count: rows.iter().filter(|r| is(r, key)).count(),
+        on: show == key,
+    })
+    .collect();
     let search = q.get("q").map(|q| q.trim().to_string()).unwrap_or_default();
     let found = search.to_lowercase();
     rows.retain(|r| {
@@ -660,7 +706,9 @@ fn list(s: &Arc<Shared>, config: &Config, q: &Fields, open: Option<Open>) -> Res
         check_text,
         checking,
         no_bill: config.cur.is_none(),
-        no_listing: config.organization.is_some() && total <= 1 + config.accounts.len(),
+        no_listing: config.organization.is_some()
+            && total <= 1 + config.accounts.len()
+            && left_out.values().all(Option::is_none),
         shared,
         rows,
         filters,
@@ -1219,12 +1267,20 @@ fn checklist(s: &Shared, config: &Config, company: &str, sends: bool) -> Vec<Lin
         });
     }
     out.push(match &config.cur {
-        Some(_) => line(
-            "Bill",
-            "",
-            "Once a day",
-            &format!("Read at {:02} UTC.", config.run.daily_hour),
-        ),
+        Some(_) => {
+            // `run --every` wins over the file.
+            let mut run = config.run.clone();
+            if let Some(r) = &s.run {
+                run.every_hours = lock(r).every_hours;
+            }
+            let from = run.daily_from();
+            line(
+                "Bill",
+                "",
+                "Once a day",
+                &format!("Read by the first run from {from:02}:00 UTC on."),
+            )
+        }
         None => line("Bill", "", "Not set up", "Costs are missing without it."),
     });
     out

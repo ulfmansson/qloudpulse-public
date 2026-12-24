@@ -344,7 +344,7 @@ A bundle is plain text, so `tar -xzf` and `jq` work on it:
 
 ## The bill
 
-With `[cur]` set, the run at `daily_hour` also reads the bill: the same Athena SQL qloudpulse runs, over your CUR 2.0
+With `[cur]` set, `run` also reads the bill [once a day](#the-daily-part): the same Athena SQL qloudpulse runs, over your CUR 2.0
 table in the payer account, for the previous and the current month (`periods_back`). Only the query results are
 recorded, never the CUR files: about one row per day, account, product, resource and usage type.
 
@@ -354,10 +354,20 @@ The role needs the following besides what `policy` prints. `run` checks all but 
 - Glue `GetDatabase` and `GetTable` on the database and table (`policy` prints these),
 - read on the CUR export bucket, and write on the workgroup's results location.
 
+You may name your own workgroup, database and table (`workgroup`, `database`, `table`; `qloudpulse-cost`,
+`qloudpulse_cur` and `cur2` when left out). AWS is asked with your names, and the raw snapshot keeps them. The bundle
+does not: qloudpulse's replay asks for the bill under the standard names and matches the whole request, so `pack`
+writes every request of the bill, and the query, workgroup and database each answer repeats, as if yours were the
+standard ones. Where an answer has other text (why a query failed, where its result is) and in the bill's line of
+the manifest's `failures`, the workgroup's and the database's name are replaced wherever they stand alone, and the
+table's where it follows the database's (`database.table`). A table's name by itself stays, and so does a results
+bucket named after any of them. The rows are never touched. A bill under the standard names is packed exactly as it
+was read.
+
 `scope_tag_keys` must be the scope tag keys you set in qloudpulse: they are columns in the query, and qloudpulse's
 replay matches the query text. The bill's tag columns (`Name`, the EKS cluster tags and your scope keys) follow your
-tag rules like tags anywhere else; a dropped value is left empty. Use `collect --daily` to read the bill outside the
-daily hour.
+tag rules like tags anywhere else; a dropped value is left empty. Use `collect --daily` to read the bill at any
+time, into a raw snapshot: `collect` alone reads it in the hour `daily_hour` only.
 
 ## Forecast and carbon
 
@@ -382,6 +392,21 @@ action:
 `[identifiers]` pseudonymizes account IDs and resource IDs while keeping their format: an account ID becomes another
 12-digit number, `i-0abc…` becomes `i-` and as many other hex digits. The same ID gets the same pseudonym everywhere,
 inside ARNs and requests too, so the bill and the inventory still join. Both are kept by default.
+
+Email addresses in the ARNs of users, roles and their sessions are pseudonymized by default, wherever the ARN is. The
+bill names them in its resource ids: whoever signs in through IAM Identity Center has a session named by their address,
+as in `arn:aws:sts::111122223333:assumed-role/AWSReservedSSO_…/jane@corp.example`. Only the address is replaced, by the
+`p_…` that the `pseudonymize` action gives the same value in a tag, so it is the same in every bundle. The manifest
+counts them under `redaction.fields`. An address anywhere else is left to your rules, and stops `pack`. To send the
+addresses in ARNs as they are, also when `[scan]` already allows them, keep them here and allow them there:
+
+```toml
+[identifiers]
+arn_emails = "keep"
+
+[scan]
+allow = ["email"]   # or allow_values, for some addresses only
+```
 
 `[[fields]]` rules apply the same actions to any field, matched by the end of its path. The client refuses rules
 for fields qloudpulse prices from, such as instance type, size or engine. When a rule changes a value, for example a
@@ -433,10 +458,14 @@ qloudpulse-collect view-token
   shows up in `git status`, whichever repository a config puts them in. When `init`, `rotate-key` or
   `view-token --create` writes the key or the view token inside a git repository, it says so: check that the
   repository ignores the file, since whoever has the key can reverse every pseudonym.
-- **Scan before packing.** What would leave is scanned, after your rules, for AWS keys, private keys, tokens,
-  passwords and email addresses. `pack` stops while any is left, naming the kind, the count and a masked sample,
-  until a rule redacts it, `[scan] allow` lets it through, or you pass `--allow-findings`. Public IP addresses are
-  reported but never block. In `run`, a stopped pack keeps its raw snapshot so you can look.
+- **Scan before packing.** What would leave is scanned, after your rules, for AWS keys and session tokens, private
+  keys, other tokens, passwords and email addresses. `pack` stops while any is left, naming the kind, the count and a
+  masked sample, until a rule redacts it, `[scan] allow` lets it through, or you pass `--allow-findings`. Public IP
+  addresses are reported but never block. A Secrets Manager secret's ARN is its name and not a finding. In `run`, a
+  stopped pack keeps its raw snapshot so you can look.
+- **No credentials on disk.** Some AWS error answers repeat the request they refuse, with the role's access key and
+  session token in it. Those are taken out before the answer is recorded, so the raw snapshot does not hold them
+  either. The error's code and message stay.
 - **Environment before redaction** (`[environment]`): adds the tag `qloudpulse:environment` from a tag you name, or
   from rules on the `Name` tag, before any rule runs. It is always kept, so `Name` can be pseudonymized and costs
   still group by environment.
@@ -464,7 +493,9 @@ qloudpulse-collect run
 `run` collects when it starts and then at 5 past each hour, packs, deletes the raw snapshot, delivers, and deletes
 each bundle once every delivery target has it (`[run] delete_delivered = false` keeps the newest `keep_bundles`
 instead). It never deletes a bundle a delivery target is still missing; a failed delivery is retried at the next run.
-Use `run --once` for cron, a systemd timer or a Kubernetes CronJob.
+Use `run --once` for cron, a systemd timer or a Kubernetes CronJob. With `[deliver.qloudpulse]` the Collection page in
+qloudpulse shows when `run` runs next, and a `run --once` as a single run with no next run of its own:
+[When it runs next, on qloudpulse](#when-it-runs-next-on-qloudpulse).
 
 - **Before the first cycle** it checks the access a whole run depends on, and ends with status 1 when AWS refuses it:
   see [Checked at the start](#checked-at-the-start).
@@ -475,12 +506,28 @@ Use `run --once` for cron, a systemd timer or a Kubernetes CronJob.
   and has been delivered and deleted since (`output_dir/.last-packed` names it), as after a restart within the hour,
   `run` collects nothing and only delivers what is still owed. With `--every 6h` the cycle at the start is the only
   one off the 6-hour grid.
+- **On a laptop that sleeps**, a cycle that came due meanwhile starts within a minute after it wakes. It collects the
+  last full hour before that; the hours slept through are not made up for.
+- **The bill and what goes with it are read once a day**, also when the machine slept at that hour: see
+  [The daily part](#the-daily-part).
 - **Accounts and regions are read side by side.** `[run] parallel` (default 8, at most 64) pairs of an account and a
   region are read at the same time, each one's collectors in qloudpulse's order, and ECS for every pair after all the
-  inventory. The bundle is the same as a serial run's; `parallel = 1` reads them one by one. Raise it for an
+  inventory. The daily inventory of the resources on the bill reads that many accounts at the same time, each one's
+  regions in turn. The bill itself is always read page by page, since each page says where the next one starts. The
+  bundle has the same answers as a serial run's; `parallel = 1` reads them one by one. Raise it for an
   organization with many accounts; lower it when the log shows AWS throttling the calls, which are retried.
+- **A run may take longer than an hour**, as a daily one with a large bill can. AWS gives a role's session an hour, so
+  the client assumes each role again five minutes before its session ends, the hub before its members, and reads your
+  own credentials anew for it. The roles need no longer session. When one cannot be assumed again, such as after your
+  SSO sign-in ended, the log says `credentials not renewed` or that the sign-in has expired, the run keeps what it has
+  read, and [What to change in AWS](#what-to-change-in-aws) applies. Session keys you set in the environment cannot be
+  renewed: once they end, no role can be assumed again.
 - **It keeps its AWS setup the same as on the web**, before each cycle:
   [One AWS setup, here and on the web](#one-aws-setup-here-and-on-the-web).
+- **What could not be read is in the manifest's `failures`**, in the log and in Run history. The daily inventory goes on
+  past a call that fails, and gives one line for each account and error with how many calls it stopped, such as
+  `111122223333 infra: 220 calls failed: ExpiredToken`. A resource that is gone and a setting that does not exist are
+  not failures, and refused access is in [What to change in AWS](#what-to-change-in-aws).
 - **It checks `[[accounts]]` against a qloudpulse without that sync.** With `[deliver.qloudpulse]`, `run` then asks
   which accounts qloudpulse feeds from this source's bundles (`GET /v1/collection-sources/<source id>`, with the
   upload token; the answer is `{"sourceId": …, "accounts": [{"accountId": …, "name": …}]}`). When an admin has moved bundles to an
@@ -492,6 +539,29 @@ Use `run --once` for cron, a systemd timer or a Kubernetes CronJob.
   added by bundle while every fed one is read, a source that feeds nothing yet, `[organization]`, a config that reads
   its credentials' own account, and a qloudpulse that does not answer (404 from one built before the check) are not
   asked about, and nothing here ever stops the run.
+
+### The daily part
+
+The bill, the inventory of the resources on it, the forecast, carbon and the 90-day spot price history are read once
+a UTC day, by the first cycle that starts at `[run] daily_hour` (UTC, default 0) or after it. A laptop that was asleep
+at that hour reads them in its first cycle after it wakes. When `every_hours` starts no cycle that late, the day's last
+one reads them: with `every_hours = 6` and `daily_hour = 20` that is the cycle at 18:05. `output_dir/.last-daily` holds
+the day and whether it is done.
+
+- **A day is done once a cycle has got through the daily part and kept what AWS answered, whatever AWS refused.** Each
+  try of the bill may cost an Athena query, so a bill that AWS refuses, or a connection that drops on the way, is tried
+  again the next day. The bill then covers the missed day too, as it always holds this month and the one before.
+- **It is not done when the cycle could read no account at all**, as without a network or with an expired sign-in. No
+  query was started, so the next cycle tries again.
+- **A client that is killed in the middle** tries again as it starts, at most three times a day. Then the log says
+  `daily part given up until tomorrow`.
+- **The first start** reads the daily part at once when `daily_hour` has passed, and waits for it when it has not. A day
+  that ended without a daily part is not made up for before the next `daily_hour`.
+- **To read it again the same day**, such as after you changed a role, delete `output_dir/.last-daily`: the next cycle
+  that collects reads it, at the price of the query.
+- **`run --once` needs `output_dir` to last** to know what the day has had. With nothing there from an earlier run, as in
+  a CronJob whose pod has no volume, it reads the daily part only in the hour `daily_hour`: it would pay for the bill
+  every hour otherwise. `run` in a pod without a volume reads it again each time the pod is replaced.
 
 ### One AWS setup, here and on the web
 
@@ -512,8 +582,9 @@ bundles go.** Only these settings are sent and taken:
 | The bill's role | `[cur] role_arn` |
 
 `[identifiers]`, `[tags]`, `[fields]`, `[scan]`, `[encrypt]`, `[deliver]`, `[run]`, the key and the tokens are never
-sent, and an answer that holds any other setting, or a value that is not an account id or a role in that very account,
-is not used at all.
+sent by the sync, and an answer that holds any other setting, or a value that is not an account id or a role in that very
+account, is not used at all. Of `[run]`, only how many hours apart `run` runs and when it runs next go to qloudpulse,
+after each run and apart from the sync: [When it runs next, on qloudpulse](#when-it-runs-next-on-qloudpulse).
 
 - **When**: as `run` starts, before each later cycle, and when you save in the UI. The client always makes the
   connection (`POST /v1/collect-source-setup`, with the upload token); qloudpulse never connects to it. A config that
@@ -587,12 +658,14 @@ What to change: https://app.qloudpulse.com/account/offline?company=acme&source=m
   that AWS refuses end it, such as the role of any other account, in `[[accounts]]` or the organization, the forecast, or a call in one service: a run warns, goes on, and [reports it](#what-to-change-in-aws).
 - **Once started it never ends for this.** When one of the same things fails in a later cycle, the client goes on
   with what it can still read, and the cycle is marked: `cycle incomplete` in the log, at level `error`, with what is
-  missing, or `cycle failed` when nothing could be read. In the UI it is red in the status strip and in Run history.
+  missing, or `cycle failed` when nothing could be read. A management account read only in part, since its role could
+  not be assumed again, counts as missing. In the UI it is red in the status strip and in Run history.
   The bill is tried once a day, so the strip keeps saying that it was not read until a daily run reads it.
 - **`run --once` is not checked first**: it is a cycle of its own each time, and should send what it can read. It ends
   with status 1 when the cycle failed, and also when the bundle was packed and delivered without the organization's
   listing, the management account or the bill, which it names. Keep a CronJob from running it again for that
-  (`backoffLimit: 0`): each try reads everything anew, the bill included.
+  (`backoffLimit: 0`): each try reads everything anew, and the bill too when the pod has no volume. qloudpulse's
+  Collection page shows it as a single run with no next run of its own: what starts it again is not known to it.
 
 ### What to change in AWS
 
@@ -613,13 +686,39 @@ What to change: https://app.qloudpulse.com/account/offline?company=acme&source=m
   is sent as the account's root.
 - **When**: after every run, a failed one included, and before the first bundle is approved (`hold_first`). Each list
   replaces the source's last one, so an empty one says that nothing is missing. A run that failed for another reason,
-  such as no network, sends none.
+  such as no network, sends none. The same run also says when it runs next:
+  [When it runs next, on qloudpulse](#when-it-runs-next-on-qloudpulse).
 - **The bill, the forecast and carbon are read once a day.** What they lacked stays on the list until the next daily
   run, or until the config changes (`output_dir/.access-daily.json` keeps it). Every other hour checks the rest again.
 - **Who sends none**: a config without `[deliver.qloudpulse]`, one with `account_ids = "pseudonymize"` (roles and
   accounts would give the ids away), the build that cannot contact qloudpulse, and `collect` and the UI's sample, which
   only read. A qloudpulse without the page, or any refusal, is logged with `QLOUDPULSE_COLLECT_LOG=debug`: the run goes
   on as it was.
+
+### When it runs next, on qloudpulse
+
+With `[deliver.qloudpulse]`, `run` tells qloudpulse after each cycle when the next one starts. The **Collection** page
+in qloudpulse then says that this source's data comes from your collector, and when it runs next.
+
+- **What is sent** is a `POST /v1/collect-source-schedule` with the provider, the source, the start of the next cycle
+  in UTC, to the second (the time of the log's `waiting next=` line and of the local UI's next run), and how many hours
+  apart it runs (`[run] every_hours`, or `--every`, which wins). Nothing else of `[run]`, and no account, so it is sent
+  with `account_ids = "pseudonymize"` too:
+
+  ```json
+  {"provider": "aws", "sourceId": "main", "nextRun": "2026-12-23T11:05:00Z", "everyHours": 1}
+  ```
+
+- **When**: after every cycle of `run` and `run --ui`, a failed one included, and one that found the hour collected
+  already. Not when the client stops, which stays as fast as it was: the page says by itself when a collector is
+  overdue.
+- **`run --once` schedules no run itself.** Whatever starts it again (cron, a systemd timer, a CronJob) is not known to
+  it, so it sends `"nextRun": null` and `"everyHours": null`, and the page shows its last run as a single run with no
+  next run of its own.
+- **Who sends none**: a config without `[deliver.qloudpulse]` or a token for it, the build that cannot contact
+  qloudpulse, and `collect`, `pack`, `deliver`, `upload`, `approve`, `check` and `ui`, which do not both collect and
+  deliver. A qloudpulse without the route answers 404; that and any other refusal are logged with
+  `QLOUDPULSE_COLLECT_LOG=debug`, never retried, and the run goes on as it was.
 
 ## The local UI
 
@@ -689,6 +788,11 @@ The `?` beside a field says what it is, where to find the value, and gives an ex
 Once it is set up, the page is a list of accounts: the role of each, whether it works, and when it was last read. Those
 that need a change come first. **Check all roles** tries them without collecting anything.
 
+The accounts that `[organization] exclude` leaves out are on the list too, last and as **Not read**, so every account of
+the organization is on the page. The line under the heading counts both, such as "6 accounts read, 8 not read", and the
+**Not read** filter shows them alone. To read one, take its id out of `exclude` in the config file. An account that
+`exclude` names and `[[accounts]]` lists is read, through its role there.
+
 | Role status | What it means |
 |---|---|
 | Works | The role can be used, and no read was refused |
@@ -697,6 +801,7 @@ that need a change come first. **Check all roles** tries them without collecting
 | No role | The bill's account is not read and the bill has no role of its own. Give it one |
 | No answer from AWS | AWS did not say, such as without a network |
 | Not checked yet | Nothing is known of this role, such as after it changed |
+| Not read | `exclude` names the account, so no role is tried in it. It says so when the organization has no active account with that id, such as a closed one or a mistyped id |
 
 A check assumes each role and calls nothing else through it, so missing reads show after a run. The statuses are in
 `.roles.json` in the output directory, with the accounts' names, and stay on this machine.
@@ -989,22 +1094,27 @@ there, so every run checks the same bytes:
 echo "<sha256 from SHA256SUMS>  qloudpulse-collect-$VERSION-$TARGET.tar.gz" | sha256sum -c -
 ```
 
-**3. Or build it yourself from the tag, and get the same bytes.** The builds are
+**3. Or build it yourself from the tag, and get the same bytes, for Linux and Windows.** Those builds are
 [reproducible](https://reproducible-builds.org): built again from the release's tag, with the images and the Rust that
 `release.sh` pins, a binary comes out byte for byte the one the release holds. Nothing in it depends on when or where
 it was built: no timestamps (the PE header has none, and archives carry the commit's time), and no paths of the
-machine. The release workflow itself builds every target twice, on two runners, and signs and publishes nothing unless
-the two agree. To check a release yourself, from a clone, with Docker for the Linux and Windows targets:
+machine. The release workflow itself builds every target twice, macOS too, on two runners, and signs and publishes
+nothing unless the two agree. To check a release yourself, from a clone, with Docker for the Linux and Windows targets:
 
 ```bash
 git switch --detach "qloudpulse-collect-$VERSION"
 cli/collect/release.sh --reproduce --targets x86_64-unknown-linux-musl
 ```
 
-It builds the target as the release workflow does and compares the binary with the release's `SHA256SUMS`. Two inputs are not pinned by digest. The Linux builds install Alpine's
+It builds the target as the release workflow does and compares the binary with the release's `SHA256SUMS`. One input is not pinned by digest. The Linux builds install Alpine's
 `musl-dev` when they run, as Alpine keeps only the newest build of a package; the version a build used is printed
-beside it. And a macOS binary is linked by the Mac's own Xcode tools, so it matches only on a Mac with the Xcode of
-GitHub's `macos-15` image.
+beside it.
+
+A macOS binary is not reproducible in that sense. It is compiled and linked by the Mac's own Xcode tools, and the
+folder it is built in can change it too: measured with `qloudpulse-api-cli` on one Mac, the same commit built twice in
+the same folder with the same Xcode gave the same bytes, and different ones in another folder. The two runners of a
+release share both; your Mac most likely does not, so do not expect `--reproduce` to match there. Check a macOS
+download by its provenance instead.
 
 To build one for yourself instead, with Rust 1.91.1 or later (`--locked` builds exactly the crate versions, with their
 checksums, in the tag's `Cargo.lock`; its `--version` names no commit):
@@ -1118,6 +1228,13 @@ The same workflow checks the chart on every pull request and weekly, including t
 pinned digest for its tag.
 
 The workflow also builds every target, without signing or publishing, on each pull request that changes `cli/collect/` or `cli/stack/`.
+On a pull request it builds `aarch64-apple-darwin` once, not twice, as GitHub runs few macOS jobs at a time; to build
+it twice and compare before a release, on a Mac with Apple silicon:
+
+```bash
+cli/collect/release.sh --skip-tests --targets aarch64-apple-darwin --twice
+```
+
 Every action in it is pinned by commit, and every build image (in `release.sh`) by digest.
 
 `release.sh` without `--publish` builds every target here and packs the same files, for trying a build; nothing leaves

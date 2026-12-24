@@ -15,7 +15,8 @@
 
 use super::Run;
 use super::cur::BillRow;
-use crate::aws::caller::{Account, AwsError};
+use crate::access::REFUSED;
+use crate::aws::caller::{Account, AwsError, FailedCall};
 use crate::body::Body;
 use crate::log;
 use anyhow::Result;
@@ -60,8 +61,9 @@ pub struct Billed {
 }
 
 /// The resources billed in the 7 days to `today` (`billedResources`): per resource the costliest real region
-/// (global only when there is no other), the costliest product; ordered by account and resource id.
-pub fn billed_resources(rows: &[BillRow], today: &str, account: &str) -> Vec<Billed> {
+/// (global only when there is no other), the costliest product; ordered by account and resource id, as `packed` gives
+/// it (see [`collect`]).
+pub fn billed_resources(rows: &[BillRow], today: &str, account: &str, packed: &dyn Fn(&str) -> String) -> Vec<Billed> {
     let from = days_before(today, 7);
     let mut by: BTreeMap<String, Vec<&BillRow>> = BTreeMap::new();
     for r in rows {
@@ -74,7 +76,8 @@ pub fn billed_resources(rows: &[BillRow], today: &str, account: &str) -> Vec<Bil
             by.entry(r.resource_id.clone()).or_default().push(r);
         }
     }
-    by.into_iter()
+    let mut billed: Vec<Billed> = by
+        .into_iter()
         .map(|(resource_id, rs)| {
             let region_of = |r: &BillRow| {
                 if r.region.is_empty() || r.region == GLOBAL {
@@ -98,7 +101,9 @@ pub fn billed_resources(rows: &[BillRow], today: &str, account: &str) -> Vec<Bil
                 resource_id,
             }
         })
-        .collect()
+        .collect();
+    billed.sort_by_cached_key(|b| packed(&b.resource_id));
+    billed
 }
 
 fn region_re() -> &'static Regex {
@@ -249,6 +254,9 @@ fn network(run: &Run, account: &Account, region: &str) -> bool {
     ok
 }
 
+/// How the tagging API refuses a batch that holds an ARN it does not know.
+const INVALID_ARN: &[&str] = &["InvalidParameterException", "ValidationException"];
+
 /// Tags of `arns`, 100 a call; a batch the API refuses as invalid is halved until the bad ARN is alone.
 fn tags(run: &Run, account: &Account, home: &str, arns: &[String]) {
     fn read(run: &Run, account: &Account, home: &str, batch: &[String]) {
@@ -263,7 +271,7 @@ fn tags(run: &Run, account: &Account, home: &str, arns: &[String]) {
             Err(e)
                 if batch.len() > 1
                     && e.downcast_ref::<AwsError>()
-                        .is_some_and(|a| a.code == "InvalidParameterException" || a.code == "ValidationException") =>
+                        .is_some_and(|a| INVALID_ARN.contains(&a.code.as_str())) =>
             {
                 let half = batch.len().div_ceil(2);
                 read(run, account, home, &batch[..half]);
@@ -353,7 +361,12 @@ fn listing_describers(run: &Run, account: &Account, region: &str) {
         if let Err(e) = f(run, account, region) {
             log::warn(
                 "infra describer stopped",
-                &[("describer", name.into()), ("error", e.to_string())],
+                &[
+                    ("account", account.id.clone()),
+                    ("region", region.to_string()),
+                    ("describer", name.into()),
+                    ("error", e.to_string()),
+                ],
             );
         }
     }
@@ -456,6 +469,9 @@ fn public_images(run: &Run, account: &Account, region: &str) {
     }
 }
 
+/// How S3 refuses every call for a bucket AWS has closed.
+const ALL_ACCESS_DISABLED: &str = "AllAccessDisabled";
+
 /// Buckets' public access, once per account (`readBucketAccess`).
 fn buckets(run: &Run, account: &Account) {
     let _ = call(
@@ -487,17 +503,11 @@ fn buckets(run: &Run, account: &Account) {
             by_region.entry(region.to_string()).or_default().push(name.to_string());
         }
     }
-    const REFUSED: &[&str] = &["AccessDenied", "AccessDeniedException", "AllAccessDisabled"];
     for (region, names) in by_region {
         for name in names {
             for op in ["GetBucketPolicyStatus", "GetBucketAcl", "GetPublicAccessBlock"] {
                 match call(run, account, &region, "s3", op, json!({"Bucket": name})) {
-                    Err(e)
-                        if e.downcast_ref::<AwsError>()
-                            .is_some_and(|a| REFUSED.contains(&a.code.as_str())) =>
-                    {
-                        break;
-                    }
+                    Err(e) if is_code(&e, &["AccessDenied", "AccessDeniedException", ALL_ACCESS_DISABLED]) => break,
                     _ => {}
                 }
             }
@@ -1033,13 +1043,63 @@ fn repositories(run: &Run, account: &Account, region: &str, names: &[String]) {
     }
 }
 
-/// One account's infra reads, given the bill's rows. Nothing when the bill shows no region in use.
-pub fn collect(run: &Run, account: &Account, rows: &[BillRow], today: &str) -> Result<()> {
+/// Whether a failed call is an answer the reads go on from, not something lost: a resource gone since the bill, a
+/// setting that does not exist, an ARN without tags to read, or access refused, which [`crate::access`] reports.
+fn expected(call: &FailedCall) -> bool {
+    let Some(code) = call.code.as_deref() else {
+        return false;
+    };
+    REFUSED.contains(&code)
+        || code == ALL_ACCESS_DISABLED
+        || code.starts_with("NoSuch")
+        || code.contains("NotFound")
+        || (call.service == "tagging" && INVALID_ARN.contains(&code))
+}
+
+/// One line for each way the calls as `account` failed, with how many did, leaving out the expected ones.
+fn failures(account: &str, failed: &[FailedCall]) -> Vec<String> {
+    let mut by_code: BTreeMap<&str, usize> = BTreeMap::new();
+    for call in failed.iter().filter(|c| !expected(c)) {
+        *by_code
+            .entry(call.code.as_deref().unwrap_or("no answer from AWS"))
+            .or_default() += 1;
+    }
+    by_code
+        .into_iter()
+        .map(|(code, n)| {
+            let calls = if n == 1 { "call" } else { "calls" };
+            format!("{account} infra: {n} {calls} failed: {code}")
+        })
+        .collect()
+}
+
+/// One account's infra reads, given the bill's rows. Nothing when the bill shows no region in use. The reads go on
+/// past a call that fails, so what failed is returned, as [`failures`] puts it.
+///
+/// `packed`: a resource id as the bundle will have it. qloudpulse plans these calls again from the bill in the bundle,
+/// and a batch of ARNs is one request: it finds that request only when both put the resources in the same order.
+pub fn collect(
+    run: &Run,
+    account: &Account,
+    rows: &[BillRow],
+    today: &str,
+    packed: &dyn Fn(&str) -> String,
+) -> Vec<String> {
+    let mark = run.caller.failed();
+    read(run, account, rows, today, packed);
+    let lines = failures(&account.id, &run.caller.failed_since(mark, &account.id));
+    for line in &lines {
+        log::warn("inventory incomplete", &[("error", line.clone())]);
+    }
+    lines
+}
+
+fn read(run: &Run, account: &Account, rows: &[BillRow], today: &str, packed: &dyn Fn(&str) -> String) {
     let regions = regions_in_use(rows, today, &account.id);
     if regions.is_empty() {
-        return Ok(());
+        return;
     }
-    let billed = billed_resources(rows, today, &account.id);
+    let billed = billed_resources(rows, today, &account.id, packed);
     let distributions = call(
         run,
         account,
@@ -1089,7 +1149,6 @@ pub fn collect(run: &Run, account: &Account, rows: &[BillRow], today: &str) -> R
         }
     }
     buckets(run, account);
-    Ok(())
 }
 
 #[cfg(test)]
@@ -1168,7 +1227,7 @@ mod tests {
         };
         let account = Account {
             id: "111122223333".into(),
-            credentials: Credentials::new("A", "s", None, None, "t"),
+            credentials: Credentials::new("A", "s", None, None, "t").into(),
         };
         let rows = vec![
             row("2026-11-20", "i-0abc", "eu-west-1", "AmazonEC2", 3.0),
@@ -1188,7 +1247,7 @@ mod tests {
                 2.0,
             ),
         ];
-        collect(&run, &account, &rows, "2026-11-21").unwrap();
+        assert!(collect(&run, &account, &rows, "2026-11-21", &str::to_string).is_empty());
         let seen = quiet.0.lock().unwrap().clone();
         let has = |host: &str, what: &str| seen.iter().any(|s| s.starts_with(host) && s.contains(what));
         assert!(has("cloudfront.amazonaws.com", "distribution"));
@@ -1224,6 +1283,39 @@ mod tests {
         assert!(
             has("my-bucket.s3.us-east-1", "lifecycle"),
             "a billed bucket's settings, in its part's API region"
+        );
+    }
+
+    #[test]
+    fn what_failed_is_counted_by_error_and_what_was_expected_is_not() {
+        let call = |service: &str, code: Option<&str>| FailedCall {
+            account: "111122223333".into(),
+            service: service.into(),
+            operation: "x".into(),
+            code: code.map(str::to_string),
+        };
+        let failed = [
+            call("ec2", Some("ExpiredToken")),
+            call("rds", Some("ExpiredToken")),
+            call("mq", None),
+            call("s3", Some("SlowDown")),
+            // A batch of ARNs the tagging API refuses is halved; elsewhere the same code is a call lost.
+            call("tagging", Some("InvalidParameterException")),
+            call("dynamodb", Some("ValidationException")),
+            call("s3", Some("NoSuchLifecycleConfiguration")),
+            call("s3", Some("AllAccessDisabled")),
+            call("ecr", Some("LifecyclePolicyNotFoundException")),
+            call("elbv2", Some("LoadBalancerNotFound")),
+            call("ec2", Some("UnauthorizedOperation")),
+        ];
+        assert_eq!(
+            failures("111122223333", &failed),
+            [
+                "111122223333 infra: 2 calls failed: ExpiredToken",
+                "111122223333 infra: 1 call failed: SlowDown",
+                "111122223333 infra: 1 call failed: ValidationException",
+                "111122223333 infra: 1 call failed: no answer from AWS",
+            ]
         );
     }
 
@@ -1279,7 +1371,7 @@ mod tests {
             ),
         ];
         assert_eq!(regions_in_use(&rows, "2026-11-21", "111122223333"), ["eu-west-1"]);
-        let billed = billed_resources(&rows, "2026-11-21", "111122223333");
+        let billed = billed_resources(&rows, "2026-11-21", "111122223333", &str::to_string);
         let ids: Vec<&str> = billed.iter().map(|b| b.resource_id.as_str()).collect();
         assert_eq!(
             ids,

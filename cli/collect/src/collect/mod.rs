@@ -12,6 +12,7 @@ pub mod infra;
 
 use crate::aws::Caller;
 use crate::aws::caller::{Account, AwsError};
+use crate::aws::session::Session;
 use crate::body::Body;
 use crate::log;
 use crate::run::Phase;
@@ -27,7 +28,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 pub struct Outcome {
     pub accounts: Vec<String>,
     pub regions: Vec<String>,
-    /// `account region collector: error`, for each collector that stopped early.
+    /// `account region collector: error`, for each collector that stopped early, and `account infra: n calls failed:
+    /// code` for the daily inventory, whose collectors go on.
     pub failures: Vec<String>,
     /// What the bill queries read, when this run read the bill.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -82,7 +84,8 @@ pub struct Run<'a> {
     pub spot_history: bool,
     /// Told before each account and region is read (the local UI shows it).
     pub progress: Option<&'a (dyn Fn(Phase) + Send + Sync)>,
-    /// How many account and region pairs are read at the same time (`[run] parallel`); 1 reads them one by one.
+    /// How many account and region pairs are read at the same time (`[run] parallel`), or accounts where a part reads
+    /// each as a whole; 1 reads them one by one.
     pub parallel: usize,
     /// The organization's accounts' names by ID, for the log alone: an [`Outcome`] goes in the manifest, so it has IDs
     /// only. Empty without an organization, and when account IDs are pseudonymized.
@@ -164,32 +167,40 @@ impl Run<'_> {
     where
         F: Fn(usize, usize) -> Vec<String> + Sync,
     {
-        let cells = accounts.len() * regions.len();
-        let workers = self.parallel.clamp(1, cells.max(1));
+        self.side_by_side(accounts.len() * regions.len(), |i| {
+            cell(i / regions.len(), i % regions.len())
+        })
+    }
+
+    /// Runs `job` for each number below `count`, `self.parallel` at a time, and returns what each gave in their order,
+    /// whatever order they finished in.
+    pub fn side_by_side<F>(&self, count: usize, job: F) -> Vec<String>
+    where
+        F: Fn(usize) -> Vec<String> + Sync,
+    {
+        let workers = self.parallel.clamp(1, count.max(1));
         if workers == 1 {
-            return (0..cells)
-                .flat_map(|i| cell(i / regions.len(), i % regions.len()))
-                .collect();
+            return (0..count).flat_map(job).collect();
         }
         let next = AtomicUsize::new(0);
-        let results: Vec<Mutex<Vec<String>>> = (0..cells).map(|_| Mutex::new(Vec::new())).collect();
+        let results: Vec<Mutex<Vec<String>>> = (0..count).map(|_| Mutex::new(Vec::new())).collect();
         std::thread::scope(|scope| {
             for _ in 0..workers {
                 scope.spawn(|| {
                     loop {
                         let i = next.fetch_add(1, Ordering::Relaxed);
-                        if i >= cells {
+                        if i >= count {
                             break;
                         }
-                        let got = cell(i / regions.len(), i % regions.len());
-                        *results[i].lock().expect("no thread panicked holding a cell's result") = got;
+                        let got = job(i);
+                        *results[i].lock().expect("no thread panicked holding a result") = got;
                     }
                 });
             }
         });
         results
             .into_iter()
-            .flat_map(|r| r.into_inner().expect("no thread panicked holding a cell's result"))
+            .flat_map(|r| r.into_inner().expect("no thread panicked holding a result"))
             .collect()
     }
 
@@ -229,21 +240,12 @@ impl Run<'_> {
 }
 
 /// The client's own planning: the account its credentials belong to. Never replayed, so recorded as `client`.
-pub fn caller_account(
-    caller: &Caller,
-    credentials: &aws_credential_types::Credentials,
-    region: &str,
-) -> Result<String> {
+pub fn caller_account(caller: &Caller, credentials: &Session, region: &str) -> Result<String> {
     caller_identity(caller, credentials, region, "Account")
 }
 
 /// One field of `GetCallerIdentity`'s answer: `Account` or `Arn`.
-pub fn caller_identity(
-    caller: &Caller,
-    credentials: &aws_credential_types::Credentials,
-    region: &str,
-    field: &str,
-) -> Result<String> {
+pub fn caller_identity(caller: &Caller, credentials: &Session, region: &str, field: &str) -> Result<String> {
     let probe = Account {
         id: "self".into(),
         credentials: credentials.clone(),
@@ -354,7 +356,7 @@ mod tests {
         (0..n)
             .map(|i| Account {
                 id: format!("{i}"),
-                credentials: Credentials::new("A", "s", None, None, "t"),
+                credentials: Credentials::new("A", "s", None, None, "t").into(),
             })
             .collect()
     }

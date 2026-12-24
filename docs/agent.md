@@ -16,18 +16,20 @@ in [Profiles for Cost by code](#profiles-for-cost-by-code).
   private API endpoint works too.
 - Kubelets whose serving certificate the cluster CA signed, as on EKS and GKE. For other clusters see
   [The kubelet's certificate](#the-kubelets-certificate).
+- A Linux node for the pod. From chart 0.4.0 on the pod selects one itself, with `kubernetes.io/os: linux` in its node
+  selector, so on a cluster that also has Windows nodes it never lands on one.
 
 ## Install with Helm
 
 Download the chart of a release, [check it](#verify-what-you-install), and install it from the file. These commands
-are for release 0.3.0. Releases from 0.2.0 on can be checked.
+are for release 0.5.0. Releases from 0.2.0 on can be checked.
 
 ```bash
-curl -fsSLO https://github.com/ulfmansson/qloudpulse-public/releases/download/qloudpulse-agent-0.3.0/qloudpulse-agent-0.3.0.tgz
+curl -fsSLO https://github.com/ulfmansson/qloudpulse-public/releases/download/qloudpulse-agent-0.5.0/qloudpulse-agent-0.5.0.tgz
 ```
 
 ```bash
-helm upgrade --install qloudpulse-agent qloudpulse-agent-0.3.0.tgz \
+helm upgrade --install qloudpulse-agent qloudpulse-agent-0.5.0.tgz \
   --namespace qloudpulse --create-namespace \
   --set clusterName=<eks-cluster-name> \
   --set endpoint=<address-from-qloudpulse> \
@@ -39,12 +41,16 @@ committed sooner or later. To keep it out of all three, create the Secret yourse
 [the commands below](#the-token-in-a-secret-you-create) after `kubectl create namespace qloudpulse`, and pass
 `--set existingSecret=qloudpulse-agent` in place of `--set token`.
 
+To upgrade, run the same command with the new chart's file and every `--set` you use, because Helm goes back to the
+chart's default for any you leave out. From 0.5.0 on the agent marks the
+[containers that look like Java](#which-containers-look-like-java) by default; `--set runtimeHint=false` turns it off.
+
 ## Install with plain YAML
 
 Download the YAML of a release and [check it](#verify-what-you-install).
 
 ```bash
-curl -fsSLO https://github.com/ulfmansson/qloudpulse-public/releases/download/qloudpulse-agent-0.3.0/qloudpulse-agent.yaml
+curl -fsSLO https://github.com/ulfmansson/qloudpulse-public/releases/download/qloudpulse-agent-0.5.0/qloudpulse-agent.yaml
 ```
 
 Replace the two `REPLACE-WITH` values the top of the file names, the cluster's name and the address, then:
@@ -100,7 +106,7 @@ way, by tag and digest: both are beside the Collector's in `Chart.yaml`, as `qlo
 **The download is whole.** A release's `SHA256SUMS` has the SHA-256 of the chart and of the YAML:
 
 ```bash
-curl -fsSLO https://github.com/ulfmansson/qloudpulse-public/releases/download/qloudpulse-agent-0.3.0/SHA256SUMS
+curl -fsSLO https://github.com/ulfmansson/qloudpulse-public/releases/download/qloudpulse-agent-0.5.0/SHA256SUMS
 ```
 
 ```bash
@@ -117,9 +123,9 @@ Sigstore's public transparency log. Nothing packaged on a laptop can carry it. W
 [GitHub CLI](https://cli.github.com), signed in to any GitHub account:
 
 ```bash
-gh attestation verify qloudpulse-agent-0.3.0.tgz --repo ulfmansson/qloudpulse-public \
+gh attestation verify qloudpulse-agent-0.5.0.tgz --repo ulfmansson/qloudpulse-public \
   --signer-workflow ulfmansson/qloudpulse-public/.github/workflows/agent-release.yml \
-  --source-ref refs/tags/qloudpulse-agent-0.3.0
+  --source-ref refs/tags/qloudpulse-agent-0.5.0
 ```
 
 The same command checks `qloudpulse-agent.yaml`. Without the GitHub CLI, or offline, use Sigstore's own
@@ -127,14 +133,14 @@ The same command checks `qloudpulse-agent.yaml`. Without the GitHub CLI, or offl
 
 ```bash
 cosign verify-blob-attestation \
-  --bundle qloudpulse-agent-0.3.0.provenance.sigstore.json \
+  --bundle qloudpulse-agent-0.5.0.provenance.sigstore.json \
   --type slsaprovenance1 \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com \
-  --certificate-identity "https://github.com/ulfmansson/qloudpulse-public/.github/workflows/agent-release.yml@refs/tags/qloudpulse-agent-0.3.0" \
-  qloudpulse-agent-0.3.0.tgz
+  --certificate-identity "https://github.com/ulfmansson/qloudpulse-public/.github/workflows/agent-release.yml@refs/tags/qloudpulse-agent-0.5.0" \
+  qloudpulse-agent-0.5.0.tgz
 ```
 
-Then read what you are about to apply. The YAML is about three hundred lines, and
+Then read what you are about to apply. The YAML is about 470 lines, and
 [What it may read](#what-it-may-read) says what each part is for.
 
 ## On OpenShift
@@ -203,13 +209,14 @@ that names a kubelet is [the kubelet's certificate](#the-kubelets-certificate).
 | `existingSecret` | none | A Secret you manage, with the token under the key `token`. The plain YAML uses one named `qloudpulse-agent` |
 | `environment` | `default` | What reports call this cluster's environment |
 | `environmentNamespaceLabel` | none | A namespace label that holds the environment, for clusters that share several |
-| `labels.pod`, `labels.namespace` | none | The labels to send, for grouping costs |
+| `labels.pod`, `labels.namespace` | none | The pod and namespace labels to send, for grouping costs. Node labels are not a setting: [What each node is](#what-each-node-is) lists the ten that are sent |
 | `images` | `false` | Whether to send which image each container runs |
+| `runtimeHint` | `true` | Whether to mark the containers that look like Java. See [Which containers look like Java](#which-containers-look-like-java) |
 | `collectionInterval` | `30s` | How often to read the cluster |
 | `kubelet.insecureSkipVerify` | `false` | Do not check the kubelet's certificate before sending it the service account token. See [The kubelet's certificate](#the-kubelets-certificate) |
-| `resources`, `goMemLimit` | see [`values.yaml`](../charts/qloudpulse-agent/values.yaml) | Raise them together for clusters of more than about 100 nodes |
+| `resources`, `goMemLimit` | see [`values.yaml`](../charts/qloudpulse-agent/values.yaml) | Raise them together for clusters of more than about 100 nodes or 5,000 pods. See [What it uses](#what-it-uses) |
 | `image.repository`, `image.tag`, `image.digest` | the upstream image at the chart's version, by digest | A registry of your own, and the digest it gives the image. See [Verify what you install](#verify-what-you-install) |
-| `nodeSelector`, `tolerations`, `affinity`, `podAnnotations`, `priorityClassName`, `imagePullSecrets` | none | The usual pod settings |
+| `nodeSelector`, `tolerations`, `affinity`, `podAnnotations`, `priorityClassName`, `imagePullSecrets` | none | The usual pod settings. `nodeSelector` is added beside `kubernetes.io/os: linux`, which the chart always sets, and does not replace it |
 | `networkPolicy.enabled` and the addresses under `networkPolicy` | off | Limits what the pod may connect to. See [An optional NetworkPolicy](#an-optional-networkpolicy) |
 | `profiles.enabled` | `false` | A DaemonSet that profiles which code uses the CPU, for Cost by code. See [Profiles for Cost by code](#profiles-for-cost-by-code) |
 | `profiles.resources`, `profiles.goMemLimit`, `profiles.nodeSelector`, `profiles.tolerations`, `profiles.priorityClassName`, `profiles.imagePullSecrets` | see [`values.yaml`](../charts/qloudpulse-agent/values.yaml): Linux nodes, every taint tolerated | The profiles pods' own settings |
@@ -218,20 +225,92 @@ that names a kubelet is [the kubelet's certificate](#the-kubelets-certificate).
 
 ## What it sends
 
-Seven metrics, every 30 seconds, for each pod and node, and one more if you turn `images` on. Nothing else leaves the
-cluster, because a filter in the config drops everything else.
+Eight metrics, every 30 seconds, for each pod and node, and two more for the containers that
+[look like Java](#which-containers-look-like-java). Nothing else leaves the cluster, because a filter in the config
+drops everything else.
 
 | Metric | From | Says |
 |---|---|---|
 | `k8s_container_cpu_request`, `k8s_container_memory_request_bytes` | Kubernetes API | What each container requested |
+| `k8s_container_memory_limit_bytes` | Kubernetes API | The memory limit of each container that has one, from chart 0.5.0 on |
 | `k8s_pod_phase` | Kubernetes API | Whether each pod is running |
 | `k8s_node_allocatable_cpu`, `k8s_node_allocatable_memory_bytes` | Kubernetes API | What each node has to give |
 | `k8s_pod_cpu_usage`, `k8s_pod_memory_working_set_bytes` | Kubelet | What each pod used |
-| `k8s_container_ready` | Kubernetes API | Which image each container runs, only if `images` is on |
+| `k8s_container_ready` | Kubernetes API | That a container's image is one that runs Java, for those containers alone. With `images` on, which image each container runs, for all of them |
+| `k8s_container_runtime_hint` | Kubernetes API | That a container sets a variable that Java programs use, for those containers alone, every four minutes |
 
 Each carries the names of its cluster, namespace, pod, container, node and owning workload. Pod and namespace labels are
 sent only if you list them, on `k8s_pod_phase` alone. Image names and tags are sent only if `images` is on, on
-`k8s_container_ready` alone. No logs, traces, environment variables or Secrets are sent.
+`k8s_container_ready` alone. What says Java is one label, `runtime_hint="java"`. The two node metrics also say [what each node is](#what-each-node-is). No logs, traces,
+environment variables or Secrets are sent.
+
+### Which containers look like Java
+
+From chart 0.5.0 on, the agent marks the containers that look like Java, so that qloudpulse can say where a JVM may be
+given more memory than it needs. It decides inside your cluster and sends the answer, `runtime_hint="java"`, never what
+it drew it from. It looks at two things:
+
+| What it looks at | How | Sent on |
+|---|---|---|
+| The last part of the image's name | Whether it has the name of a Java runtime, or of a program that runs on one, as a whole word: `eclipse-temurin`, `java17`, `tomcat`, `cp-kafka`. The list is `qloudpulse-agent.javaImage` in [`_helpers.tpl`](../charts/qloudpulse-agent/templates/_helpers.tpl) | `k8s_container_ready` |
+| The names of the environment variables in the pod spec | Whether one is `JAVA_TOOL_OPTIONS`, `JDK_JAVA_OPTIONS`, `_JAVA_OPTIONS`, `JAVA_OPTS`, `JAVA_HOME`, `CATALINA_OPTS` or `SPRING_PROFILES_ACTIVE` | `k8s_container_runtime_hint` |
+
+A container can match both ways and have both series. One that matches neither has neither, so only the containers that
+look like Java add any.
+
+- **It is a guess.** It misses a program whose image has a name of its own and that sets none of the variables in its
+  pod spec: they may come from a ConfigMap (`envFrom`) or be set in the image. It can also be wrong the other way, for a
+  service of yours that is named after what it talks to, such as `elasticsearch-sync`. Names such as `kafka-exporter`,
+  which is not Java, are left out by a second list.
+- **One pipeline reads the pod spec for it.** Every four minutes `k8s_objects/runtime_hint` lists the pods that have not
+  finished, with their whole specs, in two halves two minutes apart. Its first step, `redaction/runtime_hint`, drops
+  everything but the names of the pod, its containers and their variables, and masks each variable's name that is
+  neither one of the seven nor written in lower case. The pipeline ends in a connector that makes the one metric, and
+  has no exporter.
+  [`scripts/check-runtime-hint.py`](../scripts/check-runtime-hint.py) fails the Agent checks if any of that stops being true.
+- **It needs no new permission.** The [ClusterRole](#what-it-may-read) is what it was before.
+- **It takes memory** on a large cluster: see [What it uses](#what-it-uses).
+- **With it on, the agent does not start while the Kubernetes API is away.** It exits, and Kubernetes starts it again
+  until the API answers, waiting longer each time, up to five minutes. With it off the agent starts and waits.
+- **`--set runtimeHint=false` turns it off**, all of it. In the plain YAML, which has it on, use the chart instead.
+
+### What each node is
+
+From chart 0.4.0 on, `k8s_node_allocatable_cpu` and `k8s_node_allocatable_memory_bytes` carry ten of the node's own
+labels, where the node has them. They say what the machine is, so that qloudpulse can price a node of a managed
+cluster, such as AKS, from its VM size.
+
+| Node label | Sent as | Says |
+|---|---|---|
+| `node.kubernetes.io/instance-type` | `k8s_node_label_node_kubernetes_io_instance_type` | The VM size, such as `Standard_D4s_v5` |
+| `topology.kubernetes.io/region` | `k8s_node_label_topology_kubernetes_io_region` | The cloud's region |
+| `topology.kubernetes.io/zone` | `k8s_node_label_topology_kubernetes_io_zone` | The zone |
+| `kubernetes.io/os` | `k8s_node_label_kubernetes_io_os` | `linux` or `windows` |
+| `kubernetes.azure.com/priority` | `k8s_node_label_kubernetes_azure_com_priority` | On AKS, `spot` or `regular` |
+| `kubernetes.azure.com/scalesetpriority` | `k8s_node_label_kubernetes_azure_com_scalesetpriority` | On AKS, `spot` on a spot node |
+| `kubernetes.azure.com/agentpool` | `k8s_node_label_kubernetes_azure_com_agentpool` | On AKS, the name of the node's pool |
+| `node-role.kubernetes.io/master` | `k8s_node_label_node_role_kubernetes_io_master` | The node is a control plane node |
+| `node-role.kubernetes.io/infra` | `k8s_node_label_node_role_kubernetes_io_infra` | The node is an infrastructure node, as on OpenShift |
+| `node-role.kubernetes.io/worker` | `k8s_node_label_node_role_kubernetes_io_worker` | The node is a worker |
+
+The name it is sent as is `k8s_node_label_` and the label's key, with every character other than a letter, a digit or
+`_` written as `_`.
+
+- **There is nothing to list, and no setting.** Kubernetes or the cloud sets these labels, and they describe the
+  machine, not what runs on it. The one name among them that someone at your company chose is an AKS node pool's. Pod
+  and namespace labels hold what you wrote, which is why those stay yours to list.
+- **A node sends only the labels it has.** Every node has `kubernetes.io/os`, and a cloud's nodes have the instance
+  type, the region and the zone, so those arrive from any cluster. The `kubernetes.azure.com` ones arrive from AKS
+  alone. Both priority labels are in the list because AKS's own pages differ on which of them a spot node has.
+- **A label with no value is sent as `true`.** The role labels usually have none: `node-role.kubernetes.io/worker=`.
+  An empty label value does not reach qloudpulse, so the agent sends `true` in its place.
+- **They are on the two node metrics only**, never on a pod's or a container's, so they do not multiply the other
+  series. No other node label is sent, and no node annotation.
+- **They need no new permission.** The agent reads them from the nodes it already lists; the
+  [ClusterRole](#what-it-may-read) is what it was before.
+
+The label names are from Kubernetes' and AKS's documentation. We have not yet read them from a node of every platform,
+so tell us if a node's VM size or a spot node's mark does not arrive.
 
 ## What it may read
 
@@ -253,20 +332,51 @@ workloads it lists.
 
 So what the agent's service account can read is wider than what the agent sends. From a pod, the config puts these on
 a metric and nothing else: the names of its namespace, node, containers and owning workload, its own name, its phase,
-each container's CPU and memory request, the labels you listed, and each container's image if `images` is on.
-Environment values, command lines, annotations, and images unless `images` is on, stay in the agent's memory and
-never leave the cluster: no receiver or processor in the config copies them onto a metric, the filter drops every
-metric but the ones above, and the exporter sends data points, not the
-resource attributes the Collector keeps beside them (`target_info` is off, and resource attributes are not turned
-into labels). What follows is that whoever can use the agent's service account, by reading its token from the pod or
+each container's CPU and memory request and its memory limit, that a container looks like Java, the labels you listed,
+and each container's image if `images` is on. From a
+node it puts on a metric its name, the CPU and memory it has to give, and the ten labels under
+[What each node is](#what-each-node-is); its other labels and its annotations stay in the cluster too.
+Environment variables, command lines, annotations, and images unless `images` is on, never leave the cluster. What
+does leave, unless you turn `runtimeHint` off, is the answer drawn from the variables' names and the image's:
+[that a container looks like Java](#which-containers-look-like-java). No receiver or processor in the config copies the
+names or values themselves onto a metric. The one pipeline that reads the pod spec drops the values in its first step
+and ends in a connector, not in an exporter. The filter drops every metric but the ones above, and the exporter sends
+data points, not the resource attributes the Collector keeps beside them (`target_info` is off, and resource
+attributes are not turned into labels).
+
+The agent's own log, which stays in the cluster with your other pods' logs, holds none of this at the level the chart
+sets, `info`. If you change the config to `debug`, the Collector writes the images' names to it, whether `runtimeHint`
+is on or off, those it cannot parse among them. With `runtimeHint` on it also writes the variables' names that the
+first step let through, and never a value.
+
+What follows is that whoever can use the agent's service account, by reading its token from the pod or
 by running a pod with it, can read every pod spec. Give the `qloudpulse` namespace to the people you would give that
 to.
 
 ## What it uses
 
-It asks for 25m CPU and 96 Mi of memory, with a memory limit of 512 Mi and no CPU limit. On a one-node test cluster with
-six pods it used 4m CPU and 51 Mi of memory. It has not been measured on a large cluster yet, and it grows with the number
-of nodes and pods.
+It asks for 25m CPU and 96 Mi of memory, with a memory limit of 768 Mi and no CPU limit. On a one-node test cluster with
+six pods it used 4m CPU and 51 Mi of memory. It grows with the number of nodes and pods.
+
+This is the highest memory use in a one-node k3s cluster, with the default limit and `runtimeHint` off and on. The pods
+were only declared and ran nothing, and they were listed every 40 seconds and not every 4 minutes. The files the kernel
+keeps in memory for the agent's pod are counted too:
+
+| Pods | Off | On |
+|---|---|---|
+| 3,000 | 265 MiB | 382 MiB |
+| 5,000 | 421 MiB | 587 MiB |
+
+The agent was not restarted and turned no metrics away. At 4 minutes between lists, the hint takes about 8m CPU on
+average with 3,000 pods and 14m with 5,000. A cluster with many nodes has not been measured, nor one with more than
+5,000 pods, nor one whose pods run something.
+
+So with more than about 5,000 pods, raise `resources.limits.memory` and `goMemLimit` together, whether `runtimeHint`
+is on or off. A pod that needs more than its limit is restarted, and sends nothing until it is back. Before that, the
+Collector can turn metrics away once its own memory passes 55% of the limit, about 422 MiB with 768 Mi. With a limit of
+512 Mi, 5,000 pods made it do so for a few seconds after it started.
+
+`runtimeHint=false` saves some of the memory.
 
 ## An optional NetworkPolicy
 
@@ -410,6 +520,21 @@ After a change to the chart, run `scripts/render-manifest.sh` and commit both. `
 check the workflow runs. Render with the Helm version [`scripts/ci-tools.sh`](../scripts/ci-tools.sh) pins, since another
 version may lay the same objects out differently.
 
+**The node labels** the agent sends are one list, `qloudpulse-agent.nodeLabels` in
+[`_helpers.tpl`](../charts/qloudpulse-agent/templates/_helpers.tpl). The table under
+[What each node is](#what-each-node-is) and the names `scripts/check-chart.sh` expects change with it, in the same
+commit, since qloudpulse reads the labels by those names.
+
+**Which containers look like Java** comes from two lists in the same file: `qloudpulse-agent.javaImage`, whose names
+`scripts/check-java-images.py` tries on images people run, and `qloudpulse-agent.javaVariables`, which
+`scripts/check-runtime-hint.py` holds a copy of. Try a change to either, or to the pipeline that reads the pod spec, in
+a cluster too. This makes one in Docker, puts a known value in every pod, looks for it in all that the agent sends and
+logs, and measures what the agent uses:
+
+```bash
+PODS="3000 5000" scripts/try-runtime-hint.sh
+```
+
 **A new Collector version** changes two lines of [`Chart.yaml`](../charts/qloudpulse-agent/Chart.yaml) in one commit,
 `appVersion` and the digest under `annotations`, with the manifest rendered again:
 
@@ -427,8 +552,34 @@ version may lay the same objects out differently.
 
 3. Put the version and the digest in `Chart.yaml`, run `scripts/render-manifest.sh`, and commit.
 
+4. Run `scripts/try-runtime-hint.sh`. Three of the parts `runtimeHint` uses are alpha, and what one of them writes to the
+   log is not something a config check can see.
+
 The Agent checks ask the registry on every pull request and once a week whether the tag still has the pinned digest:
 `scripts/image-digest.sh --check`.
+
+**The Collector reads the config before a cluster does.** `scripts/check-chart.sh` ends by handing the config of
+everything it rendered to the Collector that `Chart.yaml` pins, by tag and digest, with the Collector's own `validate`
+command: [`scripts/check-agent-config.sh`](../scripts/check-agent-config.sh). An option a component does not know, or
+an OTTL statement that does not parse, fails there and not as a pod that does not start. It needs Docker running.
+Without it `check-chart.sh` says that it skipped the step, and the Agent checks, which cannot skip it, are the first
+to read the config. To read the plain YAML's config, or that of one set of values:
+
+```bash
+scripts/check-agent-config.sh
+```
+
+```bash
+helm template qloudpulse-agent charts/qloudpulse-agent --set clusterName=check \
+  --set endpoint=https://qloudpulse.invalid/api/v1/write --set token=check --set images=true \
+  | scripts/check-agent-config.sh -
+```
+
+`validate` loads the config into every component and builds the pipeline, and starts nothing. So it does not say that
+the config works in a cluster, and it does not read the `kubeletstats` settings under `receiver_creator`, which the
+Collector looks at only once it has found a node: a mistake there still shows only in a cluster. A new Collector
+version is read the same way. Once `Chart.yaml` names it, the checks load the config into the new image, so an option
+that version dropped or renamed fails the pull request that makes the change.
 
 **A new Alloy version**, for the profiles DaemonSet, changes `qloudpulse.com/alloy-version` and
 `qloudpulse.com/alloy-image-digest` in `Chart.yaml` together, in one commit:
