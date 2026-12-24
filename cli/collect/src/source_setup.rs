@@ -386,6 +386,9 @@ fn attempt(transport: &dyn Transport, path: &Path, check: &dyn Fn(Config) -> Res
         ..Exclude::default()
     };
     synced.still_excluded = unwritten.left_in(&now).remove;
+    // One that keeps an entry of its own is read through it, whatever the list says.
+    let listed = |id: &String| now.accounts.iter().any(|a| a.id == *id);
+    synced.still_excluded.retain(|id| !listed(id));
     let mut list = exclude.left_in(&now);
     let text = match excluding(&settled.text, path, &list) {
         Ok(text) => text,
@@ -798,6 +801,62 @@ mod tests {
         )]);
         let s = synced(run(&web, &path, &Aws::default()));
         assert!(s.exclude_by_hand.is_empty(), "the list goes with its organization");
+    }
+
+    /// Its entry is what had it read, whatever `exclude` says. Once that goes, only the list would leave it out.
+    #[test]
+    fn a_payer_whose_entry_goes_comes_out_of_exclude_with_it() {
+        let list = format!("exclude = [\"{C}\", \"{B}\"]");
+        let bill =
+            format!("[cur]\naccount = \"{B}\"\ndatabase = \"billing\"\ntable = \"cur\"\nregion = \"eu-north-1\"\n");
+        let entry = format!("[[accounts]]\nid = \"{B}\"\nrole_arn = \"{}\"\n", role(B, "audit"));
+        let text = organization(&list) + &bill + &entry;
+        let with_bill = |mut setup: Value| {
+            setup["payerAccount"] = json!(B);
+            setup
+        };
+        let named = format!("account:{B}");
+        let (_d, path) = written(&text);
+        let web = Web::answers(&[
+            excluding(answer(with_bill(members(&[])), &[&named]), &[], &[B]),
+            answer(with_bill(members(&[])), &[]),
+        ]);
+        let s = synced(run(&web, &path, &Aws::default()));
+        assert_eq!(s.changed, [Setting::Account(B.into())]);
+        assert_eq!((s.exclude, s.still_excluded.len()), (change(&[], &[B]), 0));
+        let now = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(
+            now.trim_end(),
+            (organization(&format!("exclude = [\"{C}\"]")) + &bill).trim_end()
+        );
+        let sent = web.sent();
+        assert_eq!(
+            sent[0]["file"],
+            file(with_bill(members(&[(B, role(B, "audit"))])), &[C, B])
+        );
+        assert_eq!(sent[1]["file"], file(with_bill(members(&[])), &[C]));
+        let read = Config::parse_at(now.as_bytes(), &path).unwrap();
+        assert_eq!(read.role_of(B), Some(role(B, "reader")), "through the default role");
+
+        // The entry stays where the organization that was to read the account cannot be used: it is still read.
+        let (_d, path) = written(&text);
+        let mut moved = with_bill(members(&[]));
+        moved["managementAccount"] = json!(C);
+        let web = Web::answers(&[excluding(answer(moved, &["managementAccount", &named]), &[], &[B])]);
+        let refused = role(C, "qloudpulse-collect");
+        let s = synced(run(&web, &path, &Aws::refusing(&[refused, role(C, "reader")])));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+        assert!(s.changed.is_empty() && s.exclude.is_empty());
+        assert_eq!(s.still_excluded, Vec::<String>::new(), "its own entry has it read");
+
+        // As where the entry's new role cannot be used: the old one still is.
+        let (_d, path) = written(&text);
+        let new = role(B, "new");
+        let want = with_bill(members(&[(B, new.clone())]));
+        let web = Web::answers(&[excluding(answer(want, &[&named]), &[], &[B])]);
+        let s = synced(run(&web, &path, &Aws::refusing(&[new])));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+        assert_eq!((s.refused.len(), s.still_excluded.len()), (1, 0));
     }
 
     #[test]
