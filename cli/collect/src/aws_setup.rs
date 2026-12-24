@@ -1,6 +1,7 @@
 //! The part of the config that says which accounts are read, through which roles, and whose bill: the AWS setup that
 //! the file, the local UI and the web keep the same. Nothing else of the config is in it, so nothing that changes it
-//! can change what is hidden or where bundles go; [`edited`] checks that of every text it makes.
+//! can change what is hidden or where bundles go; [`edited`] checks that of every text it makes. The accounts that
+//! `[organization] exclude` leaves out go with it as a list of their own ([`Exclude`], [`excluding`]).
 
 use crate::access::role_account;
 use crate::check::Check;
@@ -8,7 +9,7 @@ use crate::config::{Config, ORGANIZATION_ROLE, is_account_id, member_role_error}
 use anyhow::{Context, Result, ensure};
 use std::collections::BTreeMap;
 use std::path::Path;
-use toml_edit::{ArrayOfTables, DocumentMut, Item, Table, TableLike, Value};
+use toml_edit::{Array, ArrayOfTables, DocumentMut, Item, Table, TableLike, Value};
 
 /// One setting, by the name the web knows it by.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -679,7 +680,8 @@ pub enum Included {
 /// `[[accounts]]` entry. The role is tried first, as [`settle`] tries one, and nothing is collected. `others`: the
 /// organization's other accounts, which are not tried beside it.
 ///
-/// `exclude` is no [`Setting`]: the web neither sees it nor changes it, so only a person at this machine does this.
+/// This is what a person at this machine asks for. The web's changes of `exclude` come with a sync
+/// ([`crate::source_setup`]).
 pub fn include(
     text: &str,
     path: &Path,
@@ -689,12 +691,12 @@ pub fn include(
     check: &dyn Fn(Config) -> Result<Check>,
 ) -> Result<Included> {
     let before = Config::parse_at(text.as_bytes(), path)?;
-    let left_out = before
-        .organization
-        .as_ref()
-        .is_some_and(|o| o.exclude.iter().any(|x| x == id));
+    let left_out = Exclude {
+        remove: vec![id.to_string()],
+        ..Exclude::default()
+    };
     ensure!(
-        left_out && before.account(id).is_none(),
+        !left_out.left_in(&before).is_empty() && before.account(id).is_none(),
         "account {id} is not left out by [organization] exclude"
     );
     if let Some(role) = own {
@@ -703,7 +705,7 @@ pub fn include(
         want.set(account.clone(), Some(role.to_string()));
         let settled = settle(text, path, &want, check)?;
         return Ok(if settled.changed.contains(&account) {
-            Included::Read(unexcluded(&settled.text, path, id)?)
+            Included::Read(excluding(&settled.text, path, &left_out)?)
         } else if let Some(r) = settled.refused.into_iter().next() {
             Included::Refused {
                 role: r.value,
@@ -714,7 +716,7 @@ pub fn include(
         });
     }
 
-    let after = unexcluded(text, path, id)?;
+    let after = excluding(text, path, &left_out)?;
     // Only this account is tried: the rest of a large organization was tried by the last cycle.
     let mut trial = Config::parse_at(after.as_bytes(), path)?;
     trial.cur = None;
@@ -764,18 +766,140 @@ pub fn include(
     })
 }
 
-/// `text`, the config at `path`, with `id` taken out of `[organization] exclude`: the id, its comma and a comment
-/// beside it go, and the other ids, their comments and the list's layout stay. Refuses a result that differs in
-/// anything else.
-pub fn unexcluded(text: &str, path: &Path, id: &str) -> Result<String> {
+/// A change of `[organization] exclude`: ids to put in and ids to take out. An id in neither stays as it is.
+///
+/// It is no [`Setting`]: those have one value each, and the web names what changes in this list on its own.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Exclude {
+    pub add: Vec<String>,
+    pub remove: Vec<String>,
+}
+
+impl Exclude {
+    pub fn is_empty(&self) -> bool {
+        self.add.is_empty() && self.remove.is_empty()
+    }
+
+    /// Refuses what is not a 12-digit account id, and an id that is both to come and to go.
+    pub fn check(&self) -> Result<()> {
+        for id in self.add.iter().chain(&self.remove) {
+            ensure!(is_account_id(id), "exclude names what is not a 12-digit account id");
+        }
+        ensure!(
+            !self.add.iter().any(|id| self.remove.contains(id)),
+            "exclude both adds and removes an account"
+        );
+        Ok(())
+    }
+
+    /// What of it `config` does not say already: nothing without an organization, which is what has the list.
+    pub fn left_in(&self, config: &Config) -> Exclude {
+        let Some(o) = &config.organization else {
+            return Exclude::default();
+        };
+        let ids = |ids: &[String], there: bool| -> Vec<String> {
+            let mut left: Vec<String> = Vec::new();
+            for id in ids {
+                if o.exclude.contains(id) == there && !left.contains(id) {
+                    left.push(id.clone());
+                }
+            }
+            left
+        };
+        Exclude {
+            add: ids(&self.add, false),
+            remove: ids(&self.remove, true),
+        }
+    }
+}
+
+/// `text`, the config at `path`, with `change` made to `[organization] exclude`. An id that goes takes its comma and a
+/// comment beside it along; one that comes is put last. The other ids, their order, their comments and the list's
+/// layout stay. Refuses a result that differs in anything else.
+pub fn excluding(text: &str, path: &Path, change: &Exclude) -> Result<String> {
     let mut before = Config::parse_at(text.as_bytes(), path)?;
+    let change = change.left_in(&before);
+    if change.is_empty() {
+        return Ok(text.to_string());
+    }
     let mut doc: DocumentMut = text.parse().context("reading the config")?;
-    let list = doc
-        .get_mut("organization")
-        .and_then(Item::as_table_like_mut)
-        .and_then(|o| o.get_mut("exclude"))
+    let organization = table(&mut doc, "organization")?;
+    if !organization.contains_key("exclude") {
+        organization.insert("exclude", toml_edit::value(Array::new()));
+    }
+    let list = organization
+        .get_mut("exclude")
         .and_then(Item::as_array_mut)
-        .context("the config has no [organization] exclude")?;
+        .context("[organization] exclude in the config is not a list")?;
+    for id in &change.remove {
+        take_out(list, id);
+    }
+    put_in(list, &change.add);
+    let out = doc.to_string();
+    let after = Config::parse_at(out.as_bytes(), path).context("the changed config")?;
+    if let Some(o) = &mut before.organization {
+        o.exclude.retain(|id| !change.remove.contains(id));
+        o.exclude.extend(change.add);
+    }
+    ensure!(
+        serde_json::to_value(&before)? == serde_json::to_value(&after)?,
+        "changing exclude would change something else in the config, so it was not changed"
+    );
+    Ok(out)
+}
+
+/// Puts `ids` last in `list`, laid out as the ones before them.
+fn put_in(list: &mut Array, ids: &[String]) {
+    let text = |raw: Option<&toml_edit::RawString>| raw.and_then(|r| r.as_str()).unwrap_or_default().to_string();
+    for id in ids {
+        let trailing = text(Some(list.trailing()));
+        let last = list
+            .iter()
+            .last()
+            .map(|v| (text(v.decor().prefix()), text(v.decor().suffix())));
+        // All that stands between the last id and the closing bracket.
+        let (above, tail) = match &last {
+            Some((prefix, suffix)) => (prefix.as_str(), format!("{suffix}{trailing}")),
+            None => ("", trailing.clone()),
+        };
+        let mut value = Value::from(id.as_str());
+        let Some((before_end, end)) = tail.rsplit_once('\n') else {
+            // On one line, or with the closing bracket on the last id's line.
+            let first = last.is_none();
+            let space = if first { "" } else { above };
+            *value.decor_mut() = toml_edit::Decor::new(if space.is_empty() && !first { " " } else { space }, "");
+            if let Some(old) = list.iter_mut().last() {
+                // The space before the bracket was the last id's.
+                let suffix = text(old.decor().suffix());
+                old.decor_mut().set_suffix("");
+                value.decor_mut().set_suffix(suffix);
+            }
+            list.push_formatted(value);
+            continue;
+        };
+        let indent = match above.rsplit_once('\n') {
+            Some((_, indent)) => indent,
+            None => "  ",
+        };
+        value.decor_mut().set_prefix(format!("{before_end}\n{indent}"));
+        if let Some(old) = list.iter_mut().last() {
+            old.decor_mut().set_suffix("");
+        }
+        // Without a comma after the last one, what follows belongs to it.
+        let comma = list.trailing_comma() || last.is_none();
+        if comma {
+            list.set_trailing(format!("\n{end}"));
+        } else {
+            value.decor_mut().set_suffix(format!("\n{end}"));
+            list.set_trailing("");
+        }
+        list.push_formatted(value);
+        list.set_trailing_comma(comma);
+    }
+}
+
+/// Takes `id` out of `list`, each time it is there.
+fn take_out(list: &mut Array, id: &str) {
     loop {
         let at = list.iter().position(|v| v.as_str() == Some(id));
         let Some(i) = at else { break };
@@ -820,16 +944,6 @@ pub fn unexcluded(text: &str, path: &Path, id: &str) -> Result<String> {
             }
         }
     }
-    let out = doc.to_string();
-    let after = Config::parse_at(out.as_bytes(), path).context("the changed config")?;
-    if let Some(o) = &mut before.organization {
-        o.exclude.retain(|x| x != id);
-    }
-    ensure!(
-        serde_json::to_value(&before)? == serde_json::to_value(&after)?,
-        "taking {id} out of exclude would change something else in the config, so it was not changed"
-    );
-    Ok(out)
 }
 
 #[cfg(test)]
@@ -973,6 +1087,13 @@ exclude = ["123456789012"]
 
     fn account(id: &str) -> Setting {
         Setting::Account(id.into())
+    }
+
+    fn gone(id: &str) -> Exclude {
+        Exclude {
+            remove: vec![id.into()],
+            ..Exclude::default()
+        }
     }
 
     use Setting::*;
@@ -1371,12 +1492,96 @@ exclude = ["123456789012"]
             (plain, C, "[\n  \"444455556666\"\n]"),
             (plain, B, "[\n  \"123456789012\"\n]"),
         ] {
-            let out = unexcluded(&with(list), path(), id).unwrap();
+            let out = excluding(&with(list), path(), &gone(id)).unwrap();
             assert_eq!(out, with(now), "{id} out of {list}");
         }
-        // An id that is not in the list changes nothing, and a config without the list is refused.
-        assert_eq!(unexcluded(ORGANIZATION, path(), B).unwrap(), ORGANIZATION);
-        assert!(unexcluded(LISTED, path(), A).is_err());
+        // An id that is not in the list changes nothing, nor does any in a config without an organization.
+        assert_eq!(excluding(ORGANIZATION, path(), &gone(B)).unwrap(), ORGANIZATION);
+        assert_eq!(excluding(LISTED, path(), &gone(A)).unwrap(), LISTED);
+    }
+
+    #[test]
+    fn an_id_joins_exclude_and_the_rest_of_the_list_stays() {
+        let with = |list: &str| ORGANIZATION.replace("[\"123456789012\"]", list);
+        let put = |list: &str, ids: &[&str]| {
+            let change = Exclude {
+                add: ids.iter().map(|id| id.to_string()).collect(),
+                ..Exclude::default()
+            };
+            let out = excluding(&with(list), path(), &change).unwrap();
+            assert_eq!(excluding(&out, path(), &change).unwrap(), out, "once is enough");
+            out
+        };
+        for (list, ids, now) in [
+            ("[]", &[B][..], r#"["444455556666"]"#),
+            ("[ ]", &[B], r#"["444455556666" ]"#),
+            ("[]", &[B, C], r#"["444455556666", "123456789012"]"#),
+            (r#"["123456789012"]"#, &[B, C], r#"["123456789012", "444455556666"]"#),
+            (r#"["123456789012",]"#, &[B], r#"["123456789012", "444455556666",]"#),
+            (r#"[ "123456789012" ]"#, &[B], r#"[ "123456789012", "444455556666" ]"#),
+            (
+                "[\n  \"123456789012\", # old\n  # more below\n]",
+                &[B, A],
+                "[\n  \"123456789012\", # old\n  # more below\n  \"444455556666\",\n  \"111122223333\",\n]",
+            ),
+            (
+                "[\n    \"123456789012\" # old\n  ]",
+                &[B, A],
+                "[\n    \"123456789012\", # old\n    \"444455556666\",\n    \"111122223333\"\n  ]",
+            ),
+            ("[\n  # none yet\n]", &[B], "[\n  # none yet\n  \"444455556666\",\n]"),
+            (
+                "[\n  \"123456789012\"]",
+                &[B],
+                "[\n  \"123456789012\",\n  \"444455556666\"]",
+            ),
+        ] {
+            assert_eq!(put(list, ids), with(now), "{ids:?} into {list}");
+        }
+
+        // A config without the list gets one, however the organization is written.
+        let without = ORGANIZATION.replace("exclude = [\"123456789012\"]\n", "");
+        let change = Exclude {
+            add: vec![B.into()],
+            ..Exclude::default()
+        };
+        assert_eq!(
+            excluding(&without, path(), &change).unwrap(),
+            format!("{without}exclude = [\"{B}\"]\n")
+        );
+        for organization in [
+            format!("organization = {{ role_arn = \"{}\" }} # ours\n", role(A, "hub")),
+            format!("organization.role_arn = \"{}\" # ours\n", role(A, "hub")),
+        ] {
+            let out = excluding(&format!("source_id = \"main\"\n{organization}"), path(), &change).unwrap();
+            let config = Config::parse_at(out.as_bytes(), path()).unwrap();
+            assert_eq!(config.organization.unwrap().exclude, [B], "{out}");
+            assert!(out.contains("# ours"), "{out}");
+        }
+        assert_eq!(excluding(LISTED, path(), &change).unwrap(), LISTED, "no organization");
+
+        // Both at once.
+        let both = Exclude {
+            add: vec![B.into()],
+            remove: vec![C.into()],
+        };
+        let list = "[\n  \"123456789012\", # old\n  # ask first\n]";
+        assert_eq!(
+            excluding(&with(list), path(), &both).unwrap(),
+            with("[\n  # ask first\n  \"444455556666\",\n]")
+        );
+    }
+
+    #[test]
+    fn a_change_of_exclude_names_account_ids_once() {
+        let change = |add: &[&str], remove: &[&str]| Exclude {
+            add: add.iter().map(|id| id.to_string()).collect(),
+            remove: remove.iter().map(|id| id.to_string()).collect(),
+        };
+        assert!(change(&[A], &[B]).check().is_ok());
+        for bad in [change(&["12"], &[]), change(&[], &["\"]\n"]), change(&[A], &[B, A])] {
+            assert!(bad.check().is_err(), "{bad:?}");
+        }
     }
 
     #[test]

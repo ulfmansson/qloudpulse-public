@@ -631,6 +631,11 @@ fn list(s: &Arc<Shared>, config: &Config, q: &Fields, open: Option<Open>) -> Res
             (_, Some((refused, why))) if refused == id => {
                 Status::new("", "Not read", format!("{why} It is still left out by exclude."))
             }
+            _ if can_read && on_the_web(config) => Status::new(
+                "",
+                "Not read",
+                "Left out by exclude in the config file, which the web can change too.",
+            ),
             _ if can_read => Status::new("", "Not read", "Left out by exclude in the config file."),
             _ => Status::new(
                 "",
@@ -755,6 +760,17 @@ fn list(s: &Arc<Shared>, config: &Config, q: &Fields, open: Option<Open>) -> Res
         show: show.into(),
         search,
     }))
+}
+
+/// Whether the setup is synced with the web, which can then change it too.
+#[cfg(feature = "upload")]
+fn on_the_web(config: &Config) -> bool {
+    crate::access_report::target(config).is_some()
+}
+
+#[cfg(not(feature = "upload"))]
+fn on_the_web(_: &Config) -> bool {
+    false
 }
 
 /// Whether the web, the collector and the file say the same, as the last sync found it.

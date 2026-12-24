@@ -632,11 +632,26 @@ pub fn sync_lines(
         let all: Vec<String> = synced.changed.iter().map(|s| what(s, name)).collect();
         out.push(("ok", format!("Changed from the web: {}.", all.join(", "))));
     }
+    let named = |ids: &[String]| ids.iter().map(|id| name(id)).collect::<Vec<_>>().join(", ");
+    for (ids, to) in [
+        (&synced.exclude.add, "put in"),
+        (&synced.exclude.remove, "taken out of"),
+    ] {
+        if !ids.is_empty() {
+            let text = format!("Changed from the web: {} {to} exclude in the config file.", named(ids));
+            out.push(("ok", text));
+        }
+    }
     for r in &synced.refused {
+        let left_out = |id: &String| r.setting == Setting::Account(id.clone());
+        let still = match synced.still_excluded.iter().any(left_out) {
+            true => "The account is still left out by exclude.",
+            false => "The old one is still used.",
+        };
         out.push((
             "bad",
             format!(
-                "The web asked for the role {} as {}, and AWS refused it. The old one is still used.",
+                "The web asked for the role {} as {}, and AWS refused it. {still}",
                 role_name(&r.value),
                 what(&r.setting, name)
             ),
@@ -660,6 +675,19 @@ pub fn sync_lines(
                 None => format!("Removed on the web. Take it out by hand here: {}", setting.in_file()),
             },
         ));
+    }
+    for (ids, change, to) in [
+        (&synced.exclude_by_hand.add, "add", "to"),
+        (&synced.exclude_by_hand.remove, "take", "out of"),
+    ] {
+        if !ids.is_empty() {
+            let list = crate::source_setup::EXCLUDE;
+            let text = format!(
+                "Changed on the web. Change it by hand here: {change} {} {to} {list}",
+                ids.join(", ")
+            );
+            out.push(("warn", text));
+        }
     }
     out
 }
@@ -898,5 +926,49 @@ mod tests {
             )
         );
         assert!(sync_lines(&Outcome::NoRoute, &id).is_empty());
+    }
+
+    #[cfg(feature = "upload")]
+    #[test]
+    fn what_the_web_changed_in_exclude_is_said() {
+        use crate::aws_setup::{Exclude, Refused};
+        use crate::source_setup::{Outcome, Synced};
+        let change = Exclude {
+            add: vec![A.into(), B.into()],
+            remove: vec![C.into()],
+        };
+        let lines = |synced: Synced| sync_lines(&Outcome::Synced(Box::new(synced)), &|id| format!("account {id}"));
+        let changed = Synced {
+            exclude: change.clone(),
+            ..Synced::default()
+        };
+        let text = [
+            format!("Changed from the web: account {A}, account {B} put in exclude in the config file."),
+            format!("Changed from the web: account {C} taken out of exclude in the config file."),
+        ];
+        assert_eq!(lines(changed), text.map(|t| ("ok", t)));
+        let by_hand = Synced {
+            exclude_by_hand: change,
+            ..Synced::default()
+        };
+        let text = [
+            format!("Changed on the web. Change it by hand here: add {A}, {B} to [organization] exclude"),
+            format!("Changed on the web. Change it by hand here: take {C} out of [organization] exclude"),
+        ];
+        assert_eq!(lines(by_hand), text.map(|t| ("warn", t)));
+        let refused = Synced {
+            refused: vec![Refused {
+                setting: Setting::Account(C.into()),
+                value: role(C, "audit"),
+                error: "no".into(),
+            }],
+            still_excluded: vec![C.into()],
+            ..Synced::default()
+        };
+        let line = lines(refused).remove(0).1;
+        assert!(
+            line.ends_with("and AWS refused it. The account is still left out by exclude."),
+            "{line}"
+        );
     }
 }
