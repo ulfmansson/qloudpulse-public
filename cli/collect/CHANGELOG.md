@@ -10,6 +10,15 @@ whose section has no date, or while Unreleased still has lines.
 
 ## [Unreleased]
 
+- **`--log-level` (`-l`) chooses how much the log says.** `debug`, `info` (the default), `warn` or `error`, on any
+  command: `qloudpulse-collect -l debug run`. `debug` was reachable only as `QLOUDPULSE_COLLECT_LOG=debug`, and
+  nothing made a run quieter. The variable still works and now takes the other levels too; the option wins over it,
+  and a value that names no level is ignored, as before. The line that says what to change in AWS and a failed
+  command's `error:` are written at every level. [Every hour](../../docs/collect.md#every-hour).
+- **The log says which days of the bill were read.** `reading the bill` named the months asked for, and nothing said
+  how far the export had come. A `bill read` line now follows it with the number of rows and the first and the last
+  day among them, such as `rows=18240 first_day=2026-11-01 last_day=2026-12-23`. Nothing in the bundle changes.
+  [The bill](../../docs/collect.md#the-bill).
 - **An hour is collected once more when more can be read in the middle of it.** An account added in the middle of an
   hour was read for the first time by the next cycle, for the next hour, and a `run` that started again within the
   hour collected nothing, whatever had changed. `output_dir/.last-packed` now also holds how each account stood when
@@ -42,14 +51,14 @@ whose section has no date, or while Unreleased still has lines.
   the list's layout kept, and a role of its own becomes the account's `[[accounts]]` entry. When AWS refuses the role,
   nothing is written and the row says what AWS answered. The web still cannot do this: `exclude` is not synced.
   [AWS accounts and the setup](../../docs/collect.md#aws-accounts-and-the-setup).
-- **The local UI and qloudpulse say the same of an account's missing reads.** The local page said "1 read missing" while
-  qloudpulse said "Works", for two reasons. A daily run reported only what it had looked at itself, so what an earlier
-  run lacked was gone from qloudpulse when the account's role could not be used that day, or the bill, which says what
-  to look up, could not be read. It is now reported until a run makes the same call again. And a read that AWS named
-  for another call, such as `sqs:GetQueueAttributes` for Cloud Control, stayed on the local page for ever, also once the
-  role allowed it. It now goes with the next daily run. Neither page keeps a read that no run has tried for seven days,
-  and qloudpulse is no longer told of an account that has left the organization.
-  [What to change in AWS](../../docs/collect.md#what-to-change-in-aws).
+- **A read you added to a role stops showing as missing.** Where AWS refused a call and named another action than
+  the call's own, as Cloud Control does with `cloudformation:GetResource` and the actions of the service it reads,
+  the local UI's **AWS accounts** kept "N reads missing" for that role for good, and the report to qloudpulse kept
+  it until the next daily run. Both now drop it after the next run that makes the call again and is not refused.
+  A read kept by an earlier version goes with the next daily run that is not refused it.
+- **Check all roles does not wait for a cycle.** Under `run --ui`, **Check all roles** and **Check access** said
+  "Checking" until the cycle that was collecting had finished, which can be minutes. A check only assumes the roles
+  and lists the accounts, so it now runs beside the cycle.
 
 ## [0.4.1] - 2026-12-23
 

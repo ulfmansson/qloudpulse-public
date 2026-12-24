@@ -348,6 +348,16 @@ With `[cur]` set, `run` also reads the bill [once a day](#the-daily-part): the s
 table in the payer account, for the previous and the current month (`periods_back`). Only the query results are
 recorded, never the CUR files: about one row per day, account, product, resource and usage type.
 
+The log says which months it asks for and, once the answer is there, how far the export reaches:
+
+```
+2026-12-24T06:05:12Z info  reading the bill periods=2026-11,2026-12
+2026-12-24T06:05:41Z info  bill read rows=18240 first_day=2026-11-01 last_day=2026-12-23
+```
+
+`last_day` is the newest day your CUR export holds, which AWS fills in up to a day behind. A line with no usage date,
+such as a tax or a fee, counts as the first of its month.
+
 The role needs the following besides what `policy` prints. `run` checks all but the export bucket
 [when it starts](#checked-at-the-start):
 - Athena on the workgroup (`qloudpulse-cost` unless you name another),
@@ -555,6 +565,12 @@ qloudpulse shows when `run` runs next, and a `run --once` as a single run with n
   past a call that fails, and gives one line for each account and error with how many calls it stopped, such as
   `111122223333 infra: 220 calls failed: ExpiredToken`. A resource that is gone and a setting that does not exist are
   not failures, and refused access is in [What to change in AWS](#what-to-change-in-aws).
+- **How much the log says is yours to choose**, with `--log-level` (`-l`) on any command: `debug`, `info` (the
+  default), `warn` or `error`, each with everything above it. `debug` adds what is read only when something is being
+  looked into, such as qloudpulse's answers to what the client reports; `warn` leaves a quiet run with nothing in the
+  log. `QLOUDPULSE_COLLECT_LOG=debug` in the environment does the same, and the option wins over it. The line that
+  says [what to change in AWS](#what-to-change-in-aws) and a failed command's `error:` are written at every level.
+  With the chart: `--set 'extraArgs={--log-level,debug}'`.
 - **It checks `[[accounts]]` against a qloudpulse without that sync.** With `[deliver.qloudpulse]`, `run` then asks
   which accounts qloudpulse feeds from this source's bundles (`GET /v1/collection-sources/<source id>`, with the
   upload token; the answer is `{"sourceId": …, "accounts": [{"accountId": …, "name": …}]}`). When an admin has moved bundles to an
@@ -722,10 +738,8 @@ What to change: https://app.qloudpulse.com/account/offline?company=acme&source=m
   replaces the source's last one, so an empty one says that nothing is missing. A run that failed for another reason,
   such as no network, sends none. The same run also says when it runs next:
   [When it runs next, on qloudpulse](#when-it-runs-next-on-qloudpulse).
-- **What a run did not look at again stays on the list.** The bill, the inventory behind it, the forecast and carbon are
-  read once a day, and a run that cannot use a role reads nothing through it. What an earlier run lacked there is sent
-  again until a run makes the same call, for seven days at most, or until the config changes
-  (`output_dir/.access-daily.json` keeps it). An account that has left the organization is taken off the list.
+- **The bill, the forecast and carbon are read once a day.** What they lacked stays on the list until the next daily
+  run, or until the config changes (`output_dir/.access-daily.json` keeps it). Every other hour checks the rest again.
 - **Who sends none**: a config without `[deliver.qloudpulse]`, one with `account_ids = "pseudonymize"` (roles and
   accounts would give the ids away), the build that cannot contact qloudpulse, and `collect` and the UI's sample, which
   only read. A qloudpulse without the page, or any refusal, is logged with `QLOUDPULSE_COLLECT_LOG=debug`: the run goes
@@ -839,10 +853,10 @@ role there.
 | Not checked yet | Nothing is known of this role, such as after it changed |
 | Not read | `exclude` names the account, so no role is tried in it. It says so when the organization has no active account with that id, such as a closed one or a mistyped id |
 
-A check assumes each role and calls nothing else through it, so missing reads show after a run. A missing read goes once
-a run makes the same call and AWS allows it, or after seven days in which no run made it. The
-[report to qloudpulse](#what-to-change-in-aws) goes by the same rule. The statuses are in `.roles.json` in the output
-directory, with the accounts' names, and stay on this machine.
+A check assumes each role and calls nothing else through it, so missing reads show after a run, and go after the
+next run that makes the refused call again once the role allows it. Under `run --ui` a check does not wait for a cycle
+that is collecting. The statuses are in `.roles.json` in the output directory, with the accounts' names, and stay on
+this machine.
 
 - **Change role** tries the new role first. When AWS refuses it, the file keeps the old one, and the page says why.
 - **Read account**, on a **Not read** account that the organization lists, starts reading it: through the default

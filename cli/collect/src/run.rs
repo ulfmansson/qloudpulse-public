@@ -866,7 +866,15 @@ impl Client {
     ) -> Result<(collect::cur::CurOutcome, Vec<collect::cur::BillRow>)> {
         let settings = Self::cur_settings(c, now, collect::cur::QUERY_TIMEOUT);
         log::info("reading the bill", &[("periods", settings.periods.join(","))]);
-        collect::cur::collect(caller, payer, &settings)
+        let read = collect::cur::collect(caller, payer, &settings)?;
+        // The months asked for say little about how far the export has come: the days in the answer do.
+        let mut fields = vec![("rows", read.1.len().to_string())];
+        if let Some((first, last)) = collect::cur::day_range(&read.1) {
+            fields.push(("first_day", first.to_string()));
+            fields.push(("last_day", last.to_string()));
+        }
+        log::info("bill read", &fields);
+        Ok(read)
     }
 
     pub(crate) fn cur_settings(

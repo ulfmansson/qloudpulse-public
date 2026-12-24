@@ -1260,6 +1260,22 @@ mod tests {
     }
 
     #[test]
+    fn a_check_does_not_wait_for_a_cycle() {
+        use super::super::state::{Checked, lock};
+        // No config there: the check ends without a call to AWS.
+        let path = tempfile::tempdir().unwrap().keep().join("none.toml");
+        let s = Arc::new(Shared::new(path, "127.0.0.1:7781".parse().unwrap(), vec![], None));
+        let _cycle = lock(&s.collector);
+        super::super::start_check(s.clone());
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while matches!(*lock(&s.check), Checked::Running { .. }) {
+            assert!(std::time::Instant::now() < until, "the check waits for the cycle");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(matches!(*lock(&s.check), Checked::Done { ok: false, .. }));
+    }
+
+    #[test]
     fn the_run_history_says_run_starts_with_a_cycle() {
         let (s, app) = under_run();
         let page = body(call(app, get("/runs", "127.0.0.1:7781", Some(&s.token))));
