@@ -587,6 +587,75 @@ mod tests {
     }
 
     #[test]
+    fn the_list_shows_what_exclude_leaves_out_as_not_read() {
+        let (s, app) = organization();
+        assert!(!page(&s, &app, "/accounts").contains("Not read"), "nothing is left out");
+        // B has a role of its own, so it is read all the same. C, whose role AWS refused, is left out.
+        let text = std::fs::read_to_string(&s.config_path).unwrap();
+        let excluded = format!("exclude = [\"{B}\", \"{C}\"]\nmember_role");
+        std::fs::write(&s.config_path, text.replace("member_role", &excluded)).unwrap();
+        let list = page(&s, &app, "/accounts");
+        assert!(
+            list.contains("2 accounts read, 1 not read. 1 role needs a change."),
+            "{list}"
+        );
+        for filter in [
+            r#"show=all">All 3<"#,
+            r#"show=bad">Needs a change 1<"#,
+            r#"show=other">Other role 1<"#,
+            r#"show=excluded">Not read 1<"#,
+        ] {
+            assert!(list.contains(filter), "{filter}: {list}");
+        }
+        let at = |text: &str| list.find(text).unwrap_or_else(|| panic!("no {text}: {list}"));
+        assert!(
+            at(&format!("<b>{A}</b>")) < at(&format!("<small>{C}</small>")),
+            "it is last"
+        );
+        assert!(at(&format!("<small>{C}</small>")) < at("Left out by exclude in the config file."));
+        assert!(
+            !list.contains("Can't be used"),
+            "what was seen of its role is not its status"
+        );
+        let change = |id: &str| format!("change=account%3A{id}");
+        assert!(
+            list.contains(&change(B)) && !list.contains(&change(C)),
+            "it has no role to change"
+        );
+        assert!(!page(&s, &app, &format!("/accounts?{}", change(C))).contains("New role for"));
+
+        let only = page(&s, &app, "/accounts?show=excluded");
+        assert!(only.contains(C) && !only.contains("<b>dev</b>") && !only.contains(&format!("<b>{A}</b>")));
+        for other in ["bad", "other"] {
+            let shown = page(&s, &app, &format!("/accounts?show={other}"));
+            assert!(shown.contains("<b>dev</b>") && !shown.contains(C), "{other}: {shown}");
+        }
+
+        // An id the organization's listing does not have: an account that was closed, or a typo.
+        let (config, _) = crate::config::Config::load(&s.config_path).unwrap();
+        let kept = config.output_dir.join(".roles.json");
+        let roles = std::fs::read_to_string(&kept).unwrap();
+        let without = format!(r#""members":["{A}","{B}"]"#);
+        std::fs::write(
+            &kept,
+            roles.replace(&format!(r#""members":["{A}","{B}","{C}"]"#), &without),
+        )
+        .unwrap();
+        let list = page(&s, &app, "/accounts");
+        assert!(
+            list.contains("the organization lists no active account with this id"),
+            "{list}"
+        );
+
+        // Before the organization is listed, the config's ids are shown without a name.
+        std::fs::remove_file(&kept).unwrap();
+        let list = page(&s, &app, "/accounts");
+        assert!(list.contains("2 accounts read, 1 not read."), "{list}");
+        assert!(list.contains(&format!("<b>{C}</b>")) && list.contains("Left out by exclude"));
+        assert!(list.contains("once its hub role has listed them"));
+    }
+
+    #[test]
     fn a_role_that_cannot_be_one_changes_nothing() {
         let (s, app) = organization();
         let before = std::fs::read(&s.config_path).unwrap();

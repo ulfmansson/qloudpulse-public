@@ -89,6 +89,21 @@ impl Roles {
         out
     }
 
+    /// The accounts `[organization] exclude` keeps `config` from reading, each with whether the organization's
+    /// listing has it: `None` until that organization was listed. One with an `[[accounts]]` entry is read, so it
+    /// is not among them.
+    pub fn left_out(&self, config: &Config) -> BTreeMap<String, Option<bool>> {
+        let Some(o) = &config.organization else {
+            return BTreeMap::new();
+        };
+        let listed = self.management.as_deref() == Some(o.management_account()) && !self.members.is_empty();
+        o.exclude
+            .iter()
+            .filter(|id| config.accounts.iter().all(|a| &a.id != *id))
+            .map(|id| (id.clone(), listed.then(|| self.members.contains(id))))
+            .collect()
+    }
+
     /// What was seen of the role `config` reads account `id` through.
     pub fn account(&self, config: &Config, id: &str) -> Option<&Seen> {
         let role = config.role_of(id)?;
@@ -359,5 +374,47 @@ mod tests {
         roles.accounts.get_mut(A).unwrap().named_in.clear();
         roles.add(&c, &run(&[OTHER], true, true), Some(&members), at(50));
         assert!(missing(&roles, &c).is_empty());
+    }
+
+    #[test]
+    fn an_excluded_account_is_left_out_unless_it_has_a_role_of_its_own() {
+        const C: &str = "123456789012";
+        let hub = role(A, "qloudpulse-collect");
+        let parse = |more: &str| {
+            let text = format!(
+                "source_id = \"main\"\n[organization]\nrole_arn = \"{hub}\"\nexclude = [\"{B}\", \"{C}\"]\n{more}"
+            );
+            Config::parse_at(text.as_bytes(), Path::new("/x/c.toml")).unwrap()
+        };
+        let c = parse("");
+        let own = parse(&format!(
+            "[[accounts]]\nid = \"{B}\"\nrole_arn = \"{}\"\n",
+            role(B, "audit")
+        ));
+        let left_out = |roles: &Roles, c: &Config| roles.left_out(c).into_iter().collect::<Vec<_>>();
+        let ids = |ids: &[&str]| ids.iter().map(|id| id.to_string()).collect::<BTreeSet<_>>();
+
+        // Before the organization is listed, the config's ids are all there is.
+        let mut roles = Roles::default();
+        assert_eq!(left_out(&roles, &c), [(C.into(), None), (B.into(), None)]);
+
+        // Listed: B is an account of it, and C is not.
+        let mut access = Access::default();
+        access.hub = Some(hub.clone());
+        let members = [A.to_string(), B.to_string()];
+        roles.add(&c, &access, Some(&members), Timestamp::from_second(10).unwrap());
+        assert_eq!(roles.read_by(&c), ids(&[A]));
+        assert_eq!(left_out(&roles, &c), [(C.into(), Some(false)), (B.into(), Some(true))]);
+
+        // With an entry of its own, B is read whatever `exclude` says.
+        assert_eq!(roles.read_by(&own), ids(&[A, B]));
+        assert_eq!(left_out(&roles, &own), [(C.into(), Some(false))]);
+
+        // Nothing is left out of a config that reads no organization.
+        assert!(
+            roles
+                .left_out(&Config::parse_at(b"source_id = \"main\"\n", Path::new("/x/c.toml")).unwrap())
+                .is_empty()
+        );
     }
 }

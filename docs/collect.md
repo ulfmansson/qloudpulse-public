@@ -788,6 +788,11 @@ The `?` beside a field says what it is, where to find the value, and gives an ex
 Once it is set up, the page is a list of accounts: the role of each, whether it works, and when it was last read. Those
 that need a change come first. **Check all roles** tries them without collecting anything.
 
+The accounts that `[organization] exclude` leaves out are on the list too, last and as **Not read**, so every account of
+the organization is on the page. The line under the heading counts both, such as "6 accounts read, 8 not read", and the
+**Not read** filter shows them alone. To read one, take its id out of `exclude` in the config file. An account that
+`exclude` names and `[[accounts]]` lists is read, through its role there.
+
 | Role status | What it means |
 |---|---|
 | Works | The role can be used, and no read was refused |
@@ -796,6 +801,7 @@ that need a change come first. **Check all roles** tries them without collecting
 | No role | The bill's account is not read and the bill has no role of its own. Give it one |
 | No answer from AWS | AWS did not say, such as without a network |
 | Not checked yet | Nothing is known of this role, such as after it changed |
+| Not read | `exclude` names the account, so no role is tried in it. It says so when the organization has no active account with that id, such as a closed one or a mistyped id |
 
 A check assumes each role and calls nothing else through it, so missing reads show after a run, and go after the
 next run that makes the refused call again once the role allows it. Under `run --ui` a check does not wait for a cycle

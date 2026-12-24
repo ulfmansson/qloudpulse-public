@@ -6,7 +6,7 @@
   {% for r in rows %}
   <tr data-search="{{ r.title }} {{ r.sub }} {{ r.role }}"{% if !r.key.is_empty() %} id="{{ r.key }}"{% endif %}>
     <td data-label="{{ label }}"><b>{{ r.title }}</b>{% if !r.sub.is_empty() %}<small>{{ r.sub }}</small>{% endif %}</td>
-    <td data-label="Role"><code>{{ r.role }}</code>{% if !r.kind.is_empty() %}<small>{{ r.kind }}</small>{% endif %}</td>
+    <td data-label="Role">{% if !r.role.is_empty() %}<code>{{ r.role }}</code>{% endif %}{% if !r.kind.is_empty() %}<small>{{ r.kind }}</small>{% endif %}</td>
     <td data-label="Role status"><span class="pill p-{{ r.status.class }}">{{ r.status.text }}</span>{% if !r.status.detail.is_empty() %}<small>{{ r.status.detail }}</small>{% endif %}</td>
     <td data-label="Last read" class="small">{% if r.read_at.is_empty() %}<span class="muted">{{ r.read }}</span>{% else %}<time datetime="{{ r.read_at }}">{{ r.read }}</time>{% endif %}</td>
     <td class="act">{% if r.can_change %}<a class="btn" href="/accounts?change={{ r.key|urlencode }}#{{ r.key }}" aria-label="Change role for {{ r.title }}">Change role</a>{% endif %}</td>
