@@ -23,7 +23,8 @@ values included, on a log record inside the agent. The rules, for every pipeline
   4. The answer is one of two words, "java" or "dotnet", written out in the config: runtime_hint is set by the
      statements this expects, each to its word, and by no other. Within each of the two series Java comes first and
      .NET is set only where Java is not, so a container that says both is Java. And k8s.container.ready is kept, without
-     `images`, for exactly the images one of its two statements marks.
+     `images`, for exactly the images one of its two statements marks. With workloadState on it is kept of a container
+     that is not ready too, so what decides is a filter after the mark is set, and it looks for the mark itself.
 
 And for every config: no debug exporter, and none of the agent's own traces or metrics are sent. With runtimeHint off
 none of its parts is there. A config this does not understand fails; it is never passed over.
@@ -61,6 +62,9 @@ JAVA_IMAGE = 'set(attributes["runtime_hint"], "java") where metric.name == "k8s.
 DOTNET_IMAGE = ('set(attributes["runtime_hint"], "dotnet") where metric.name == "k8s.container.ready" and '
                 'attributes["runtime_hint"] == nil and ')
 IS_READY = 'metric.name == "k8s.container.ready"'
+# workloadState's filter, which scripts/check-workload-state.py tries on figures.
+READY_STEP = "filter/workload_state_ready"
+READY_UNMARKED = f'{IS_READY} and value_int != 0 and attributes["runtime_hint"] == nil'
 # What a condition on an image's name may be made of: it is matched against patterns, and nothing else is done with it.
 IMAGE_CONDITION = re.compile(
     r'\((?:IsMatch\(resource\.attributes\["container\.image\.name"\], "[^"]*"\)|[() ]|and|or|not)+\)')
@@ -138,7 +142,7 @@ def problems(config):
             found.append(f"{CONNECTOR} feeds {fed}, not the metrics pipeline alone")
         if not reads:
             found.append("a receiver lists objects, and no pipeline has it")
-        found += answer_problems(processors)
+        found += answer_problems(processors, (pipelines.get("metrics") or {}).get("processors") or [])
     else:
         left = [name for part in (receivers, processors, connectors, exporters, pipelines) for name in part
                 if "runtime_hint" in name]
@@ -172,7 +176,7 @@ def marks(statement):
     return None
 
 
-def answer_problems(processors):
+def answer_problems(processors, steps):
     found = []
     step = (processors.get("transform/runtime_hint_container") or {}).get("log_statements") or []
     said = [statement for group in step for statement in group.get("statements") or []]
@@ -196,7 +200,13 @@ def answer_problems(processors):
     kept = [one for one in processors["filter/only_cost_metrics"]["metrics"]["metric"] if IS_READY in one]
     images = any('attributes["container_image_name"]' in one for group in
                  processors["transform/labels"]["metric_statements"] for one in group["statements"])
-    if kept != ([] if images else [f"{IS_READY} and not ({words[0][1]} or {words[1][1]})"]):
+    later = READY_STEP in processors
+    if later:
+        after_the_mark = READY_STEP in steps and steps.index(READY_STEP) > steps.index("transform/labels")
+        does = processors[READY_STEP].get("metrics")
+        if images or not after_the_mark or does != {"datapoint": [READY_UNMARKED]}:
+            found.append(f"rule 4: {READY_STEP} does not drop exactly the ready containers without a mark: {does}")
+    if kept != ([] if images or later else [f"{IS_READY} and not ({words[0][1]} or {words[1][1]})"]):
         found.append(f"rule 4: k8s.container.ready is not kept for exactly the images that are marked: {kept}")
     return found
 
@@ -346,6 +356,13 @@ def broken(config):
     if any(IS_READY in one for one in at(config, ready)):  # not with `images` on, which keeps every container's
         yield broke("rule 4: the .NET images are marked and dropped", swap(ready, " or (IsMatch", " and (IsMatch"))
         yield broke("rule 4: every container is kept", lambda c: at(c, ready).pop())
+    if READY_STEP in config["processors"]:
+        last, order = ("processors", READY_STEP, "metrics", "datapoint"), ("service", "pipelines", "metrics", "processors")
+        yield broke("rule 4: the marked containers are dropped", swap(last, ' and attributes["runtime_hint"] == nil', ""))
+        yield broke("rule 4: every ready container is kept", lambda c: at(c, last).pop())
+        yield broke("rule 4: the filter is in no pipeline", lambda c: at(c, order).remove(READY_STEP))
+        yield broke("rule 4: the filter comes before the mark", lambda c: at(c, order).insert(
+            1, at(c, order).pop(at(c, order).index(READY_STEP))))
     yield broke("rule 3: annotations", put(("processors", "k8s_attributes", "extract", "annotations"),
                                           [{"key": "instrumentation.opentelemetry.io/inject-java", "from": "pod"}]))
     yield broke("the log at level debug", put(("service", "telemetry", "logs", "level"), "debug"))

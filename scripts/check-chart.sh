@@ -3,7 +3,9 @@
 #
 #   1. helm lint.
 #   2. The chart renders with each set of values a customer may give, and refuses the ones it must refuse.
-#      In every render, nothing the agent lists of a pod's spec can reach an exporter (scripts/check-runtime-hint.py).
+#      In every render, nothing the agent lists of a pod's spec can reach an exporter (scripts/check-runtime-hint.py),
+#      and what says that a workload does not work or is not used is sent as docs/agent.md has it, or not at all with
+#      workloadState off (scripts/check-workload-state.py).
 #   3. manifests/qloudpulse-agent.yaml is what the chart renders (scripts/render-manifest.sh --check), so the plain
 #      YAML and the chart cannot differ.
 #   4. The image in that manifest is pinned by the digest Chart.yaml holds.
@@ -105,17 +107,33 @@ render runtime-hint-off "$@" --set token=check --set runtimeHint=false
 render images-without-hint "$@" --set token=check --set runtimeHint=false --set images=true
 render runtime-hint-with-all "$@" --set token=check --set images=true \
   --set 'labels.pod={team}' --set 'labels.namespace={team}' --set environmentNamespaceLabel=environment
-grep -qF 'metric.name == "k8s.container.ready" and not (' "$TMP/defaults.yaml" ||
+# Which workloads do not work or are not used (workloadState, on by default). scripts/check-workload-state.py reads every
+# render further down: a name that starts with workload-state-off has it off, and every other has it on.
+render workload-state-off "$@" --set token=check --set workloadState=false
+render workload-state-off-images "$@" --set token=check --set workloadState=false --set images=true
+render workload-state-off-hint "$@" --set token=check --set workloadState=false --set runtimeHint=false
+render workload-state-off-with-all "$@" --set token=check --set workloadState=false --set images=true \
+  --set profiles.enabled=true --set 'labels.pod={team}' --set 'labels.namespace={team}' \
+  --set environmentNamespaceLabel=environment
+render workload-state-with-all "$@" --set token=check --set images=true --set runtimeHint=false \
+  --set profiles.enabled=true --set 'labels.pod={team}' --set 'labels.namespace={team}' \
+  --set environmentNamespaceLabel=environment
+refuse "a workloadState that is not true or false" "$@" --set token=check --set-string workloadState=yes
+grep -qF 'metric.name == "k8s.container.ready" and not (' "$TMP/workload-state-off.yaml" ||
   fail "k8s_container_ready is sent of containers whose image says neither Java nor .NET"
-if grep -qF 'metric.name == "k8s.container.ready" and not (' "$TMP/images.yaml"; then fail "images=true does not send every image"; fi
+if grep -qF 'metric.name == "k8s.container.ready" and not (' "$TMP/workload-state-off-images.yaml"; then fail "images=true does not send every image"; fi
 for off in runtime-hint-off images-without-hint; do
   if grep -qE 'runtime_hint|k8s_objects' "$TMP/$off.yaml"; then fail "runtimeHint's parts are there with it off: $off"; fi
 done
-if grep -qF 'container\\.ready' "$TMP/runtime-hint-off.yaml"; then fail "k8s_container_ready is sent with images and runtimeHint off"; fi
+if grep -qF 'container\\.ready' "$TMP/workload-state-off-hint.yaml"; then
+  fail "k8s_container_ready is sent with images, runtimeHint and workloadState off"
+fi
 cluster_role() { awk '/^---/ { on = 0 } /^kind: ClusterRole$/ { on = 1 } on' "$1"; }
 [ -n "$(cluster_role "$TMP/defaults.yaml")" ] || fail "no ClusterRole was found in the defaults"
 [ "$(cluster_role "$TMP/defaults.yaml")" = "$(cluster_role "$TMP/runtime-hint-off.yaml")" ] ||
   fail "runtimeHint changes the ClusterRole"
+[ "$(cluster_role "$TMP/defaults.yaml")" = "$(cluster_role "$TMP/workload-state-off.yaml")" ] ||
+  fail "workloadState changes the ClusterRole"
 refuse "a runtimeHint that is not true or false" "$@" --set token=check --set-string runtimeHint=yes
 refuse "images that is not true or false" "$@" --set token=check --set-string images=yes
 refuse "no clusterName" --set endpoint=https://qloudpulse.invalid/api/v1/write --set token=check
@@ -215,7 +233,17 @@ refuse "a nodeSelector that is not a map" "$@" --set token=check --set nodeSelec
 
 step "a pod's spec stays in the agent"
 python3 "$root/scripts/check-runtime-hint.py" "$TMP"/*.yaml "$manifest"
-for rendered in defaults images; do python3 "$root/scripts/check-runtime-hint.py" --self-test "$TMP/$rendered.yaml"; done
+for rendered in defaults images workload-state-off; do
+  python3 "$root/scripts/check-runtime-hint.py" --self-test "$TMP/$rendered.yaml"
+done
+
+step "what says that a workload does not work or is not used"
+# The names of the renders are ours and have no spaces.
+state_off=$(ls "$TMP"/workload-state-off*.yaml)
+state_on=$(ls "$TMP"/*.yaml | grep -v '/workload-state-off[^/]*$')
+# shellcheck disable=SC2086
+python3 "$root/scripts/check-workload-state.py" --on "$manifest" $state_on --off $state_off
+python3 "$root/scripts/check-workload-state.py" --self-test "$TMP/defaults.yaml" "$TMP/images.yaml"
 
 step "which images say Java, and which .NET"
 python3 "$root/scripts/check-java-images.py" "$TMP/defaults.yaml"

@@ -12,7 +12,8 @@
 # and some more for each size and each thousand pods; the first run also pulls four images: k3s, Python for the sink, the
 # Collector Chart.yaml pins, and Microsoft's sample of an ASP.NET Core app. 5,000 pods want about 6 GB of memory for Docker.
 #
-# Six agents run side by side, each from the chart with runtimeHint as it says:
+# Six agents run side by side, each from the chart with runtimeHint as it says. All have workloadState off, which has a
+# script of its own (scripts/try-workload-state.sh):
 #
 #   off       runtimeHint=false
 #   on        as the chart has it, at log level info. "off" and "on" are the measurement
@@ -214,7 +215,7 @@ agent() { # name, runtimeHint, seconds between lists, then sed's arguments for t
   name=agent-$1 hint=$2 every=$3; shift 3
   helm template "$name" "$chart" --namespace "$name" --set clusterName="$name" --set token=try \
     --set endpoint="http://$sink:9009/api/v1/write" --set allowInsecureEndpoint=true \
-    --set kubelet.insecureSkipVerify=true --set runtimeHint="$hint" |
+    --set kubelet.insecureSkipVerify=true --set runtimeHint="$hint" --set workloadState=false |
     sed -e "s/interval: 4m\$/interval: ${every}s/" -e 's/initial_delay: 30s$/initial_delay: 12s/' \
       -e 's/initial_delay: 150s$/initial_delay: 32s/' "$@" >"$work/$name.yaml"
   if grep -qE 'interval: 4m$|initial_delay: [0-9]*0s$' "$work/$name.yaml"; then fail "$name lists at the chart's own times"; fi

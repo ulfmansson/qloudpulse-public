@@ -45,6 +45,9 @@ To upgrade, run the same command with the new chart's file and every `--set` you
 chart's default for any you leave out. From 0.5.0 on the agent marks the
 [containers that look like Java](#which-containers-look-like-java-or-net) by default, and from the first release after
 0.5.0 on those that look like .NET too; `--set runtimeHint=false` turns both off.
+Releases after 0.5.0 also send, by default, what says
+[which workloads do not work or are not used](#which-workloads-do-not-work-or-are-not-used);
+`--set workloadState=false` turns that off.
 
 ## Install with plain YAML
 
@@ -141,7 +144,7 @@ cosign verify-blob-attestation \
   qloudpulse-agent-0.5.0.tgz
 ```
 
-Then read what you are about to apply. The YAML is about 470 lines, and
+Then read what you are about to apply. The YAML is about 510 lines, and
 [What it may read](#what-it-may-read) says what each part is for.
 
 ## On OpenShift
@@ -213,6 +216,7 @@ that names a kubelet is [the kubelet's certificate](#the-kubelets-certificate).
 | `labels.pod`, `labels.namespace` | none | The pod and namespace labels to send, for grouping costs. Node labels are not a setting: [What each node is](#what-each-node-is) lists the ten that are sent |
 | `images` | `false` | Whether to send which image each container runs |
 | `runtimeHint` | `true` | Whether to mark the containers that look like Java, and those that look like .NET. See [Which containers look like Java or .NET](#which-containers-look-like-java-or-net) |
+| `workloadState` | `true` | Whether to send what says that a workload does not work or is not used. See [Which workloads do not work or are not used](#which-workloads-do-not-work-or-are-not-used) |
 | `collectionInterval` | `30s` | How often to read the cluster |
 | `kubelet.insecureSkipVerify` | `false` | Do not check the kubelet's certificate before sending it the service account token. See [The kubelet's certificate](#the-kubelets-certificate) |
 | `resources`, `goMemLimit` | see [`values.yaml`](../charts/qloudpulse-agent/values.yaml) | Raise them together for clusters of more than about 100 nodes or 5,000 pods. See [What it uses](#what-it-uses) |
@@ -227,8 +231,9 @@ that names a kubelet is [the kubelet's certificate](#the-kubelets-certificate).
 ## What it sends
 
 Eight metrics, every 30 seconds, for each pod and node, and two more for the containers that
-[look like Java or .NET](#which-containers-look-like-java-or-net). Nothing else leaves the cluster, because a filter in the
-config drops everything else.
+[look like Java or .NET](#which-containers-look-like-java-or-net). Seven more say
+[which workloads do not work or are not used](#which-workloads-do-not-work-or-are-not-used), and most of those are sent
+only when something is wrong. Nothing else leaves the cluster, because filters in the config drop everything else.
 
 | Metric | From | Says |
 |---|---|---|
@@ -237,14 +242,16 @@ config drops everything else.
 | `k8s_pod_phase` | Kubernetes API | Whether each pod is running |
 | `k8s_node_allocatable_cpu`, `k8s_node_allocatable_memory_bytes` | Kubernetes API | What each node has to give |
 | `k8s_pod_cpu_usage`, `k8s_pod_memory_working_set_bytes` | Kubelet | What each pod used |
-| `k8s_container_ready` | Kubernetes API | That a container's image is one that runs Java or .NET, for those containers alone. With `images` on, which image each container runs, for all of them |
+| `k8s_container_ready` | Kubernetes API | That a container's image is one that runs Java or .NET, for those containers alone. With `images` on, which image each container runs, for all of them. With `workloadState` on, also that a container is not ready |
 | `k8s_container_runtime_hint` | Kubernetes API | That a container sets a variable that Java or .NET programs use, for those containers alone, every four minutes |
+| `k8s_container_restarts`, `k8s_container_status_reason`, `k8s_deployment_desired`, `k8s_deployment_available`, `k8s_statefulset_desired_pods`, `k8s_statefulset_ready_pods` | Kubernetes API | Which workloads do not work: [see below](#which-workloads-do-not-work-or-are-not-used) |
+| `k8s_pod_network_io_bytes_total` | Kubelet | The bytes each pod has received and sent |
 
-Each carries the names of its cluster, namespace, pod, container, node and owning workload. Pod and namespace labels are
-sent only if you list them, on `k8s_pod_phase` alone. Image names and tags are sent only if `images` is on, on
-`k8s_container_ready` alone. What says Java or .NET is one label, `runtime_hint="java"` or `runtime_hint="dotnet"`.
-The two node metrics also say [what each node is](#what-each-node-is). No logs, traces, environment variables or Secrets
-are sent.
+Each carries the names of its cluster, namespace, pod, container, node and owning workload, those of them it has.
+Pod and namespace labels are sent only if you list them, on `k8s_pod_phase` alone. Image names and tags are sent only if
+`images` is on, on `k8s_container_ready` alone. What says Java or .NET is one label, `runtime_hint="java"` or `runtime_hint="dotnet"`.
+The two node metrics also say [what each node is](#what-each-node-is). No logs, events, messages, traces,
+environment variables or Secrets are sent.
 
 ### Which containers look like Java or .NET
 
@@ -285,6 +292,44 @@ only the containers that look like Java or .NET add any.
   until the API answers, waiting longer each time, up to five minutes. With it off the agent starts and waits.
 - **`--set runtimeHint=false` turns it off**, all of it, for Java and for .NET. In the plain YAML, which has it on, use
   the chart instead.
+
+### Which workloads do not work or are not used
+
+A pod holds what it requests on its node whether it works or not. Releases after 0.5.0 send what says that one does not
+work, or that nobody uses it, so that qloudpulse can say what it costs. A figure that would only say that all is well is
+not sent, where it can be left out:
+
+| Metric | Sent when | What it is for |
+|---|---|---|
+| `k8s_container_restarts` | It is above 0 | A container that ends and is started again, over and over |
+| `k8s_container_ready` | It is 0. A container [marked as Java or .NET](#which-containers-look-like-java-or-net), and every container with `images` on, sends it when it is 1 too | A container that runs and cannot do its work, or does not run |
+| `k8s_container_status_reason`, always 1 | The container waits or has stopped for one of the reasons below | Why, in one word, on the label `k8s_container_status_reason` |
+| `k8s_deployment_desired`, `k8s_deployment_available` | Always | "0 of 3 running", also when no pod could be made |
+| `k8s_statefulset_desired_pods`, `k8s_statefulset_ready_pods` | Always | The same for a StatefulSet |
+| `k8s_pod_network_io_bytes_total` | Always, two for each pod: `direction` is `receive` or `transmit` | A pod that works and that nothing calls |
+
+The reasons are `ContainerCreating`, `CrashLoopBackOff`, `CreateContainerConfigError`, `ErrImagePull`, `ImagePullBackOff`,
+`OOMKilled`, `Error` and `ContainerCannotRun`. The Collector has a fixed list of nine, and the ninth, `Completed`, is not
+sent.
+
+- **No message is sent, and no log or event is read.** Kubernetes keeps a message beside each reason, and a program can
+  leave one when it stops. Either can hold anything, a password too. They come with the list of pods, as the pods' specs
+  do, and stay in the agent's memory: the Collector makes a figure of the reason's name alone. A reason that is not in its
+  list is not sent at all, and the container then only says that it is not ready.
+- **A healthy pod adds two series**, its traffic. A Deployment or a StatefulSet adds two, and a container that is broken
+  up to three: its restarts, that it is not ready, and the reason. A container that has finished, such as a Job's, is not
+  ready either, and says so until its pod is removed.
+- **What it does not see.** Only a pod's ordinary containers are looked at. While an init container fails, the others
+  say that they are not ready, with no reason. A container that is killed for memory and started again mostly says
+  `CrashLoopBackOff`, since `OOMKilled` holds only until Kubernetes makes it wait.
+- **The traffic is of the pod's `eth0` alone**, which is every pod's first interface, and the interface's name is not
+  sent. What goes over a second one, as Multus adds, is not counted. A pod on the node's own network (`hostNetwork`)
+  reports the traffic of the whole node where the node's interface is named `eth0`, and none where it is not.
+- **It needs no new permission.** The [ClusterRole](#what-it-may-read) is what it was before.
+- **`--set workloadState=false` turns it off**, all of it. In the plain YAML, which has it on, use the chart instead.
+
+[`scripts/check-workload-state.py`](../scripts/check-workload-state.py) puts example figures through the config of every
+render, and fails the Agent checks if something else than this would be sent.
 
 ### What each node is
 
@@ -344,12 +389,14 @@ workloads it lists.
 
 So what the agent's service account can read is wider than what the agent sends. From a pod, the config puts these on
 a metric and nothing else: the names of its namespace, node, containers and owning workload, its own name, its phase,
-each container's CPU and memory request and its memory limit, that a container looks like Java or .NET, the labels you
-listed, and each container's image if `images` is on. From a
-node it puts on a metric its name, the CPU and memory it has to give, and the ten labels under
+each container's CPU and memory request and its memory limit, that a container looks like Java or .NET, how many
+times it has started again, that it is not ready and the one word that says why, the labels you listed, and each
+container's image if `images` is on. From a Deployment or a StatefulSet it puts its name and namespace and how many pods
+it wants and has. From a node it puts on a metric its name, the CPU and memory it has to give, and the ten labels under
 [What each node is](#what-each-node-is); its other labels and its annotations stay in the cluster too.
-Environment variables, command lines, annotations, and images unless `images` is on, never leave the cluster. What
-does leave, unless you turn `runtimeHint` off, is the answer drawn from the variables' names and the image's:
+Environment variables, command lines, annotations, the messages in a pod's status, and images unless `images` is on, never
+leave the cluster. What does leave, unless you turn `runtimeHint` off, is the answer drawn from the variables' names and
+the image's:
 [that a container looks like Java or .NET](#which-containers-look-like-java-or-net). No receiver or processor in the config
 copies the names or values themselves onto a metric. The one pipeline that reads the pod spec drops the values in its first step
 and ends in a connector, not in an exporter. The filter drops every metric but the ones above, and the exporter sends
@@ -389,6 +436,10 @@ Collector can turn metrics away once its own memory passes 55% of the limit, abo
 512 Mi, 5,000 pods made it do so for a few seconds after it started.
 
 `runtimeHint=false` saves some of the memory.
+
+The table was measured before the agent had [`workloadState`](#which-workloads-do-not-work-or-are-not-used). What that
+adds has been measured outside a cluster only, with the same Collector reading made-up pods: 23 to 33 MiB more at the
+highest with 3,000 pods, and 26 to 57 MiB with 5,000. `workloadState=false` saves it.
 
 ## An optional NetworkPolicy
 
@@ -550,6 +601,15 @@ looks for it in all that the agent sends and logs, and measures what the agent u
 PODS="3000 5000" scripts/try-runtime-hint.sh
 ```
 
+**What says that a workload does not work or is not used** is one of the Collector's experimental figures and several
+ordinary ones. `scripts/check-workload-state.py` has what each has to be sent with. Try a change in a cluster too. This
+makes one in Docker with a workload broken in each way, compares what arrives with what should, looks for the message a
+crashed container left in all that the agent sends and logs, and measures what the agent uses with the figures on and off:
+
+```bash
+PODS="3000 5000" scripts/try-workload-state.sh
+```
+
 **A new Collector version** changes two lines of [`Chart.yaml`](../charts/qloudpulse-agent/Chart.yaml) in one commit,
 `appVersion` and the digest under `annotations`, with the manifest rendered again:
 
@@ -569,6 +629,8 @@ PODS="3000 5000" scripts/try-runtime-hint.sh
 
 4. Run `scripts/try-runtime-hint.sh`. Three of the parts `runtimeHint` uses are alpha, and what one of them writes to the
    log is not something a config check can see.
+5. Run `scripts/try-workload-state.sh`. The Collector marks `k8s.container.status.reason` as experimental, so its name,
+   its label or its list of reasons can change.
 
 The Agent checks ask the registry on every pull request and once a week whether the tag still has the pinned digest:
 `scripts/image-digest.sh --check`.

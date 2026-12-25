@@ -29,6 +29,13 @@ environment variables in the pod spec, and sends neither of the two. Turn both o
 docs/agent.md, "Which containers look like Java or .NET", says more.
 {{- end }}
 
+Which workloads do not work or are not used: {{ if .Values.workloadState }}sent{{ else }}not sent{{ end }} (workloadState).
+{{- if .Values.workloadState }}
+The agent sends restarts, containers that are not ready and why, the pods each Deployment and StatefulSet wants and has,
+and each pod's network bytes. It sends no message, and reads no log or event. Turn it off with --set workloadState=false.
+docs/agent.md, "Which workloads do not work or are not used", says more.
+{{- end }}
+
 Profiles for Cost by code: {{ if .Values.profiles.enabled }}on{{ else }}off{{ end }} (profiles.enabled).
 {{- if .Values.profiles.enabled }}
 A DaemonSet of Grafana Alloy profiles the CPU use of the pods on every node with eBPF: native code, HotSpot JVM,

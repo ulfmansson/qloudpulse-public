@@ -53,6 +53,14 @@ images: false
 # docs/agent.md for a large cluster. false turns all of it off.
 runtimeHint: true
 
+# Sends the figures that say which workloads do not work or are not used, so that qloudpulse can say what they cost: how
+# many times a container has started again, that it is not ready, why it waits or stopped, how many pods each Deployment
+# and StatefulSet wants and has, and the bytes each pod receives and sends. The first three are sent only of a container
+# that has something to say, so a healthy pod adds two series. The reason is one of nine names, such as
+# CrashLoopBackOff: no message is sent, and no log or event is read. docs/agent.md, "Which workloads do not work or are
+# not used", has each one. false turns all of it off.
+workloadState: true
+
 kubelet:
   # The agent reads CPU and memory use from each node's kubelet, and sends its service account token to do so. It
   # first checks the kubelet's serving certificate against the cluster CA. Set this to true only on a cluster whose

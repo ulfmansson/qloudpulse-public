@@ -118,6 +118,17 @@ minutes, which is how long a Prometheus query looks back for a series' last samp
 {{- end }}
 
 {{/*
+What workloadState lets through the filter, as the end of its list of names: nothing when it is off. Whether a
+container is ready is in the list already when `images` or `runtimeHint` is on.
+*/}}
+{{- define "qloudpulse-agent.workloadStateMetrics" -}}
+{{- if .Values.workloadState -}}
+{{- if not (or .Values.images .Values.runtimeHint) }}|container\\.ready{{ end -}}
+|container\\.(restarts|status\\.reason)|deployment\\.(desired|available)|statefulset\\.(desired|ready)_pods|pod\\.network\\.io
+{{- end -}}
+{{- end }}
+
+{{/*
 A pod's node selector, as YAML: the one given, with kubernetes.io/os: linux beside it unless it names an operating
 system itself. Both images are Linux images, so a pod put on a Windows node would never start. It is added here and
 is not a default in values.yaml, so that it holds however the values arrive: a selector of your own cannot replace it,
