@@ -9,8 +9,8 @@
 # It asks no cluster but its own: every kubectl is the one inside the k3s container, and no kubeconfig on this machine
 # is read or written. It makes one Docker network and two containers, all named qp-runtime-hint-<number>, and removes
 # them when it ends. The cluster runs in a privileged container, as k3s in Docker has to. It takes about four minutes,
-# and some more for each size and each thousand pods; the first run also pulls three images: k3s, Python for the sink, and the
-# Collector Chart.yaml pins. 5,000 pods want about 6 GB of memory for Docker.
+# and some more for each size and each thousand pods; the first run also pulls four images: k3s, Python for the sink, the
+# Collector Chart.yaml pins, and Microsoft's sample of an ASP.NET Core app. 5,000 pods want about 6 GB of memory for Docker.
 #
 # Six agents run side by side, each from the chart with runtimeHint as it says:
 #
@@ -25,8 +25,9 @@
 # The last four list the first 100 pods and not all of them, or their logs would run to gigabytes. To finish in
 # minutes, "on" lists the pods every 40 seconds and not every 4 minutes, so it prints the cost of one round of lists
 # and what that comes to at the chart's interval. Its two halves are 20 seconds apart: the memory_limiter collects
-# garbage every 10 seconds at most, and lists closer than that would have it turn metrics away as the chart's do not. No scheduler takes the pods and nothing runs in them: their status,
-# which holds the image's name the agent reads, is written by this script.
+# garbage every 10 seconds at most, and lists closer than that would have it turn metrics away as the chart's do not. No
+# scheduler takes the pods and nothing runs in them: their status, which holds the image's name the agent reads, is
+# written by this script. The one that does run is Microsoft's sample, so that one image's name is as a kubelet writes it.
 #
 # Needs docker, helm, awk and sed.
 set -eu
@@ -36,6 +37,7 @@ PYTHON_IMAGE=${PYTHON_IMAGE:-python:3.13-alpine}
 PODS=${PODS:-200}
 FEW=100
 PULL=40
+SAMPLE_IMAGE=${SAMPLE_IMAGE:-mcr.microsoft.com/dotnet/samples:aspnetapp}
 WINDOW=80
 MARKER=marker-7f3a9c-must-not-leave
 IMAGE_MARKER=image-7f3a9c-must-not-leave
@@ -129,10 +131,82 @@ add_pods() { # from, to
 by_variable() { awk -v n="$1" 'BEGIN { for (i = 0; i < n; i++) if ((i % 5 == 0 && i % 40 != 15) || i % 5 == 3) c++; print c + 0 }'; }
 by_image() { awk -v n="$1" 'BEGIN { for (i = 0; i < n; i++) if (i % 10 == 7) c++; print c + 0 }'; }
 
+# The .NET pods, one a line: its name, its image, the variables it sets, and what the agent has to say of it by a
+# variable and by its image. Every variable is set to the first marker, and so is one named PASSWORD. The images that are
+# not Microsoft's have the second marker in their folder.
+net_pods() {
+  for variable in ASPNETCORE_ENVIRONMENT DOTNET_ENVIRONMENT ASPNETCORE_URLS ASPNETCORE_HTTP_PORTS DOTNET_gcServer \
+    DOTNET_GCHeapHardLimit DOTNET_GCHeapHardLimitPercent CORECLR_ENABLE_PROFILING DOTNET_STARTUP_HOOKS; do
+    echo "net-$(echo "$variable" | tr 'A-Z_' 'a-z-') registry.invalid/$IMAGE_MARKER/main:1 $variable dotnet none"
+  done
+  cat <<LIST
+net-none registry.invalid/$IMAGE_MARKER/main:1 SETTING none none
+net-near-variables registry.invalid/$IMAGE_MARKER/main:1 MY_ASPNETCORE_URLS,ASPNETCORE_URLS_OLD,DOTNET_GCSERVER,dotnet_environment none none
+net-near-image registry.invalid/$IMAGE_MARKER/dotnet/orders-api:1 SETTING none none
+net-microsofts mcr.microsoft.com/dotnet/runtime:10.0 SETTING none dotnet
+net-mirrored registry.invalid/$IMAGE_MARKER/dotnet/aspnet:10.0 SETTING none dotnet
+net-program registry.invalid/$IMAGE_MARKER/jellyfin:1 SETTING none dotnet
+net-by-each registry.invalid/$IMAGE_MARKER/orders-dotnet:1 ASPNETCORE_URLS dotnet dotnet
+net-both-variables registry.invalid/$IMAGE_MARKER/main:1 DOTNET_gcServer,JAVA_TOOL_OPTIONS java none
+net-both-image mcr.microsoft.com/dotnet/spark:1 SETTING none java
+net-image-java registry.invalid/$IMAGE_MARKER/openjdk:17 ASPNETCORE_URLS dotnet java
+LIST
+}
+# As pods(), and one whose value names every variable: a name that is only in a value says nothing.
+net_yaml() {
+  net_pods | awk -v m="$MARKER" '{
+    printf "apiVersion: v1\nkind: Pod\nmetadata:\n  name: %s\n  namespace: few\n", $1
+    printf "  labels: {team: %s%s}\n  annotations: {note: %s}\n", m, (NR % 2 ? ", pod-template-hash: 5d4f8b7c9" : ""), m
+    printf "spec:\n  schedulerName: nobody\n  containers:\n    - name: main\n      image: %s\n", $2
+    printf "      command: [run, %s]\n      env:\n        - {name: PASSWORD, value: %s}\n", m, m
+    printf "        - {name: NOTES, value: \"ASPNETCORE_ENVIRONMENT DOTNET_gcServer JAVA_OPTS %s\"}\n", m
+    n = split($3, names, ",")
+    for (i = 1; i <= n; i++) printf "        - {name: %s, value: %s}\n", names[i], m
+    printf "status:\n  phase: Running\n  containerStatuses:\n"
+    printf "    - {name: main, image: \"%s\", imageID: \"\", ready: true, restartCount: 0, containerID: \"containerd://net-%d\", ", $2, NR
+    print "state: {running: {startedAt: \"2026-01-01T00:00:00Z\"}}}\n---"
+  }'
+}
+# Microsoft's sample, which runs. Its image sets ASPNETCORE_HTTP_PORTS itself, where the pod spec does not show it.
+sample_yaml() {
+  cat <<SAMPLE
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: net-sample, namespace: few}
+spec:
+  selector: {matchLabels: {app: net-sample}}
+  template:
+    metadata: {labels: {app: net-sample}}
+    spec:
+      containers:
+        - name: main
+          image: $SAMPLE_IMAGE
+          env: [{name: PASSWORD, value: $MARKER}]
+          readinessProbe: {httpGet: {path: /, port: 8080}}
+SAMPLE
+}
+# What has to be said of the .NET pods, and what an agent said: a line for each mark, "<pod> variable|image <runtime>".
+net_marks() {
+  { net_pods; echo "net-sample $SAMPLE_IMAGE - none dotnet"; } |
+    awk '$4 != "none" { print $1, "variable", $4 } $5 != "none" { print $1, "image", $5 }' | sort
+}
+net_said() { # what series() printed, of both metrics
+  sed -n 's/^\(k8s_container_[a-z_]*\){.*k8s_pod_name="\(net-[^"]*\)".*runtime_hint="\([^"]*\)".*/\2 \1 \3/p' |
+    sed -e 's/ k8s_container_ready / image /' -e 's/ k8s_container_runtime_hint / variable /' \
+      -e 's/^net-sample-[^ ]*/net-sample/' | sort -u
+}
+
 first=${PODS%% *}
 step "$first pods"
 add_pods 0 "$first"
 k get --raw /api/v1/pods | wc -c | awk -v n="$first" '{ printf "a list of them all is %.1f MB, %.1f KB a pod\n", $1 / 1e6, $1 / 1e3 / n }'
+net_yaml >"$work/net.yaml"
+k create -f - <"$work/net.yaml" >/dev/null
+k replace --subresource=status -f - <"$work/net.yaml" >/dev/null
+sample_yaml | k create -f - >/dev/null
+k -n few rollout status deployment/net-sample --timeout=300s >/dev/null || {
+  k -n few describe pods -l app=net-sample | tail -20; fail "Microsoft's sample did not start"; }
+echo "and $(net_pods | grep -c .) pods with the marks of .NET, and Microsoft's sample, which runs"
 
 step "six agents"
 # Each is installed as agent-<name>: a bare "on" or "off" is true or false in YAML, and no label may be that.
@@ -231,6 +305,7 @@ series() { # agent, metric: its series, each once
   grep "^$2{" "$work/kept/series" | grep -F "k8s_cluster_name=\"agent-$1\"" | sort -u || true
 }
 hints() { series "$1" k8s_container_runtime_hint; }
+of_app() { grep 'k8s_pod_name="app-' || true; }
 lines() { grep -c . || true; }
 for name in off on today debug error control; do
   expect "$name's log is there from its start" yes "$([ "$(count 'Everything is ready' "$work/$name.log")" -gt 0 ] && echo yes || echo no)"
@@ -244,27 +319,42 @@ logs_it() { grep -aF -- "$IMAGE_MARKER" "$work/$1.log" | sed -n 's/.*"otelcol.co
 [ -n "$(logs_it today)" ] || fail "no part of today's agent logs an image's name at debug, so there is nothing to compare with"
 for name in debug error; do expect "parts of $name that log an image's name" "$(logs_it today)" "$(logs_it $name)"; done
 expect "requests with an image's name, of every agent" 0 "$(count "$IMAGE_MARKER" "$work/kept/raw")"
+expect "requests with the name of one of Microsoft's images" 0 "$(count mcr.microsoft.com "$work/kept/raw")"
+named() { grep -acE 'JAVA|CATALINA_OPTS|SPRING_PROFILES|ASPNETCORE|DOTNET_|CORECLR' "$1" || true; }
+expect "requests with a variable's name, of every agent" 0 "$(named "$work/kept/raw")"
+for name in off on; do expect "lines of $name's log with a variable's name" 0 "$(named "$work/$name.log")"; done
 expect "the failing statement failed" yes "$([ "$(count 'failed to execute statement' "$work/error.log")" -gt 0 ] && echo yes || echo no)"
 
 for name in off today; do
   expect "containers $name marked by a variable" 0 "$(hints $name | lines)"
   expect "containers $name marked by an image" 0 "$(series $name k8s_container_ready | lines)"
 done
-expect "containers on marked by a variable" "$(by_variable "$first")" "$(hints on | lines)"
-for name in debug error; do expect "containers $name marked by a variable" "$(by_variable $FEW)" "$(hints $name | lines)"; done
+expect "containers on marked by a variable" "$(by_variable "$first")" "$(hints on | of_app | grep -F 'runtime_hint="java"' | lines)"
+for name in debug error; do expect "containers $name marked by a variable" "$(by_variable $FEW)" "$(hints $name | of_app | grep -F 'runtime_hint="java"' | lines)"; done
 wrong=$(hints on | sed -n 's/.*k8s_container_name="\([^"]*\)".*k8s_pod_name="app-\([0-9]*\)".*/\2 \1/p' |
   awk '!($1 % 5 == 0 && $1 % 40 != 15 && $2 == "main") && !($1 % 5 == 3 && $2 == "beside")' | lines)
 expect "of those, not the Java ones" 0 "$wrong"
-expect "containers on marked by an image" "$(by_image "$first")" "$(series on k8s_container_ready | grep -F 'runtime_hint="java"' | lines)"
+expect "containers on marked by an image" "$(by_image "$first")" "$(series on k8s_container_ready | of_app | grep -F 'runtime_hint="java"' | lines)"
 wrong=$(series on k8s_container_ready | sed -n 's/.*k8s_container_name="\([^"]*\)".*k8s_pod_name="app-\([0-9]*\)".*/\2 \1/p' |
   awk '!($1 % 10 == 7 && $2 == "main")' | lines)
 expect "k8s_container_ready of any other container" 0 "$wrong"
+expect "of all those, marked as .NET" 0 "$({ hints on; series on k8s_container_ready; } | of_app | grep -F 'runtime_hint="dotnet"' | lines)"
+net_marks >"$work/net.expected"
+for name in on debug error; do
+  { hints $name; series $name k8s_container_ready; } | net_said >"$work/net.$name"
+  expect "marks of the .NET pods by $name, of $(grep -c . "$work/net.expected")" "as they have to be" \
+    "$(cmp -s "$work/net.expected" "$work/net.$name" && echo "as they have to be" || echo different)"
+  diff "$work/net.expected" "$work/net.$name" || true
+done
+expect "k8s_container_ready with neither mark" 0 "$(series on k8s_container_ready | grep -vF 'runtime_hint="' | lines)"
 for name in off on; do
   expect "containers $name sent a memory limit for" "$first" \
     "$(series $name k8s_container_memory_limit_bytes | grep 'k8s_pod_name="app-.* 1.34218e+08$' | lines)"
 done
-hints on | head -1
-series on k8s_container_ready | head -1
+for runtime in java dotnet; do
+  hints on | grep -F "runtime_hint=\"$runtime\"" | head -1
+  series on k8s_container_ready | grep -F "runtime_hint=\"$runtime\"" | head -1
+done
 expect "ClusterRole rules, on and off" same "$([ "$(k get clusterrole agent-on -o jsonpath='{.rules}')" = \
   "$(k get clusterrole agent-off -o jsonpath='{.rules}')" ] && echo same || echo different)"
 

@@ -22,11 +22,11 @@ account token. Turn it off once your kubelets have certificates signed by the cl
 says which clusters that is, and what kubelet.insecureSkipVerify=true costs.
 {{- end }}
 
-Containers that look like Java: {{ if .Values.runtimeHint }}marked{{ else }}not marked{{ end }} (runtimeHint).
+Containers that look like Java or .NET: {{ if .Values.runtimeHint }}marked{{ else }}not marked{{ end }} (runtimeHint).
 {{- if .Values.runtimeHint }}
-The agent sends runtime_hint="java" for them, drawn from the image's name and the names of environment variables in the
-pod spec, and sends neither of the two. Turn it off with --set runtimeHint=false. docs/agent.md, "Which containers look
-like Java", says more.
+The agent sends runtime_hint="java" or runtime_hint="dotnet" for them, drawn from the image's name and the names of
+environment variables in the pod spec, and sends neither of the two. Turn both off with --set runtimeHint=false.
+docs/agent.md, "Which containers look like Java or .NET", says more.
 {{- end }}
 
 Profiles for Cost by code: {{ if .Values.profiles.enabled }}on{{ else }}off{{ end }} (profiles.enabled).

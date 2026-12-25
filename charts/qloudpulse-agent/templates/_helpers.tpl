@@ -50,6 +50,22 @@ for: what they are set to is dropped before anything reads it.
 {{- end }}
 
 {{/*
+The same for .NET. Each is matched whole and as it is written here, since a program on Linux reads them so. The last two
+are what the OpenTelemetry Operator sets on a container it adds its .NET agent to.
+*/}}
+{{- define "qloudpulse-agent.dotnetVariables" -}}
+- ASPNETCORE_ENVIRONMENT
+- DOTNET_ENVIRONMENT
+- ASPNETCORE_URLS
+- ASPNETCORE_HTTP_PORTS
+- DOTNET_gcServer
+- DOTNET_GCHeapHardLimit
+- DOTNET_GCHeapHardLimitPercent
+- CORECLR_ENABLE_PROFILING
+- DOTNET_STARTUP_HOOKS
+{{- end }}
+
+{{/*
 Whether an image's name says Java, as an OTTL condition on the resource k8s_cluster makes for a container. It reads the
 last part of the name alone, so neither a registry's host nor a team's folder can match: a runtime or a program that
 runs on one, as a whole word with or without a version's digits (openjdk, java17, cp-kafka). Debezium's images are named
@@ -67,6 +83,30 @@ third list is the names that word would wrongly take out. scripts/check-java-ima
 {{- $javaAfterAll := list "keycloak-operator" "flink-kubernetes-operator" "kafka-ui" -}}
 {{- $name := "resource.attributes[\"container.image.name\"]" -}}
 ((IsMatch({{ $name }}, "(^|[/._-])({{ join "|" $java }})[0-9]*([._-][^/]*)?$") or IsMatch({{ $name }}, "(^|/)debezium/[^/]+$")) and not IsMatch({{ $name }}, "(^|[/._-])({{ join "|" $other }})([._-][^/]*)?$")) or IsMatch({{ $name }}, "(^|/)({{ join "|" $javaAfterAll }})$")
+{{- end }}
+
+{{/*
+Whether an image's name says .NET, as an OTTL condition like the one above. Any of four things says so:
+  1. It is one of Microsoft's own, under dotnet/ in its registry, or its Aspire dashboard.
+  2. It is a copy of one of those in another registry: a folder dotnet/ and then one of the names Microsoft has there.
+     A folder dotnet/ with any other name in it is a team's, and says nothing.
+  3. The last part of the name has the runtime's own name in it as a whole word, with or without a version's digits
+     (dotnet-runtime, dotnet8, aspnet, orders-dotnet).
+  4. It is a program that runs on .NET, by the whole last part of the name, so that neither a program's exporter nor
+     a service of a company's own that is named after one matches. Where that part alone is too common a name, its
+     folder counts too. scripts/check-dotnet-images.py says for each where its own source or docs say so.
+An image that says Java as well is Java (mcr.microsoft.com/dotnet/spark): where this is used, Java is asked first.
+*/}}
+{{- define "qloudpulse-agent.dotnetImage" -}}
+{{- $microsofts := list "aspnet" "runtime" "runtime-deps" "sdk" "samples" "monitor" "monitor/base" "aspire-dashboard"
+      "reverse-proxy" "yarp" "framework/(runtime|aspnet|wcf|sdk|samples)" -}}
+{{- $programs := list "bagetter" "btcpayserver" "data-api-builder" "duplicati" "jackett" "jellyfin" "kavita" "kurrentdb"
+      "lidarr" "nethermind" "nopcommerce" "ombi" "orchardcore-cms-linux" "prowlarr" "radarr" "ravendb" "readarr"
+      "servicecontrol(-audit|-monitoring)?" "servicepulse" "sonarr" "squidex"
+      "bitwarden/(admin|api|attachments|events|icons|identity|notifications|scim|sso)" "eventstore/eventstore"
+      "microsoft/garnet" "octopusdeploy/(octopusdeploy|tentacle|kubernetes-agent-tentacle)" "technitium/dns-server" -}}
+{{- $name := "resource.attributes[\"container.image.name\"]" -}}
+IsMatch({{ $name }}, "^mcr[.]microsoft[.]com/(dotnet/|aspire/(nightly/)?dashboard$)") or IsMatch({{ $name }}, "(^|/)dotnet/((core|nightly)/)?({{ join "|" $microsofts }})$") or IsMatch({{ $name }}, "(^|[/._-])(dotnet|aspnet)(core)?[0-9]*([._-][^/]*)?$") or IsMatch({{ $name }}, "(^|/)({{ join "|" $programs }})$")
 {{- end }}
 
 {{/*

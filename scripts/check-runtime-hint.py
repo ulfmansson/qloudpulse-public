@@ -4,7 +4,8 @@
   scripts/check-runtime-hint.py <file>...     each file is what `helm template qloudpulse-agent` wrote
   scripts/check-runtime-hint.py --self-test <file>
                                               the file has runtimeHint on: breaks its config in each way the rules
-                                              below forbid, and fails if one of the broken configs passes
+                                              below forbid, and fails if one of the broken configs passes, or is
+                                              refused by another rule than the one it breaks
 
 runtimeHint has the k8s_objects receiver list every pod, and that puts each pod's whole spec, literal environment
 values included, on a log record inside the agent. The rules, for every pipeline with such a receiver in it:
@@ -16,9 +17,13 @@ values included, on a log record inside the agent. The rules, for every pipeline
      writes the whole record to the log at level debug before its first statement, so not even one that would drop the
      values may come before it.
 
-  3. An image's name, which k8s_cluster puts beside each container's metrics, only answers whether it says Java. It
-     becomes a label nowhere but in the two that `images` sets. And k8s_attributes reads no annotation: it writes what
-     it knows of a pod to the log at level debug.
+  3. An image's name, which k8s_cluster puts beside each container's metrics, only answers whether it says Java or
+     .NET. It becomes a label nowhere but in the two that `images` sets. And k8s_attributes reads no annotation: it
+     writes what it knows of a pod to the log at level debug.
+  4. The answer is one of two words, "java" or "dotnet", written out in the config: runtime_hint is set by the
+     statements this expects, each to its word, and by no other. Within each of the two series Java comes first and
+     .NET is set only where Java is not, so a container that says both is Java. And k8s.container.ready is kept, without
+     `images`, for exactly the images one of its two statements marks.
 
 And for every config: no debug exporter, and none of the agent's own traces or metrics are sent. With runtimeHint off
 none of its parts is there. A config this does not understand fails; it is never passed over.
@@ -37,22 +42,41 @@ LISTS_OBJECTS = {"k8s_objects", "k8sobjects"}  # the receiver's name, and the on
 PIPELINE = "logs/runtime_hint"
 RECEIVER = "k8s_objects/runtime_hint"
 CONNECTOR = "signal_to_metrics/runtime_hint"
-VARIABLES = ("JAVA_TOOL_OPTIONS|JDK_JAVA_OPTIONS|_JAVA_OPTIONS|JAVA_OPTS|JAVA_HOME|CATALINA_OPTS|"
-             "SPRING_PROFILES_ACTIVE")
+JAVA_VARIABLES = ["JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "_JAVA_OPTIONS", "JAVA_OPTS", "JAVA_HOME", "CATALINA_OPTS",
+                  "SPRING_PROFILES_ACTIVE"]
+DOTNET_VARIABLES = ["ASPNETCORE_ENVIRONMENT", "DOTNET_ENVIRONMENT", "ASPNETCORE_URLS", "ASPNETCORE_HTTP_PORTS",
+                    "DOTNET_gcServer", "DOTNET_GCHeapHardLimit", "DOTNET_GCHeapHardLimitPercent",
+                    "CORECLR_ENABLE_PROFILING", "DOTNET_STARTUP_HOOKS"]
 FIRST_STEP = {
     "allow_all_keys": False,
     "allowed_keys": ["k8s.namespace.name", "metadata", "uid", "name", "spec", "containers", "env"],
-    "allowed_values": [f"^({VARIABLES})$", "^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$"],
+    "allowed_values": [f"^({'|'.join(JAVA_VARIABLES + DOTNET_VARIABLES)})$", "^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$"],
     "blocked_values": ["(?s)^.*$"],
     "summary": "silent",
 }
 NOT_FINISHED = "status.phase!=Succeeded,status.phase!=Failed"
 # Two lists that together are every pod, so that no more than one of them is in memory at a time.
 LISTS = [("pod-template-hash", NOT_FINISHED), ("!pod-template-hash", NOT_FINISHED)]
+JAVA_IMAGE = 'set(attributes["runtime_hint"], "java") where metric.name == "k8s.container.ready" and '
+DOTNET_IMAGE = ('set(attributes["runtime_hint"], "dotnet") where metric.name == "k8s.container.ready" and '
+                'attributes["runtime_hint"] == nil and ')
+IS_READY = 'metric.name == "k8s.container.ready"'
+# What a condition on an image's name may be made of: it is matched against patterns, and nothing else is done with it.
+IMAGE_CONDITION = re.compile(
+    r'\((?:IsMatch\(resource\.attributes\["container\.image\.name"\], "[^"]*"\)|[() ]|and|or|not)+\)')
 IMAGE_STATEMENTS = re.compile(
-    r'set\(attributes\["runtime_hint"\], "java"\) where metric\.name == "k8s\.container\.ready" and '
-    r'|set\(attributes\["container_image_(name|tag)"\], resource\.attributes\["container\.image\.\1"\]\) '
+    r'set\(attributes\["container_image_(name|tag)"\], resource\.attributes\["container\.image\.\1"\]\) '
     r'where metric\.name == "k8s\.container\.ready" and ')
+# The step that turns the variables' names into the answer, whole. A statement more could put a name in its place.
+ANSWER = [
+    'set(attributes["k8s.container.name"], body["name"])',
+    'set(cache["env"], SliceToMap(body["env"], ["name"], ["name"])) where body["env"] != nil',
+    *(f'set(attributes["runtime_hint"], "java") where cache["env"] != nil and cache["env"]["{name}"] != nil'
+      for name in JAVA_VARIABLES),
+    *('set(attributes["runtime_hint"], "dotnet") where attributes["runtime_hint"] == nil and cache["env"] != nil and '
+      f'cache["env"]["{name}"] != nil' for name in DOTNET_VARIABLES),
+    'set(body, "")',
+]
 TAKEN_FROM_THE_RESOURCE = ["k8s.namespace.name", "k8s.pod.uid", "k8s.pod.name", "k8s.container.name"]
 TAKEN_FROM_THE_RECORD = ["runtime_hint"]
 
@@ -108,12 +132,13 @@ def problems(config):
             found.append(f"{RECEIVER} may have both lists in memory at once: {listed}")
         found += connector_problems(connectors)
         if set(connectors) != {CONNECTOR}:
-            found.append(f"the connectors are {sorted(connectors)}, not {CONNECTOR} alone")
+            found.append(f"rule 1: the connectors are {sorted(connectors)}, not {CONNECTOR} alone")
         fed = sorted(name for name, pipeline in pipelines.items() if CONNECTOR in (pipeline.get("receivers") or []))
         if fed != ["metrics"]:
             found.append(f"{CONNECTOR} feeds {fed}, not the metrics pipeline alone")
         if not reads:
             found.append("a receiver lists objects, and no pipeline has it")
+        found += answer_problems(processors)
     else:
         left = [name for part in (receivers, processors, connectors, exporters, pipelines) for name in part
                 if "runtime_hint" in name]
@@ -125,17 +150,54 @@ def problems(config):
             found.append(f"rule 3: {name} reads annotations")
         for group in (processor.get("metric_statements") or []) if kind(name) == "transform" else []:
             for statement in group["statements"]:
-                if "container.image" in statement and not IMAGE_STATEMENTS.match(statement):
-                    found.append(f"rule 3: {name} does more with an image than say Java: {statement}")
+                if "container.image" in statement and not (IMAGE_STATEMENTS.match(statement) or marks(statement)):
+                    found.append(f"rule 3: {name} does more with an image than say Java or .NET: {statement}")
 
     for name in exporters:
         if kind(name) != "prometheus_remote_write":
-            found.append(f"there is an exporter that is not prometheus_remote_write: {name}")
+            found.append(f"rule 1: there is an exporter that is not prometheus_remote_write: {name}")
     telemetry = service.get("telemetry") or {}
     if (telemetry.get("metrics") or {}).get("level") != "none" or "traces" in telemetry:
         found.append(f"the agent sends its own metrics or traces: {telemetry}")
     if (telemetry.get("logs") or {}) != {"level": "info"}:
         found.append(f"the agent's log is not at level info and on the console alone: {telemetry.get('logs')}")
+    return found
+
+
+def marks(statement):
+    """For a statement that marks an image: the word it sets, and its condition on the image's name. None for others."""
+    for word, begins in (("java", JAVA_IMAGE), ("dotnet", DOTNET_IMAGE)):
+        if statement.startswith(begins) and IMAGE_CONDITION.fullmatch(statement[len(begins):]):
+            return word, statement[len(begins):]
+    return None
+
+
+def answer_problems(processors):
+    found = []
+    step = (processors.get("transform/runtime_hint_container") or {}).get("log_statements") or []
+    said = [statement for group in step for statement in group.get("statements") or []]
+    if said != ANSWER or len(step) != 1 or set(step[0]) != {"context", "statements"}:
+        strange = [one for one in said if one not in ANSWER] or [one for one in ANSWER if one not in said]
+        found.append(f"rule 4: transform/runtime_hint_container does not say Java, then .NET, and no more: {strange}")
+    # Every statement that names the label, wherever it is.
+    setting = []
+    for name, processor in processors.items():
+        if kind(name) != "transform" or name == "transform/runtime_hint_container":
+            continue
+        for part, groups in processor.items():
+            for group in groups if part.endswith("_statements") else []:
+                setting += [(name, group, one) for one in group.get("statements") or [] if "runtime_hint" in one]
+    words = [marks(one) for _, _, one in setting]
+    if [word and word[0] for word in words] != ["java", "dotnet"] or any(
+            name != "transform/labels" or set(group) != {"context", "statements"} for name, group, _ in setting):
+        found.append("rule 4: an image's name does not say Java, then .NET where it is not Java, and no more: "
+                     f"{[one for _, _, one in setting]}")
+        return found
+    kept = [one for one in processors["filter/only_cost_metrics"]["metrics"]["metric"] if IS_READY in one]
+    images = any('attributes["container_image_name"]' in one for group in
+                 processors["transform/labels"]["metric_statements"] for one in group["statements"])
+    if kept != ([] if images else [f"{IS_READY} and not ({words[0][1]} or {words[1][1]})"]):
+        found.append(f"rule 4: k8s.container.ready is not kept for exactly the images that are marked: {kept}")
     return found
 
 
@@ -186,6 +248,8 @@ def broken(config):
     first = ("processors", "redaction/runtime_hint")
     metric = ("connectors", CONNECTOR, "logs", 0)
     labels = ("processors", "transform/labels", "metric_statements", 0, "statements")
+    answer = ("processors", "transform/runtime_hint_container", "log_statements", 0, "statements")
+    ready = ("processors", "filter/only_cost_metrics", "metrics", "metric")
 
     def at(root, path):
         for part in path:
@@ -237,6 +301,51 @@ def broken(config):
     yield broke("rule 3: an image's name as the answer", lambda c: at(c, labels).append(
         'set(attributes["runtime_hint"], resource.attributes["container.image.name"]) where '
         'metric.name == "k8s.container.ready"'))
+    yield broke("rule 3: an image's name in the .NET statement", lambda c: at(c, labels).__setitem__(
+        slice(None), [one.replace('"dotnet")', 'resource.attributes["container.image.name"])') for one in at(c, labels)]))
+    yield broke("rule 3: an image's name in the .NET statement's condition", lambda c: at(c, labels).__setitem__(
+        slice(None), [one + ' and set(attributes["i"], resource.attributes["container.image.name"])'
+                      if '"dotnet")' in one else one for one in at(c, labels)]))
+    dotnet = [one for one in at(config, answer) if '"dotnet")' in one]
+    java = [one for one in at(config, answer) if '"java")' in one]
+
+    def swap(path, old, new):
+        """Every statement at the path with the text in it changed; an error where there is nothing to change."""
+        def change(c):
+            before = at(c, path)
+            after = [one.replace(old, new) for one in before]
+            if after == before:
+                raise SystemExit(f"check-runtime-hint: nothing to break: {old}")
+            before[:] = after
+        return change
+
+    not_java = 'attributes["runtime_hint"] == nil and '
+    yield broke("rule 4: a variable's name as the answer", lambda c: at(c, answer).insert(
+        -1, 'set(attributes["runtime_hint"], body["env"][0]["name"])'))
+    yield broke("rule 4: a variable's name as the .NET answer", swap(answer, '"dotnet")', 'cache["env"])'))
+    yield broke("rule 4: another word", swap(answer, '"dotnet")', '".net")'))
+    yield broke("rule 4: another word for an image", swap(labels, '"dotnet")', '".net")'))
+    yield broke("rule 4: the body is kept", lambda c: at(c, answer).pop())
+    yield broke("rule 4: a .NET variable is not looked for", lambda c: at(c, answer).remove(dotnet[-1]))
+    yield broke("rule 4: a Java variable is not looked for", lambda c: at(c, answer).remove(java[-1]))
+    yield broke("rule 4: a variable the first step does not let through", lambda c: at(c, answer).insert(
+        -1, dotnet[-1].replace("DOTNET_STARTUP_HOOKS", "DOTNET_NOLOGO")))
+    yield broke("rule 2: the first step masks the .NET variables", lambda c: at(c, first)["allowed_values"].__setitem__(
+        0, f"^({'|'.join(JAVA_VARIABLES)})$"))
+    yield broke("rule 4: a variable of each is .NET", swap(answer, not_java, ""))
+    yield broke("rule 4: an image of each is .NET", swap(labels, not_java, ""))
+    yield broke("rule 4: .NET before Java, by a variable", lambda c: at(c, answer).__setitem__(
+        slice(2, -1), dotnet + java))
+    yield broke("rule 4: .NET before Java, by an image", lambda c: at(c, labels).insert(
+        0, at(c, labels).pop(next(i for i, one in enumerate(at(c, labels)) if '"dotnet")' in one))))
+    yield broke("rule 4: no image is .NET", lambda c: at(c, labels).__setitem__(
+        slice(None), [one for one in at(c, labels) if '"dotnet")' not in one]))
+    yield broke("rule 4: the label in another step", lambda c: at(
+        c, ("processors", "transform/runtime_hint_pod", "log_statements", 0, "statements")).append(
+        'set(attributes["runtime_hint"], body["metadata"]["name"])'))
+    if any(IS_READY in one for one in at(config, ready)):  # not with `images` on, which keeps every container's
+        yield broke("rule 4: the .NET images are marked and dropped", swap(ready, " or (IsMatch", " and (IsMatch"))
+        yield broke("rule 4: every container is kept", lambda c: at(c, ready).pop())
     yield broke("rule 3: annotations", put(("processors", "k8s_attributes", "extract", "annotations"),
                                           [{"key": "instrumentation.opentelemetry.io/inject-java", "from": "pod"}]))
     yield broke("the log at level debug", put(("service", "telemetry", "logs", "level"), "debug"))
@@ -248,10 +357,16 @@ def main(arguments):
         config = config_of(arguments[1])
         if PIPELINE not in config["service"]["pipelines"] or problems(config):
             raise SystemExit(f"check-runtime-hint: {arguments[1]} is not a good config with runtimeHint on")
-        passed = [name for name, changed in broken(config) if not problems(changed)]
+        tried = [(name, problems(changed)) for name, changed in broken(config)]
+        passed = [name for name, found in tried if not found]
         if passed:
             raise SystemExit("check-runtime-hint: these broken configs passed: " + "; ".join(passed))
-        print(f"each of {len(list(broken(config)))} broken configs is refused")
+        rule = re.compile(r"rule \d:")
+        others = [name for name, found in tried
+                  if rule.match(name) and not any(one.startswith(rule.match(name).group()) for one in found)]
+        if others:
+            raise SystemExit("check-runtime-hint: these were refused, and not by their own rule: " + "; ".join(others))
+        print(f"each of {len(tried)} broken configs is refused, by the rule it breaks")
         return
     if not arguments:
         raise SystemExit(__doc__)

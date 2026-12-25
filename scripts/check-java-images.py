@@ -74,6 +74,13 @@ def patterns(path):
     return [re.compile(one) for one in found]
 
 
+def says_java(path):
+    """What the chart's condition answers for an image's name, as a function of the name."""
+    java, folder, other, after_all = patterns(path)
+    return lambda name: bool((java.search(name) or folder.search(name)) and not other.search(name)
+                             or after_all.search(name))
+
+
 def main(arguments):
     names = {**{n: True for n in JAVA}, **{n: False for n in NOT_JAVA}, **WRONG_BUT_KNOWN}
     if arguments == ["--names"]:
@@ -82,10 +89,10 @@ def main(arguments):
         return
     if len(arguments) != 1:
         raise SystemExit(__doc__)
-    java, folder, other, after_all = patterns(arguments[0])
+    says = says_java(arguments[0])
     wrong = []
     for name, expected in names.items():
-        said = bool((java.search(name) or folder.search(name)) and not other.search(name) or after_all.search(name))
+        said = says(name)
         if said != expected:
             wrong.append(f"{name} is {'marked' if said else 'not marked'}")
     if wrong:

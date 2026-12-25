@@ -97,16 +97,16 @@ done
   fail "a node label with an empty value is not sent as true"
 # Each container's memory limit, without being asked for.
 grep -qF 'container\\.((cpu|memory)_request|memory_limit)' "$TMP/defaults.yaml" || fail "the memory limit is not sent"
-# Which containers look like Java (runtimeHint, on by default). One pipeline reads every pod's spec for it:
+# Which containers look like Java or .NET (runtimeHint, on by default). One pipeline reads every pod's spec for it:
 # scripts/check-runtime-hint.py says what keeps the spec inside the agent, and it reads every render further down. The
-# agent may read no more than before, so the ClusterRole is the same, on and off. scripts/check-java-images.py tries
-# the list of image names.
+# agent may read no more than before, so the ClusterRole is the same, on and off. scripts/check-java-images.py and
+# scripts/check-dotnet-images.py try the lists of image names.
 render runtime-hint-off "$@" --set token=check --set runtimeHint=false
 render images-without-hint "$@" --set token=check --set runtimeHint=false --set images=true
 render runtime-hint-with-all "$@" --set token=check --set images=true \
   --set 'labels.pod={team}' --set 'labels.namespace={team}' --set environmentNamespaceLabel=environment
 grep -qF 'metric.name == "k8s.container.ready" and not (' "$TMP/defaults.yaml" ||
-  fail "k8s_container_ready is sent of containers whose image does not say Java"
+  fail "k8s_container_ready is sent of containers whose image says neither Java nor .NET"
 if grep -qF 'metric.name == "k8s.container.ready" and not (' "$TMP/images.yaml"; then fail "images=true does not send every image"; fi
 for off in runtime-hint-off images-without-hint; do
   if grep -qE 'runtime_hint|k8s_objects' "$TMP/$off.yaml"; then fail "runtimeHint's parts are there with it off: $off"; fi
@@ -215,10 +215,11 @@ refuse "a nodeSelector that is not a map" "$@" --set token=check --set nodeSelec
 
 step "a pod's spec stays in the agent"
 python3 "$root/scripts/check-runtime-hint.py" "$TMP"/*.yaml "$manifest"
-python3 "$root/scripts/check-runtime-hint.py" --self-test "$TMP/defaults.yaml"
+for rendered in defaults images; do python3 "$root/scripts/check-runtime-hint.py" --self-test "$TMP/$rendered.yaml"; done
 
-step "which images say Java"
+step "which images say Java, and which .NET"
 python3 "$root/scripts/check-java-images.py" "$TMP/defaults.yaml"
+python3 "$root/scripts/check-dotnet-images.py" "$TMP/defaults.yaml"
 
 step "the plain YAML is the chart"
 sh "$root/scripts/render-manifest.sh" --check

@@ -64,7 +64,10 @@
       }
     },
     "images": { "type": "boolean" },
-    "runtimeHint": { "type": "boolean" },
+    "runtimeHint": {
+      "type": "boolean",
+      "description": "Marks the containers that look like Java with runtime_hint=\"java\", and those that look like .NET with runtime_hint=\"dotnet\". Neither an image's name nor a variable's name or value is sent. false turns both off."
+    },
     "image": {
       "type": "object",
       "properties": {

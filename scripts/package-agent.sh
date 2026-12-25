@@ -42,8 +42,9 @@ It runs the OpenTelemetry Collector $app_version, pulled by digest:
 
 From 0.5.0 on it sends each container's memory limit, and marks the containers that look like Java, with a label drawn
 from the image's name and the names of environment variables in the pod spec. Neither of the two is sent.
-\`runtimeHint=false\` turns the marking off. docs/agent.md, "Which containers look like Java", says how it is done. The
-default memory limit is 768 Mi, and was 512 Mi before.
+The first release after 0.5.0 marks those that look like .NET too, in the same way.
+\`runtimeHint=false\` turns the marking of both off. docs/agent.md, "Which containers look like Java or .NET", says how it
+is done. The default memory limit is 768 Mi from 0.5.0 on, and was 512 Mi before.
 
 With \`profiles.enabled=true\` (off by default, and never in the plain YAML) it also runs Grafana Alloy $alloy_version
 on every node, for Cost by code, pulled by digest:

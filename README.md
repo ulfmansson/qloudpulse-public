@@ -21,7 +21,7 @@ signed build provenance, so you can check what you run before you run it.
 Everything the agent does is in a config you can read, in
 [`templates/configmap.yaml`](charts/qloudpulse-agent/templates/configmap.yaml). It reads the cluster through a
 read-only ClusterRole and sends eight metrics on CPU and memory requests, limits and usage, and marks the containers that
-look like Java. Nothing else is sent, unless you turn on `images` to add which image each container runs. The two node metrics also say what each node is, from ten node
+look like Java or .NET. Nothing else is sent, unless you turn on `images` to add which image each container runs. The two node metrics also say what each node is, from ten node
 labels such as its VM size, region and operating system, so that qloudpulse can price it.
 With qloudpulse's Enterprise plan you can also turn on `profiles`: a DaemonSet of Grafana Alloy that profiles which code
 uses the CPU, for Cost by code. It is off by default, and runs as root in each node's PID namespace with seven
