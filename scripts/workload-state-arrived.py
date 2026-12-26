@@ -5,22 +5,30 @@
                                               each other as the clusters agent-on, agent-off and agent-images
 
 Each line is a series and its value. The workloads are in the namespace shop, and one with a name not known here fails.
+So does a namespace: every one of the cluster has to say that it is there, those without pods too, and of those nothing
+else may arrive but that nightly has a CronJob with no job running.
 """
 import re
 import sys
 
 NEW = {"k8s_container_restarts", "k8s_container_status_reason", "k8s_deployment_desired", "k8s_deployment_available",
-       "k8s_statefulset_desired_pods", "k8s_statefulset_ready_pods", "k8s_pod_network_io_bytes_total"}
+       "k8s_statefulset_desired_pods", "k8s_statefulset_ready_pods", "k8s_pod_network_io_bytes_total",
+       "k8s_cronjob_active_jobs"}
 READY, REASON, NETWORK = "k8s_container_ready", "k8s_container_status_reason", "k8s_pod_network_io_bytes_total"
+# A namespace's own figure is of no workload, so it is judged apart from NEW.
+PHASE, JOBS = "k8s_namespace_phase", "k8s_cronjob_active_jobs"
+NAMESPACES = ["agent-control", "agent-debug", "agent-images", "agent-off", "agent-on", "default", "empty", "kube-node-lease",
+              "kube-public", "kube-system", "nightly", "shop"]
+NO_PODS = {"empty": [PHASE], "nightly": [JOBS, PHASE]}
 EVERY = {"environment", "k8s_cluster_name", "k8s_namespace_name", "k8s_workload_kind", "k8s_workload_name",
          "otel_scope_name", "otel_scope_version"}
 POD = EVERY | {"k8s_pod_name", "k8s_node_name"}
 LABELS = {READY: POD | {"k8s_container_name"}, "k8s_container_restarts": POD | {"k8s_container_name"},
           REASON: POD | {"k8s_container_name", REASON}, NETWORK: POD | {"direction"},
-          **{name: EVERY for name in NEW if "deployment" in name or "statefulset" in name}}
-KIND = {"db": "StatefulSet", "done": "Job", "oom-once": "Job"}
+          **{name: EVERY for name in NEW if "deployment" in name or "statefulset" in name or name == JOBS}}
+KIND = {"db": "StatefulSet", "done": "Job", "every-minute": "CronJob", "oom-once": "Job"}
 CONTAINERS = {"healthy": ["beside", "main"]}
-WORKLOADS = ["crash", "db", "done", "healthy", "host-net", "never-ready", "no-image", "no-pod", "oom", "oom-once"]
+WORKLOADS = ["crash", "db", "done", "every-minute", "healthy", "host-net", "never-ready", "no-image", "no-pod", "oom", "oom-once"]
 RESTARTED = ["crash", "oom"]
 NOT_READY = ["crash", "done", "never-ready", "no-image", "oom", "oom-once"]
 # A container that starts again and again is seen between two starts, and now and then as it ends or starts. So: what
@@ -31,7 +39,7 @@ WAITS = {"crash": ({"CrashLoopBackOff"}, {"CrashLoopBackOff", "Error", "Containe
          "no-image": ({"ErrImagePull", "ImagePullBackOff"}, {"ErrImagePull", "ImagePullBackOff"})}
 WANTS = {"db": (2, 2), "no-pod": (3, 0), "healthy": (1, 1), "host-net": (1, 1), **{
     name: (1, 0) for name in ("crash", "never-ready", "no-image", "oom")}}
-STEADY = {"healthy", "db", "never-ready", "no-pod", "done"}
+STEADY = {"healthy", "db", "never-ready", "no-pod", "done", "every-minute"}
 
 wrong = []
 
@@ -44,20 +52,24 @@ def expect(what, has_to_be, is_):
 
 
 def read(path):
-    """agent -> metric -> workload -> the series, as (labels, values in the order they came)."""
-    agents = {}
+    """Of the workloads in shop: agent -> metric -> workload -> the series, as (labels, values in the order they came).
+    Of every namespace: agent -> (namespace, metric) -> the series, the same way."""
+    agents, namespaces = {}, {}
     with open(path, encoding="utf-8") as file:
         for line in file:
             held = re.fullmatch(r"(\w+)\{(.*)\} (\S+)\n?", line)
             if not held:
                 raise SystemExit(f"workload-state-arrived: not a series: {line}")
             labels = dict(re.findall(r'(\w+)="([^"]*)"', held[2]))
-            if labels.get("k8s_namespace_name") != "shop":
+            around = namespaces.setdefault(labels["k8s_cluster_name"], {}).setdefault(
+                (labels.get("k8s_namespace_name", "none"), held[1]), {})
+            around.setdefault(tuple(sorted(labels.items())), []).append(float(held[3]))
+            if labels.get("k8s_namespace_name") != "shop" or held[1] == PHASE:
                 continue
             of = agents.setdefault(labels["k8s_cluster_name"], {}).setdefault(held[1], {})
             series = of.setdefault(labels.get("k8s_workload_name", "none"), {})
             series.setdefault(tuple(sorted(labels.items())), []).append(float(held[3]))
-    return agents
+    return agents, namespaces
 
 
 def flat(sent, metric):
@@ -114,16 +126,40 @@ def judge(name, sent, images):
         f"{w} {labels['direction']} {values[0]:.0f} {values[-1]:.0f}" for labels, values, w in sorted(flat(sent, NETWORK), key=str)))
 
 
+def judge_namespaces(name, sent):
+    """What an agent that sends the new figures says of the namespaces, and all it says of those without pods."""
+    print(f"\n{name}, the namespaces")
+    expect("namespaces that say they are there", NAMESPACES, sorted(namespace for namespace, metric in sent if metric == PHASE))
+    phases = [one for (_, metric), series in sent.items() if metric == PHASE for one in series.items()]
+    expect("series of it", len(NAMESPACES), len(phases))
+    expect("their labels", [tuple(sorted(EVERY - {"k8s_workload_kind", "k8s_workload_name"}))],
+           sorted({tuple(key for key, _ in labels) for labels, _ in phases}))
+    expect("their values", [1.0], sorted({value for _, values in phases for value in values}))
+    for namespace, metrics in NO_PODS.items():
+        expect(f"all that is sent of {namespace}", metrics, sorted(metric for of, metric in sent if of == namespace))
+    # Whose it is, and every value it had: report is between its runs, and every-minute's one run goes on.
+    jobs = [(dict(labels), sorted(set(values))) for (_, metric), series in sent.items() if metric == JOBS
+            for labels, values in series.items()]
+    expect("CronJobs, and how many of their jobs run", [("nightly", "CronJob", "report", [0.0]), ("shop", "CronJob", "every-minute", [1.0])],
+           sorted((labels["k8s_namespace_name"], labels.get("k8s_workload_kind"), labels.get("k8s_workload_name"), values)
+                  for labels, values in jobs))
+    expect("their labels", [tuple(sorted(EVERY))], sorted({tuple(sorted(labels)) for labels, _ in jobs}))
+
+
 def main(path):
-    agents = read(path)
+    agents, namespaces = read(path)
     expect("agents that sent", ["agent-images", "agent-off", "agent-on"], sorted(set(agents) & {"agent-images", "agent-off", "agent-on"}))
     if wrong:
         raise SystemExit("workload-state-arrived: not every agent sent something")
     on, off = agents["agent-on"], agents["agent-off"]
     judge("agent-on", on, False)
     judge("agent-images", agents["agent-images"], True)
+    for name in ("agent-on", "agent-images"):
+        judge_namespaces(name, namespaces[name])
     print("\nagent-off")
     expect("new figures it sent", [], sorted(set(off) & (NEW | {READY})))
+    expect("new figures it sent of any namespace", [], sorted({m for _, m in namespaces["agent-off"]} & (NEW | {PHASE})))
+    expect("what it sent of the namespaces without pods", [], sorted(one for one in namespaces["agent-off"] if one[0] in NO_PODS))
 
     def series(sent, workloads, metrics):
         return {(m, tuple(one for one in labels if one[0] != "k8s_cluster_name"))
@@ -138,6 +174,10 @@ def main(path):
     for metric in sorted(NEW | {READY}):
         for labels, values, _ in flat(on, metric)[:1]:
             print(f"  {metric}{{{', '.join(f'{k}={v!r}' for k, v in labels.items())}}} {values[-1]:g}")
+    print("\nall that agent-on sent of the namespaces without pods")
+    for (namespace, metric), series in sorted(namespaces["agent-on"].items()):
+        for labels, values in series.items() if namespace in NO_PODS else ():
+            print(f"  {metric}{{{', '.join(f'{k}={v!r}' for k, v in labels)}}} {values[-1]:g}")
     if wrong:
         raise SystemExit(f"workload-state-arrived: {len(wrong)} not what they have to be")
 

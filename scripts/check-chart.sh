@@ -243,7 +243,7 @@ state_off=$(ls "$TMP"/workload-state-off*.yaml)
 state_on=$(ls "$TMP"/*.yaml | grep -v '/workload-state-off[^/]*$')
 # shellcheck disable=SC2086
 python3 "$root/scripts/check-workload-state.py" --on "$manifest" $state_on --off $state_off
-python3 "$root/scripts/check-workload-state.py" --self-test "$TMP/defaults.yaml" "$TMP/images.yaml"
+python3 "$root/scripts/check-workload-state.py" --self-test "$TMP/defaults.yaml" "$TMP/images.yaml" "$TMP/workload-state-off.yaml"
 
 step "which images say Java, and which .NET"
 python3 "$root/scripts/check-java-images.py" "$TMP/defaults.yaml"

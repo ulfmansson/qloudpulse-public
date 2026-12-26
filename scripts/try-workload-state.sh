@@ -12,7 +12,7 @@
 # them when it ends. The cluster runs in a privileged container, as k3s in Docker has to. 5,000 pods want about 6 GB of
 # memory for Docker.
 #
-# The workloads, in the namespace shop:
+# The workloads, in the namespace shop, and after them two namespaces that have no pods:
 #
 #   healthy      two containers that work, one of which calls db all the time
 #   crash        ends as soon as it starts, and leaves a message with a made-up secret in it
@@ -23,7 +23,11 @@
 #   no-pod       a Deployment that wants three pods and may make none: its service account does not exist
 #   db           a StatefulSet of two
 #   done         a Job that has finished
+#   every-minute a CronJob whose first run goes on and on, and which starts no other beside it
 #   host-net     runs on the node's network. What it sends is printed and not judged: see docs/agent.md
+#
+#   the namespace empty      nothing in it, and a label with a made-up team that nobody listed
+#   the namespace nightly    one CronJob, report, between its runs: it starts on 29 February
 #
 # The secret is in a Secret object and not in the pod's spec, so the message is the one place the agent could read it.
 #
@@ -54,6 +58,7 @@ SEEN=50
 PULL=40
 WINDOW=80
 SECRET=made-up-secret-7f3a9c-must-not-leave
+TEAM=made-up-team-4b81e2-nobody-listed
 
 root=$(cd "$(dirname "$0")/.." && pwd)
 chart="$root/charts/qloudpulse-agent"
@@ -92,7 +97,7 @@ until k get serviceaccount default >/dev/null 2>&1; do
 done
 k version | sed -n 's/^Server/the cluster runs/p'
 
-step "ten workloads and five agents"
+step "eleven workloads, two namespaces without pods and five agents"
 # A Deployment with one container named main: its name, pods wanted, more of the pod's spec, then its container's lines.
 deployment() {
   printf 'apiVersion: apps/v1\nkind: Deployment\nmetadata: {name: %s, namespace: shop}\nspec:\n  replicas: %s\n' "$1" "$2"
@@ -115,6 +120,41 @@ job() { # name, then its container's lines
 apiVersion: v1
 kind: Namespace
 metadata: {name: shop}
+---
+apiVersion: v1
+kind: Namespace
+metadata: {name: empty, labels: {team: $TEAM}}
+---
+apiVersion: v1
+kind: Namespace
+metadata: {name: nightly}
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata: {name: report, namespace: nightly}
+spec:
+  schedule: "0 0 29 2 *"
+  jobTemplate:
+    spec:
+      template:
+        spec:
+          restartPolicy: Never
+          containers: [{name: main, image: "$BUSYBOX_IMAGE", command: ["true"]}]
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata: {name: every-minute, namespace: shop}
+spec:
+  schedule: "* * * * *"
+  concurrencyPolicy: Forbid
+  jobTemplate:
+    spec:
+      template:
+        metadata: {labels: {app: every-minute}}
+        spec:
+          restartPolicy: Never
+          terminationGracePeriodSeconds: 1
+          containers: [{name: main, image: "$BUSYBOX_IMAGE", command: [sleep, "3600"]}]
 ---
 apiVersion: v1
 kind: Secret
@@ -245,14 +285,14 @@ states() {
 waits_for() {
   states | awk '
     $1 == "healthy" && $4 == "true" && $6 == "true" { ok["healthy"] = 1 }
-    $1 == "host-net" && $4 == "true" { ok["host-net"] = 1 }
+    ($1 == "host-net" || $1 == "every-minute") && $4 == "true" { ok[$1] = 1 }
     $1 == "db" && $4 == "true" { if (++db == 2) ok["db"] = 1 }
     $1 == "never-ready" && $2 == "Running" { ok["never-ready"] = 1 }
     ($1 == "crash" || $1 == "oom") && $3 >= 2 { ok[$1] = 1 }
     $1 == "no-image" && /ErrImagePull|ImagePullBackOff/ { ok["no-image"] = 1 }
     $1 == "oom-once" && $2 == "Failed" { ok["oom-once"] = 1 }
     $1 == "done" && $2 == "Succeeded" { ok["done"] = 1 }
-    END { n = split("healthy host-net db never-ready crash oom no-image oom-once done", all, " ")
+    END { n = split("healthy host-net db never-ready crash oom no-image oom-once done every-minute", all, " ")
           for (i = 1; i <= n; i++) if (!(all[i] in ok)) printf "%s ", all[i] }'
 }
 tries=0
@@ -260,7 +300,11 @@ until left=$(waits_for) && [ -z "$left" ]; do
   tries=$((tries + 1)); [ $tries -lt 90 ] || { k -n shop get pods; fail "these did not come to what they are for: $left"; }
   sleep 2
 done
-k -n shop get deployments,statefulsets,jobs,pods
+k -n shop get deployments,statefulsets,cronjobs,jobs,pods
+k -n nightly get cronjobs
+for name in empty nightly; do
+  [ -z "$(k -n $name get pods -o name)" ] || fail "the namespace $name has a pod"
+done
 # Only what is sent from here on is judged: before it, the workloads were still starting.
 from=$(docker exec "$id-sink" sh -c 'wc -l </kept/series' | tr -d ' ')
 sleep $SEEN
@@ -290,6 +334,8 @@ expect "the control's log has it, so the search finds it" yes "$(some "$(count "
 expect "the requests are there to search" yes "$(some "$(count never-ready "$work/kept/raw")")"
 expect "requests with it, of every agent" 0 "$(count "$SECRET" "$work/kept/raw")"
 expect "requests with the words of the message" 0 "$(count 'could not log in' "$work/kept/raw")"
+expect "the namespace empty has the label" "$TEAM" "$(k get namespace empty -o jsonpath='{.metadata.labels.team}')"
+expect "requests with a namespace's label that was not listed" 0 "$(count "$TEAM" "$work/kept/raw")"
 expect "ClusterRole rules, on and off" same "$([ "$(k get clusterrole agent-on -o jsonpath='{.rules}')" = \
   "$(k get clusterrole agent-off -o jsonpath='{.rules}')" ] && echo same || echo different)"
 
