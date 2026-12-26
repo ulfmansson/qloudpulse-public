@@ -5,12 +5,17 @@
 
 Every request's headers and body, the body with its snappy compression taken off, are appended to <directory>/raw.
 Every sample is a line in <directory>/series: name{label="value",...} value. A search of `raw` for a value therefore
-says whether the agent sent it. scripts/try-runtime-hint.sh runs this. It is no part of the agent.
+says whether the agent sent it. scripts/try-runtime-hint.sh and scripts/try-workload-state.sh run this. It is no part of
+the agent.
+
+It answers before it reads what it was given. An agent waits five seconds for an answer, and keeps what it could not
+send in memory, which with thousands of pods would be measured as the agent's own.
 """
 import http.server
 import os
 import struct
 import sys
+import threading
 
 
 def varint(data, at):
@@ -49,8 +54,9 @@ def unsnappy(data):
             width = 2 if kind == 2 else 4
             length, offset = (tag >> 2) + 1, int.from_bytes(data[at:at + width], "little")
             at += width
-        for _ in range(length):
-            out.append(out[-offset])
+        # What it copies may reach into what it writes: the last `offset` bytes, again and again.
+        start = len(out) - offset
+        out += out[start:start + length] if offset >= length else (out[start:] * (length // offset + 1))[:length]
     if len(out) != size:
         raise ValueError(f"snappy: {len(out)} bytes, and {size} were promised")
     return bytes(out)
@@ -91,21 +97,25 @@ def series(body):
             yield f"{name}{{{text}}} {value:g}"
 
 
+one_at_a_time = threading.Lock()
+
+
 class Sink(http.server.BaseHTTPRequestHandler):
     def do_POST(self):
         body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
+        self.send_response(204)
+        self.end_headers()
         try:
             if self.headers.get("Content-Encoding") == "snappy":
                 body = unsnappy(body)
             lines = list(series(body))
         except (ValueError, IndexError) as error:
             lines = [f"UNREADABLE {error}"]
-        with open(os.path.join(directory, "raw"), "ab") as raw:
-            raw.write(str(self.headers).encode() + body + b"\n")
-        with open(os.path.join(directory, "series"), "a", encoding="utf-8") as kept:
-            kept.writelines(line + "\n" for line in lines)
-        self.send_response(204)
-        self.end_headers()
+        with one_at_a_time:
+            with open(os.path.join(directory, "raw"), "ab") as raw:
+                raw.write(str(self.headers).encode() + body + b"\n")
+            with open(os.path.join(directory, "series"), "a", encoding="utf-8") as kept:
+                kept.writelines(line + "\n" for line in lines)
 
     def log_message(self, *_):
         pass

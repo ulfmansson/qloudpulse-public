@@ -1,0 +1,336 @@
+#!/usr/bin/env python3
+"""Checks what workloadState sends and what it does not, in what the chart renders.
+
+  scripts/check-workload-state.py [--on <file>...] [--off <file>...]
+                                  each file is what `helm template qloudpulse-agent` wrote, with workloadState on or off
+  scripts/check-workload-state.py --self-test <file> <file>
+                                  the first with the chart's defaults, the second with `images` on: breaks their
+                                  configs in each way the rules below forbid, and fails if a broken one passes
+
+It puts example figures through the config's own metrics pipeline: every condition of its filters and every statement
+of transform/labels is run here, on one figure at a time, and what comes out has to be what docs/agent.md says is sent,
+with those labels and no others. So a change that words a condition in another way passes, and one that sends more,
+less or something else fails. The rest is read as it stands:
+
+  1. The Collector makes the reason a container waits or stopped, and nothing else that it leaves out by default. The
+     message beside the reason is in no figure, and the reason a container ended last time is not asked for.
+  2. Nothing reads events or logs: the receivers are the ones that read figures, and runtimeHint's, which
+     scripts/check-runtime-hint.py follows.
+  3. The kubelet's figures are a pod's, for one network interface. With all of them, dropping the interface's name would
+     leave several series with the same labels.
+  4. The eight reasons that do not hold are dropped before k8s_attributes and transform/labels, which would do their
+     work on nine figures for every container.
+
+With workloadState off, the same figures give what they gave before there was one, and none of its parts is there.
+
+Needs python3 and helm. What it knows of the Collector's language is what the chart uses; anything else fails.
+"""
+import copy
+import importlib.util
+import os
+import re
+import sys
+from concurrent.futures import ThreadPoolExecutor
+
+REASONS = ["ContainerCreating", "CrashLoopBackOff", "CreateContainerConfigError", "ErrImagePull", "ImagePullBackOff",
+           "OOMKilled", "Completed", "Error", "ContainerCannotRun"]
+REASON = "k8s.container.status.reason"
+RECEIVERS = {"k8s_cluster", "receiver_creator", "k8s_objects/runtime_hint"}
+FIRST, LAST = "filter/workload_state", "filter/workload_state_ready"
+# Figures the two receivers make, or can be told to make, that are never sent.
+NEVER = ["k8s.container.cpu_limit", "k8s.container.status.state", "k8s.container.storage_request", "k8s.cronjob.active_jobs",
+         "k8s.daemonset.desired_scheduled_nodes", "k8s.daemonset.ready_nodes", "k8s.hpa.current_replicas",
+         "k8s.job.active_pods", "k8s.job.failed_pods", "k8s.namespace.phase", "k8s.node.condition",
+         "k8s.pod.filesystem.usage", "k8s.pod.memory.usage", "k8s.pod.network.errors", "k8s.pod.status_reason",
+         "k8s.pod.volume.usage", "k8s.replicaset.available", "k8s.replicaset.desired", "k8s.resource_quota.used",
+         "k8s.service.endpoint.count", "k8s.statefulset.current_pods", "k8s.statefulset.pod.available",
+         "k8s.statefulset.updated_pods"]
+
+
+class Unknown(Exception):
+    """Something in the config that this does not know how to run."""
+
+
+class Attributes(dict):
+    def __missing__(self, _):
+        return None
+
+
+def run(expression, name, value, attributes, resource):
+    """An OTTL expression's value, for one figure. The chart's own config is all this is given."""
+    parts = re.split(r'("(?:[^"\\]|\\.)*")', expression)
+    for at in range(0, len(parts), 2):
+        words = parts[at].replace("resource.attributes", "resource").replace("metric.name", "name")
+        words = re.sub(r"\bnil\b", "None", words)
+        rest = re.sub(r"\b(name|value_int|attributes|resource|IsMatch|None|and|or|not|\d+)\b|[=!]=|[()\[\],\s]", "", words)
+        if rest:
+            raise Unknown(f"{rest!r} in {expression}")
+        parts[at] = words
+    try:
+        return eval("".join(parts), {"__builtins__": {}}, {  # pylint: disable=eval-used
+            "name": name, "value_int": value, "attributes": attributes, "resource": resource,
+            "IsMatch": lambda text, pattern: text is not None and re.search(pattern, text) is not None})
+    except (SyntaxError, re.error) as error:
+        raise Unknown(expression) from error
+
+
+def state(statement, attributes, *figure):
+    """Runs one statement of transform/labels."""
+    what, _, where = statement.partition(") where ")
+    if where and not run(where, *figure):
+        return
+    what = what if where else what[:-1]
+    setting = re.fullmatch(r'set\(attributes\["([^"]+)"\], (.+)', what)
+    dropping = re.fullmatch(r'delete_key\(attributes, "([^"]+)"', what)
+    if setting:
+        value = run(setting[2], *figure)
+        if value is not None:
+            attributes[setting[1]] = value
+    elif dropping:
+        attributes.pop(dropping[1], None)
+    else:
+        raise Unknown(statement)
+
+
+def sent(config, name, value, attributes, resource):
+    """The labels a figure leaves the metrics pipeline with, or None when it is dropped."""
+    attributes, resource = Attributes(attributes), Attributes(resource)
+    figure = (name, value, attributes, resource)
+    for step in config["service"]["pipelines"]["metrics"]["processors"]:
+        kind, does = step.split("/")[0], config["processors"][step]
+        if kind == "filter":
+            if set(does) != {"error_mode", "metrics"} or not set(does["metrics"]) <= {"metric", "datapoint"}:
+                raise Unknown(f"{step}: {sorted(does)}")
+            if any(run(one, *figure) for part in does["metrics"].values() for one in part):
+                return None
+        elif kind == "transform":
+            if set(does) != {"metric_statements"}:
+                raise Unknown(f"{step}: {sorted(does)}")
+            for group in does["metric_statements"]:
+                if group["context"] != "datapoint":
+                    raise Unknown(f"{step}: context {group['context']}")
+                if "conditions" not in group or any(run(one, *figure) for one in group["conditions"]):
+                    for statement in group["statements"]:
+                        state(statement, attributes, *figure)
+        elif kind not in ("memory_limiter", "k8s_attributes", "batch"):
+            raise Unknown(step)
+    return dict(attributes)
+
+
+def examples(on, images, hint):
+    """Each figure: what it is, its name, value, attributes and resource, and the labels it has to be sent with."""
+    pod = {"k8s.namespace.name": "shop", "k8s.pod.name": "web-1", "k8s.node.name": "node-1", "k8s.pod.uid": "1",
+           "k8s.deployment.name": "web"}
+    of_pod = {"k8s_namespace_name": "shop", "k8s_pod_name": "web-1", "k8s_node_name": "node-1",
+              "k8s_workload_kind": "Deployment", "k8s_workload_name": "web"}
+    of_container = {**of_pod, "k8s_container_name": "main"}
+
+    def container(image):
+        return {**pod, "k8s.container.name": "main", "container.image.name": image, "container.image.tag": "1"}
+
+    ours = container("registry.example.com/shop/orders")
+    for resource, says, answer in ((ours, "", ""), (container("docker.io/library/eclipse-temurin"), " Java", "java"),
+                                   (container("mcr.microsoft.com/dotnet/aspnet"), " .NET", "dotnet")):
+        mark = {"runtime_hint": answer} if hint and answer else {}
+        image = {"container_image_name": resource["container.image.name"], "container_image_tag": "1"} if images else {}
+        for value in (0, 1):
+            goes = images or mark or (on and value == 0)
+            yield (f"a{says} container that is {'' if value else 'not '}ready", "k8s.container.ready", value, {}, resource,
+                   {**of_container, **mark, **image} if goes else None)
+    for value in (0, 1, 240):
+        yield (f"{value} restarts", "k8s.container.restarts", value, {}, ours, of_container if on and value else None)
+    for reason in REASONS:
+        for value in (0, 1):
+            yield (f"{reason} = {value}", REASON, value, {REASON: reason}, ours,
+                   {**of_container, "k8s_container_status_reason": reason}
+                   if on and value and reason != "Completed" else None)
+    for kind, key, names in (("Deployment", "k8s.deployment", ("desired", "available")),
+                             ("StatefulSet", "k8s.statefulset", ("desired_pods", "ready_pods"))):
+        for name in names:
+            for value in (0, 3):
+                yield (f"{kind}, {name} {value}", f"{key}.{name}", value, {},
+                       {"k8s.namespace.name": "shop", f"{key}.name": "web", f"{key}.uid": "2"},
+                       {"k8s_namespace_name": "shop", "k8s_workload_kind": kind, "k8s_workload_name": "web"} if on else None)
+    for way in ("receive", "transmit"):
+        for value in (0, 9000):
+            yield (f"{value} bytes, {way}", "k8s.pod.network.io", value, {"direction": way, "interface": "eth0"}, pod,
+                   {**of_pod, "direction": way} if on else None)
+    # What the agent sent before, the same on and off.
+    for name in ("k8s.container.cpu_request", "k8s.container.memory_request", "k8s.container.memory_limit"):
+        yield name, name, 1, {}, ours, of_container
+    for name in ("k8s.pod.phase", "k8s.pod.cpu.usage", "k8s.pod.memory.working_set"):
+        yield name, name, 1, {}, pod, of_pod
+    for name in ("k8s.node.allocatable_cpu", "k8s.node.allocatable_memory"):
+        yield name, name, 1, {}, {"k8s.node.name": "node-1"}, {"k8s_node_name": "node-1"}
+    for name in NEVER:
+        yield name, name, 1, {}, ours, None
+
+
+def as_exported(labels):
+    """The exporter writes every character Prometheus does not take in a label's name as _."""
+    return labels and {re.sub(r"[^a-zA-Z0-9_]", "_", key): value for key, value in labels.items()}
+
+
+def problems(config, on):
+    """What is wrong with a Collector config that has workloadState on, or off. Empty when nothing is."""
+    found = []
+    receivers, processors = config["receivers"], config["processors"]
+    pipeline = config["service"]["pipelines"]["metrics"]["processors"]
+    if not set(receivers) <= RECEIVERS:
+        found.append(f"rule 2: something else is read: {sorted(set(receivers) - RECEIVERS)}")
+    if set(receivers["receiver_creator"]["receivers"]) != {"kubeletstats"}:
+        found.append(f"rule 2: receiver_creator starts {sorted(receivers['receiver_creator']['receivers'])}")
+    more = {key: value for key, value in receivers["k8s_cluster"].items()
+            if key not in ("auth_type", "collection_interval", "allocatable_types_to_report")
+            and (key, value) != ("node_conditions_to_report", [])}
+    if more != ({"metrics": {REASON: {"enabled": True}}} if on else {}):
+        found.append(f"rule 1: k8s_cluster is told to make {more or 'nothing more than it does by default'}")
+    kubelet = receivers["receiver_creator"]["receivers"].get("kubeletstats", {}).get("config", {})
+    if kubelet.get("metric_groups") != ["pod"] or not set(kubelet) <= {
+            "auth_type", "collection_interval", "endpoint", "insecure_skip_verify", "metric_groups"}:
+        found.append(f"rule 3: kubeletstats is told to make more than a pod's figures: {kubelet}")
+
+    images = any("container_image_name" in one for group in processors["transform/labels"]["metric_statements"]
+                 for one in group["statements"])
+    hint = "k8s_objects/runtime_hint" in receivers
+    parts = {name for name in processors if "workload_state" in name}
+    if parts != ({FIRST} | (set() if images else {LAST}) if on else set()):
+        found.append(f"workloadState's parts are {sorted(parts)}")
+    if on and FIRST in pipeline and pipeline.index(FIRST) > pipeline.index("k8s_attributes"):
+        found.append(f"rule 4: {FIRST} comes after k8s_attributes")
+    for name in parts:
+        if processors[name].get("error_mode") != "ignore":
+            found.append(f"{name} loses the other figures when one cannot be judged")
+    for what, name, value, attributes, resource, goes in examples(on, images, hint):
+        try:
+            does = as_exported(sent(config, name, value, attributes, resource))
+        except Unknown as unknown:
+            return [*found, f"this check cannot run {unknown}"]
+        if does != goes:
+            found.append(f"{what}: {f'sent with {does}' if does else 'not sent'}, and has to be "
+                         f"{f'sent with {goes}' if goes else 'left out'}")
+    return found
+
+
+def broken(config, with_images):
+    """Each way to break the rules, as a name and the config broken that way."""
+    names = ("processors", "filter/only_cost_metrics", "metrics", "metric", 0)
+    first = ("processors", FIRST, "metrics", "datapoint")
+    last = ("processors", LAST, "metrics", "datapoint", 0)
+    labels = ("processors", "transform/labels", "metric_statements", 0, "statements")
+    kubelet = ("receivers", "receiver_creator", "receivers", "kubeletstats", "config")
+    steps = config["service"]["pipelines"]["metrics"]["processors"]
+    order = ("service", "pipelines", "metrics", "processors")
+
+    def at(root, path):
+        for part in path:
+            root = root[part]
+        return root
+
+    def put(path, value, of=config):
+        changed = copy.deepcopy(of)
+        at(changed, path[:-1])[path[-1]] = value
+        return changed
+
+    def swap(path, old, new, of=config):
+        text = at(of, path)
+        if old not in text:
+            raise SystemExit(f"check-workload-state: {old} is not in {text}, so there is nothing to break")
+        return put(path, text.replace(old, new), of)
+
+    def moved(step, before):
+        rest = [one for one in steps if one != step]
+        rest.insert(rest.index(before), step)
+        return put(order, rest)
+
+    made = ("receivers", "k8s_cluster", "metrics")
+    yield "rule 1: the reason is not made", put(made, {})
+    yield "rule 1: the state is made too", put(made, {REASON: {"enabled": True}, "k8s.container.status.state": {"enabled": True}})
+    yield "rule 1: the reason a container ended last time", put(
+        ("receivers", "k8s_cluster", "resource_attributes"), {"k8s.container.status.last_terminated_reason": {"enabled": True}})
+    yield "rule 2: events", put(("receivers", "k8s_events"), {"auth_type": "serviceAccount"})
+    yield "rule 2: logs", put(("receivers", "file_log"), {"include": ["/var/log/pods/*/*/*.log"]})
+    yield "rule 2: logs from the receiver creator", put(("receivers", "receiver_creator", "receivers", "file_log"), {})
+    yield "rule 3: every network interface", put(kubelet + ("collect_all_network_interfaces",), {"pod": True})
+    yield "rule 3: a container's figures", put(kubelet + ("metric_groups",), ["pod", "container"])
+    yield "rule 4: the reasons go through every step", moved(FIRST, "transform/labels")
+    for name in ("restarts", "reason", "deployment", "available", "statefulset", "(desired|ready)_pods", r"network\\.io", r"container\\.ready"):
+        yield f"{name} is not let through", swap(names, name, "nothing")
+    yield "every figure of a StatefulSet", swap(names, "(desired|ready)_pods", ".*")
+    yield "every figure of a Deployment's kind", swap(names, "deployment", "(deployment|replicaset)")
+    yield "network errors", swap(names, r"network\\.io", r"network\\.(io|errors)")
+    yield "the container's state", swap(names, r"status\\.reason", r"status\\.(reason|state)")
+    yield "every restart count", put(first, at(config, first)[1:])
+    yield "every reason", put(first, at(config, first)[:1])
+    yield "no restart count", swap(first + (0,), " and value_int == 0", "")
+    yield "one restart is not enough", swap(first + (0,), "value_int == 0", "(value_int == 0 or value_int == 1)")
+    yield "the reasons that do not hold", swap(first + (1,), "value_int != 1 or ", "")
+    yield "the reasons that do not hold, and no other", swap(first + (1,), "value_int != 1", "value_int != 0")
+    yield "a container that has done its work", swap(first + (1,), "Completed", "Done")
+    yield "the first filter is in no pipeline", put(order, [one for one in steps if one != FIRST])
+    yield "the last filter is in no pipeline", put(order, [one for one in steps if one != LAST])
+    yield "the last filter comes before the mark", moved(LAST, "transform/labels")
+    yield "a marked container that is ready says nothing", swap(last, ' and attributes["runtime_hint"] == nil', "")
+    yield "only a marked container says it is not ready", swap(last, "value_int != 0 and ", "")
+    yield "only an image that says Java says it is not ready", put(
+        names[:-1], [*at(config, names[:-1]), 'metric.name == "k8s.container.ready" and not (IsMatch('
+                     'resource.attributes["container.image.name"], "temurin"))'])
+    yield "with images, a ready container says nothing", put(order, [*steps], put(
+        ("processors", LAST), config["processors"][LAST], with_images))
+    yield "a filter that fails loses the rest", put(("processors", FIRST, "error_mode"), "propagate")
+    drop = next(one for one in at(config, labels) if one.startswith("delete_key"))
+    others = [one for one in at(config, labels) if one != drop]
+    yield "the interface's name is sent", put(labels, others)
+    yield "the direction is not sent", put(labels, [*others, drop, drop.replace("interface", "direction")])
+    yield "the reason's name is not sent", put(labels, [*others, drop, f'delete_key(attributes, "{REASON}")'])
+    yield "a Deployment's figures do not name it", put(labels, [one for one in at(config, labels) if '"Deployment"' not in one])
+    yield "something this check does not know", put(first + (0,), 'HasPrefix(metric.name, "k8s")')
+
+
+def config_reader():
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "check-runtime-hint.py")
+    spec = importlib.util.spec_from_file_location("check_runtime_hint", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.config_of
+
+
+def main(arguments):
+    config_of = config_reader()
+    if arguments[:1] == ["--self-test"] and len(arguments) == 3:
+        config, with_images = (config_of(path) for path in arguments[1:])
+        for path, one in zip(arguments[1:], (config, with_images)):
+            if problems(one, True):
+                raise SystemExit(f"check-workload-state: {path} is not a good config with workloadState on")
+        ways = [*((name, one, True) for name, one in broken(config, with_images)),
+                ("the parts are there with it off", config, False), ("and with images", with_images, False)]
+        passed = [name for name, one, on in ways if not problems(one, on)]
+        if passed:
+            raise SystemExit("check-workload-state: these broken configs passed: " + "; ".join(passed))
+        print(f"each of {len(ways)} broken configs is refused")
+        return
+    files, on = [], None
+    for one in arguments:
+        if one in ("--on", "--off"):
+            on = one == "--on"
+        elif on is None:
+            raise SystemExit(__doc__)
+        else:
+            files.append((one, on))
+    if not files:
+        raise SystemExit(__doc__)
+    failed = False
+    with ThreadPoolExecutor(8) as pool:
+        configs = list(pool.map(config_of, [path for path, _ in files]))
+    for (path, on), config in zip(files, configs):
+        found = problems(config, on)
+        print(f"{'REFUSED' if found else 'holds  '}   workloadState {'on ' if on else 'off'}  {os.path.basename(path)}")
+        for one in found:
+            print(f"    {one}")
+        failed = failed or bool(found)
+    if failed:
+        raise SystemExit("check-workload-state: the agent sends something else than docs/agent.md says")
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

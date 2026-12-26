@@ -64,7 +64,14 @@
       }
     },
     "images": { "type": "boolean" },
-    "runtimeHint": { "type": "boolean" },
+    "runtimeHint": {
+      "type": "boolean",
+      "description": "Marks the containers that look like Java with runtime_hint=\"java\", and those that look like .NET with runtime_hint=\"dotnet\". Neither an image's name nor a variable's name or value is sent. false turns both off."
+    },
+    "workloadState": {
+      "type": "boolean",
+      "description": "Sends what says that a workload does not work or is not used: restarts, containers that are not ready and why, the pods a Deployment or a StatefulSet wants and has, and each pod's network bytes. No message is sent. false turns all of it off."
+    },
     "image": {
       "type": "object",
       "properties": {
