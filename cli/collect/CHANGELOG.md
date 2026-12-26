@@ -10,6 +10,8 @@ whose section has no date, or while Unreleased still has lines.
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-26
+
 - **A missing read stays on the list until a run has tried it again.** The local UI's **AWS accounts** and the report to
   qloudpulse took a daily run that finished for one that had made every call. On a day when the bill could not be read,
   the inventory, which looks up what is on the bill, was not tried, and when an account's role could not be used,
