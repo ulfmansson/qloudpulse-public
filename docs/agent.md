@@ -43,9 +43,9 @@ committed sooner or later. To keep it out of all three, create the Secret yourse
 
 To upgrade, run the same command with the new chart's file and every `--set` you use, because Helm goes back to the
 chart's default for any you leave out. From 0.5.0 on the agent marks the
-[containers that look like Java](#which-containers-look-like-java-or-net) by default, and from the first release after
-0.5.0 on those that look like .NET too; `--set runtimeHint=false` turns both off.
-Releases after 0.5.0 also send, by default, what says
+[containers that look like Java](#which-containers-look-like-java-or-net) by default, and from 0.6.0 on those
+that look like .NET too; `--set runtimeHint=false` turns both off.
+From 0.6.0 on it also sends, by default, what says
 [which workloads do not work or are not used](#which-workloads-do-not-work-or-are-not-used);
 `--set workloadState=false` turns that off.
 
@@ -259,7 +259,7 @@ environment variables or Secrets are sent.
 ### Which containers look like Java or .NET
 
 From chart 0.5.0 on, the agent marks the containers that look like Java, so that qloudpulse can say where a JVM may be
-given more memory than it needs. From the first release after 0.5.0 on, it also marks those that look like .NET, so that
+given more memory than it needs. From 0.6.0 on, it also marks those that look like .NET, so that
 qloudpulse can count them and what their memory costs. It decides inside your cluster and sends the answer,
 `runtime_hint="java"` or `runtime_hint="dotnet"`, never what it drew it from. It looks at two things:
 
@@ -298,7 +298,7 @@ only the containers that look like Java or .NET add any.
 
 ### Which workloads do not work or are not used
 
-A pod holds what it requests on its node whether it works or not. Releases after 0.5.0 send what says that one does not
+A pod holds what it requests on its node whether it works or not. From 0.6.0 on it sends what says that one does not
 work, or that nobody uses it, so that qloudpulse can say what it costs. A figure that would only say that all is well is
 not sent, where it can be left out:
 
