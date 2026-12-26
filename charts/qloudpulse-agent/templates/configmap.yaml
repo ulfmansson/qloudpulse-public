@@ -145,17 +145,7 @@ data:
               - set(attributes["k8s_pod_name"], resource.attributes["k8s.pod.name"])
               - set(attributes["k8s_container_name"], resource.attributes["k8s.container.name"])
               - set(attributes["k8s_node_name"], resource.attributes["k8s.node.name"])
-              # One workload name and kind. A CronJob comes last, so it wins over the Job it made.
-              - set(attributes["k8s_workload_name"], resource.attributes["k8s.deployment.name"]) where resource.attributes["k8s.deployment.name"] != nil
-              - set(attributes["k8s_workload_kind"], "Deployment") where resource.attributes["k8s.deployment.name"] != nil
-              - set(attributes["k8s_workload_name"], resource.attributes["k8s.statefulset.name"]) where resource.attributes["k8s.statefulset.name"] != nil
-              - set(attributes["k8s_workload_kind"], "StatefulSet") where resource.attributes["k8s.statefulset.name"] != nil
-              - set(attributes["k8s_workload_name"], resource.attributes["k8s.daemonset.name"]) where resource.attributes["k8s.daemonset.name"] != nil
-              - set(attributes["k8s_workload_kind"], "DaemonSet") where resource.attributes["k8s.daemonset.name"] != nil
-              - set(attributes["k8s_workload_name"], resource.attributes["k8s.job.name"]) where resource.attributes["k8s.job.name"] != nil
-              - set(attributes["k8s_workload_kind"], "Job") where resource.attributes["k8s.job.name"] != nil
-              - set(attributes["k8s_workload_name"], resource.attributes["k8s.cronjob.name"]) where resource.attributes["k8s.cronjob.name"] != nil
-              - set(attributes["k8s_workload_kind"], "CronJob") where resource.attributes["k8s.cronjob.name"] != nil
+              {{- include "qloudpulse-agent.workloadLabels" . | nindent 14 }}
               {{- if .Values.environmentNamespaceLabel }}
               - set(attributes["environment"], resource.attributes["qloudpulse.environment"]) where resource.attributes["qloudpulse.environment"] != nil
               {{- end }}

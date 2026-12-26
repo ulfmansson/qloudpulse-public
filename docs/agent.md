@@ -4,7 +4,9 @@ The agent is one pod running the upstream [OpenTelemetry Collector](https://open
 no code of ours in it. Everything it does is in the config you can read in
 [`templates/configmap.yaml`](../charts/qloudpulse-agent/templates/configmap.yaml). With qloudpulse's Enterprise plan
 you can add a second part, off by default: a DaemonSet of Grafana Alloy that profiles which code uses the CPU, described
-in [Profiles for Cost by code](#profiles-for-cost-by-code).
+in [Profiles for Cost by code](#profiles-for-cost-by-code). A third, off by default too, is a second pod of the same
+Collector that takes in what your Java apps say of their memory: [What a JVM uses of its
+memory](#what-a-jvm-uses-of-its-memory).
 
 ## What you need
 
@@ -13,7 +15,8 @@ in [Profiles for Cost by code](#profiles-for-cost-by-code).
   why the address has to be HTTPS.
 - On EKS, your AWS account connected to qloudpulse first. A node's cost and its EC2 instance come from there.
 - From the pod: outbound HTTPS to that address, and port 10250 on every node. Nothing connects into your cluster, so a
-  private API endpoint works too.
+  private API endpoint works too. Nothing inside it connects to the agent either, unless you turn on
+  [`jvm.enabled`](#what-a-jvm-uses-of-its-memory).
 - Kubelets whose serving certificate the cluster CA signed, as on EKS and GKE. For other clusters see
   [The kubelet's certificate](#the-kubelets-certificate).
 - A Linux node for the pod. From chart 0.4.0 on the pod selects one itself, with `kubernetes.io/os: linux` in its node
@@ -223,6 +226,8 @@ that names a kubelet is [the kubelet's certificate](#the-kubelets-certificate).
 | `image.repository`, `image.tag`, `image.digest` | the upstream image at the chart's version, by digest | A registry of your own, and the digest it gives the image. See [Verify what you install](#verify-what-you-install) |
 | `nodeSelector`, `tolerations`, `affinity`, `podAnnotations`, `priorityClassName`, `imagePullSecrets` | none | The usual pod settings. `nodeSelector` is added beside `kubernetes.io/os: linux`, which the chart always sets, and does not replace it |
 | `networkPolicy.enabled` and the addresses under `networkPolicy` | off | Limits what the pod may connect to. See [An optional NetworkPolicy](#an-optional-networkpolicy) |
+| `jvm.enabled` | `false` | A second pod that takes in five metrics from your Java apps, over OTLP. Any pod in the cluster can send to it. See [What a JVM uses of its memory](#what-a-jvm-uses-of-its-memory) |
+| `otlp.resources`, `otlp.goMemLimit` | see [`values.yaml`](../charts/qloudpulse-agent/values.yaml) | That pod's own. Raise the memory limit and `goMemLimit` together. Its other pod settings are the agent's |
 | `profiles.enabled` | `false` | A DaemonSet that profiles which code uses the CPU, for Cost by code. See [Profiles for Cost by code](#profiles-for-cost-by-code) |
 | `profiles.resources`, `profiles.goMemLimit`, `profiles.nodeSelector`, `profiles.tolerations`, `profiles.priorityClassName`, `profiles.imagePullSecrets` | see [`values.yaml`](../charts/qloudpulse-agent/values.yaml): Linux nodes, every taint tolerated | The profiles pods' own settings |
 | `profiles.image.repository`, `profiles.image.tag`, `profiles.image.digest` | the upstream `grafana/alloy` at the chart's version, by digest | As `image.*`, for the profiles pods |
@@ -256,7 +261,8 @@ Pod and namespace labels are sent only if you list them, on `k8s_pod_phase` alon
 The two node metrics also say [what each node is](#what-each-node-is). From 0.7.0 on, the
 agent's own pod says which version of the agent it is, as one label, `qloudpulse_agent_version`, on its own
 `k8s_pod_phase` alone: it is how qloudpulse can tell you that a newer release is out. No logs, events, messages, traces,
-environment variables or Secrets are sent.
+environment variables or Secrets are sent. With `jvm.enabled` on, six more series come from your Java apps, and
+[What a JVM uses of its memory](#what-a-jvm-uses-of-its-memory) has their names.
 
 ### Which containers look like Java or .NET
 
@@ -390,7 +396,9 @@ CronJobs, Jobs and HorizontalPodAutoscalers, and `get` on `nodes/stats`.
 
 It cannot read a Secret or a ConfigMap, read a pod's logs or exec into a pod. This is the metrics pod; the
 [profiles DaemonSet](#profiles-for-cost-by-code), when it is on, has a service account of its own that can only list
-and watch pods, and reads its node in other ways that section lists. It does not use `nodes/proxy`, because
+and watch pods, and reads its node in other ways that section lists. The pod of
+[`jvm.enabled`](#what-a-jvm-uses-of-its-memory) has one that can list and watch pods, and namespaces if
+`environmentNamespaceLabel` is set. The metrics pod does not use `nodes/proxy`, because
 `get` on that can run commands in pods through the kubelet. The pod runs as a non-root user, the image's own 10001 or
 the one OpenShift assigns, with a read-only filesystem and no capabilities.
 
@@ -462,6 +470,12 @@ highest memory use with that off and on, in a k3s cluster too, with the default 
 
 `workloadState=false` saves the difference.
 
+[`jvm.enabled`](#what-a-jvm-uses-of-its-memory) adds a pod of its own, which asks for 10m CPU and 96 Mi of memory, with limits
+of 500m and 384 Mi. In a one-node k3s cluster with 22 apps that sent every five to ten seconds it used 2m to 5m CPU and 60
+MiB at the highest, and 121 MiB with 5,000 more pods in the cluster, since it keeps every pod's name and address. The
+agent's own pod used no more with it on than with it off: 2m to 8m CPU and 64 to 78 MiB either way, from one run to the
+next. Many more apps than that have not been measured.
+
 ## An optional NetworkPolicy
 
 The chart can add a NetworkPolicy that lets the agent's pod connect to four things and nothing else: the cluster's DNS,
@@ -497,6 +511,198 @@ existingSecret=qloudpulse-agent --set networkPolicy.enabled=true … --show-only
 
 With [profiles](#profiles-for-cost-by-code) on as well, the profiles pods get a NetworkPolicy of their own from the
 same addresses: DNS, the Kubernetes API and the address they send to, and not the kubelets, which they do not use.
+So does the pod of [`jvm.enabled`](#what-a-jvm-uses-of-its-memory), which any pod in the cluster may connect to on port
+4318, and on no other.
+
+## What a JVM uses of its memory
+
+A pod's memory use says little of a Java program: a JVM takes the heap it is allowed and keeps it. What says whether the
+heap is larger than what the program keeps in it, and whether the container is larger than the heap can use, is known
+to the JVM alone. With `jvm.enabled=true` the agent takes that in from your Java apps, which send it as
+[OpenTelemetry](https://opentelemetry.io/docs/zero-code/java/agent/) metrics, and sends a short fixed part of it on. It is
+**off by default**, and with it off nothing below exists: no port, no Service, no pod, no role. The plain YAML never has
+it.
+
+**What it adds.** A second pod of the same Collector image, `qloudpulse-agent-otlp`, with a Service of the same name on
+port 4318, and nothing in the agent's own pod. It is apart for two reasons. A Collector whose memory is full refuses
+everything it is given, and the Collector cannot limit how many connect to it at once, so in the agent's own pod one app
+could cost you the figures the cost split is built on. And the pod with the open port can then read less than the
+agent's: its role may `list` and `watch` pods, and nothing else (namespaces too, if you set `environmentNamespaceLabel`).
+The agent's own ClusterRole does not change. If your release has another name, so have the pod and the Service:
+`<release>-otlp`.
+
+```bash
+helm upgrade qloudpulse-agent <the chart you installed> --namespace qloudpulse --reuse-values \
+  --set jvm.enabled=true
+```
+
+Nothing is sent until an app is pointed at it.
+
+### How an app sends
+
+The address is `http://qloudpulse-agent-otlp.qloudpulse:4318`, with your namespace in place of `qloudpulse` if it is
+another. It takes OTLP over HTTP alone, not gRPC, and metrics alone: traces and logs get a 404.
+
+**An app that already has OpenTelemetry's Java agent.** Point its metrics here, and leave its traces and logs where they
+go. It takes a restart, as every change of a pod's variables does:
+
+```yaml
+env:
+  - name: OTEL_EXPORTER_OTLP_METRICS_ENDPOINT
+    value: http://qloudpulse-agent-otlp.qloudpulse:4318/v1/metrics
+  - name: OTEL_EXPORTER_OTLP_METRICS_PROTOCOL
+    value: http/protobuf
+```
+
+This **replaces** the place its metrics went to before. The variables name one OTLP address for metrics, so an app whose
+metrics you use elsewhere cannot send to both with them. The Java agent's
+[configuration file](https://opentelemetry.io/docs/languages/sdk-configuration/declarative-configuration/) can hold a
+second reader with an address of its own, which we have not tried. A Collector of yours that passes the metrics on does
+not work, since [the pod is found by the connection](#which-pod-it-is).
+
+**An app that has none.** Add the Java agent and restart. It is a file the JVM loads as it starts, so the program does not
+change. An init container can put it there:
+
+```yaml
+spec:
+  volumes:
+    - name: otel
+      emptyDir: {}
+  initContainers:
+    - name: otel
+      image: ghcr.io/open-telemetry/opentelemetry-operator/autoinstrumentation-java:2.34.0
+      command: [cp, /javaagent.jar, /otel/]
+      volumeMounts: [{ name: otel, mountPath: /otel }]
+  containers:
+    - name: <yours>
+      env:
+        - name: JAVA_TOOL_OPTIONS          # add to it if the container sets it already
+          value: -javaagent:/otel/javaagent.jar
+        - name: OTEL_EXPORTER_OTLP_METRICS_ENDPOINT
+          value: http://qloudpulse-agent-otlp.qloudpulse:4318/v1/metrics
+        - name: OTEL_TRACES_EXPORTER
+          value: none
+        - name: OTEL_LOGS_EXPORTER
+          value: none
+      volumeMounts: [{ name: otel, mountPath: /otel }]
+```
+
+The Java agent takes memory and start-up time of its own in your app, so try it on one first. Version 1 of it sends gRPC
+unless `OTEL_EXPORTER_OTLP_PROTOCOL` is `http/protobuf`; version 2 sends HTTP. An app that measures itself some other way
+can send too, if it uses OpenTelemetry's names for the metrics and attributes below.
+
+### What arrives
+
+| Series | Labels of its own | From | Says |
+|---|---|---|---|
+| `jvm_memory_used_bytes` | `jvm_memory_type`, `jvm_memory_pool_name` | `jvm.memory.used` | What is in each memory pool |
+| `jvm_memory_committed_bytes` | the same | `jvm.memory.committed` | What the JVM has of the system for it |
+| `jvm_memory_limit_bytes` | the same | `jvm.memory.limit` | The most it may have. A pool without a limit has none |
+| `jvm_memory_used_after_last_gc_bytes` | the same | `jvm.memory.used_after_last_gc` | What was left in it after the last collection: what the program keeps |
+| `jvm_gc_duration_seconds_count` | `jvm_gc_name` | `jvm.gc.duration` | How many times that collector has run since the JVM started |
+| `jvm_gc_duration_seconds_sum` | `jvm_gc_name` | `jvm.gc.duration` | The seconds it took, all together |
+
+`jvm_memory_type` is `heap` or `non_heap`. Each series also has `k8s_cluster_name`, `environment`, `k8s_namespace_name`,
+`k8s_pod_name`, `k8s_node_name`, `k8s_workload_name` and `k8s_workload_kind`, as the agent's other series do, and no other
+label. A pod that no workload owns has neither of the last two.
+
+- **A JVM adds about 30 series**: 30 for each of the five we tried, HotSpot 21 with G1, Serial, Parallel and generational
+  ZGC, and OpenJ9 21. The memory pools make most of them. Each collector adds two.
+- **The limits of the heap's pools do not always add up to the heap's.** With G1 only `G1 Old Gen` has one, and it is the
+  whole heap's (`-Xmx`). Generational ZGC gives the whole heap's to both of its pools. With Serial and Parallel each pool has
+  its own, and they add up to a little less than the heap. OpenJ9's add up to more.
+- **They come every 30 seconds at most** (`collectionInterval`), however often an app sends. The Java agent sends every
+  60 seconds unless `OTEL_METRIC_EXPORT_INTERVAL` says otherwise.
+- **No bucket of `jvm.gc.duration` is sent**, nor what kind of collection it was or why it ran. They are added together
+  for each collector.
+- **Totals and increases both work.** An app that sends increases (`delta`) gets its total made here. That total begins at
+  0 again when this pod is started again, or when the app has sent nothing for an hour.
+- **It is the pod's, not the container's.** The connection does not say which container it is from. Two JVMs in one pod
+  write to the same series, so one hides the other: point only one of them here.
+- **A pool or a collector is sent only if its name is one we know**: those of HotSpot, OpenJ9 and GraalVM's native
+  images. A name is text the app chose, so any other is dropped with its figure. The names are `qloudpulse-agent.jvmLabels`
+  in [`_helpers.tpl`](../charts/qloudpulse-agent/templates/_helpers.tpl).
+
+**What is never sent.** Every other metric, and everything else the app says of itself or with a figure: the Java agent can
+send the process's whole command line and the host's address, and an app can add what it likes. All of it is dropped in this
+pod's first steps, by a list of what may pass. What does pass goes into new metrics that the Collector makes, so no
+description, unit, library name, time or example value of the app's goes along. None of it is in the pod's log, at log
+level `debug` either.
+
+### Which pod it is
+
+The pod is the one that has the **address the connection comes from**, as the Kubernetes API gives it. What the app says of
+itself never names a pod. It is only compared: the app has to say a name of its own that is that pod's, or its data
+is dropped. Without that, whatever passes on the data of others, being a pod with an address too, would have all of it put
+on itself. The best it says decides: `k8s.pod.uid`, else `k8s.pod.name`, else `host.name`. The Java agent sends
+`host.name` by itself, and in a pod that is the pod's name, so there is ordinarily nothing to set.
+
+These are **dropped**, since the pod is not certain. The app is told that all went well, and nothing is in the log:
+
+| Case | Why |
+|---|---|
+| A pod on its node's own network (`hostNetwork: true`) | Its address is the node's, which it shares |
+| Data that comes through something else: a Collector or gateway of yours, a proxy, a node that rewrites the address | The address is that one's, and the name is not |
+| A service mesh whose sidecar is in *this* pod | Every connection then comes from the pod itself. Keep the sidecar out, for Istio with `podAnnotations` and `sidecar.istio.io/inject: "false"`. A sidecar in the app's pod has the app's address |
+| A pod with both an IPv4 and an IPv6 address that connects from one Kubernetes does not list first | It is not looked up by its second address |
+| An app that says no name of its own, or a host's name that is not the pod's, as with `setHostnameAsFQDN: true` | There is nothing to compare, or it differs |
+| Data from outside the cluster | It is no pod |
+
+For the last but one, give the app its pod's name:
+
+```yaml
+env:
+  - name: POD_NAME
+    valueFrom: { fieldRef: { fieldPath: metadata.name } }
+  - name: OTEL_RESOURCE_ATTRIBUTES          # add to it if the container sets it already
+    value: k8s.pod.name=$(POD_NAME)
+```
+
+We have tried a pod on the node's network and a proxy between, in a cluster. We have not tried it in a service mesh or with
+two address families: those rows are from what the Collector's source does.
+
+### What a pod that means harm could do
+
+The port has no password: any pod in the cluster can send to it. Such a pod **could**:
+
+- send wrong figures about itself, within the names above. That is about 400 series at most for each pod, whatever it
+  sends;
+- keep this pod so busy, or fill its memory so often, that no JVM's figures arrive while it goes on. A request may be 2 MiB
+  unpacked and take 10 seconds, but how many come at once has no limit. The pod then refuses, or is started again, and
+  Kubernetes waits longer each time, up to five minutes;
+- use the pod's CPU, up to its limit of 500m, and its memory, up to 384 Mi.
+
+It **could not**:
+
+- send figures as another pod, unless it can take that pod's address on your network, which it cannot without rights that
+  an ordinary pod should not have;
+- add a metric, a label or a text of its own to what is sent, or have one written to the log;
+- read anything: the answer is whether it was taken in, and no more;
+- touch the cost figures. The agent's own pod takes nothing in. In a test with a flood that had this pod started again
+  several times, no series of the cost split lost a sample.
+
+[`scripts/check-jvm-metrics.py`](../scripts/check-jvm-metrics.py) fails the Agent checks when the config, the role or the
+Service stops being what this section says. With [the NetworkPolicy](#an-optional-networkpolicy) on, this pod has one of its
+own: any pod in the cluster may connect to port 4318 and nothing to any other port, and it may connect to DNS, the
+Kubernetes API and the address it sends to. To let in some namespaces only, turn `networkPolicy.enabled` off for a policy of
+your own, since policies add to each other.
+
+### Check it, and turn it off
+
+```bash
+kubectl -n qloudpulse get pods -l app.kubernetes.io/name=qloudpulse-agent-otlp
+```
+
+```bash
+kubectl -n qloudpulse logs deploy/qloudpulse-agent-otlp --tail=20
+```
+
+An app that cannot reach it says so in its own log: the Java agent writes `Failed to export metrics`. If the app logs nothing and
+its figures do not arrive, its pod was not certain: see the table above.
+
+`--set jvm.enabled=false` removes the pod, its Service, its config and its role. Take the variables out of your apps
+first, or they log an error each time they try to send. In the plain YAML there is nothing to turn off. To add it without
+Helm, render the chart with the same values and `--set jvm.enabled=true`, and apply what it renders.
 
 ## Profiles for Cost by code
 
@@ -632,6 +838,17 @@ logs, and measures what the agent uses with the figures on and off:
 PODS="3000 5000" scripts/try-workload-state.sh
 ```
 
+**What a JVM is asked for** is two lists in the same file, `qloudpulse-agent.jvmMetrics` and `qloudpulse-agent.jvmLabels`.
+The receiver, how it finds the pod and how it drops the rest know nothing of Java, so another runtime is two lists more and
+a switch. `scripts/check-jvm-metrics.py` holds a copy of the names, and qloudpulse reads the series by them, so say so when
+one changes. Try a change in a cluster too. This makes one in Docker with real JVMs, apps that lie about which pod they are,
+a proxy and a flood. It looks for a known value in all that is sent and logged, at log level `debug` too, and measures what
+the pod uses:
+
+```bash
+OPENJ9=1 PODS=5000 scripts/try-jvm-metrics.sh
+```
+
 **A new Collector version** changes two lines of [`Chart.yaml`](../charts/qloudpulse-agent/Chart.yaml) in one commit,
 `appVersion` and the digest under `annotations`, with the manifest rendered again:
 
@@ -653,6 +870,8 @@ PODS="3000 5000" scripts/try-workload-state.sh
    log is not something a config check can see.
 5. Run `scripts/try-workload-state.sh`. The Collector marks `k8s.container.status.reason` as experimental, so its name,
    its label or its list of reasons can change.
+6. Run `scripts/try-jvm-metrics.sh`. The connector and several processors that `jvm.enabled` uses are alpha, and which of
+   them writes an app's data to the log is again not something a config check can see.
 
 The Agent checks ask the registry on every pull request and once a week whether the tag still has the pinned digest:
 `scripts/image-digest.sh --check`.

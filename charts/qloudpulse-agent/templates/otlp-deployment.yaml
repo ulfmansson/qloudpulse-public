@@ -1,0 +1,130 @@
+{{- if include "qloudpulse-agent.otlp.enabled" . }}
+# Takes in metrics from the company's own apps, over OTLP (jvm.enabled). A pod of its own, beside the agent's: any pod
+# in the cluster can send to it, nothing in the Collector limits how many do so at once, and a Collector whose memory is
+# full refuses everything. Whatever happens to this pod, the agent's goes on sending what the cost split is built on.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ .Release.Name }}-otlp
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "qloudpulse-agent.otlp.labels" . | nindent 4 }}
+spec:
+  # Always one: a second would send the same series, and each would have half of what an app that sends increases sent.
+  replicas: 1
+  selector:
+    matchLabels:
+      {{- include "qloudpulse-agent.otlp.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "qloudpulse-agent.otlp.selectorLabels" . | nindent 8 }}
+      annotations:
+        checksum/config: {{ include (print $.Template.BasePath "/otlp-configmap.yaml") . | sha256sum }}
+        checksum/settings: {{ include (print $.Template.BasePath "/settings.yaml") . | sha256sum }}
+        {{- with .Values.podAnnotations }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+    spec:
+      serviceAccountName: {{ .Release.Name }}-otlp
+      {{- with .Values.priorityClassName }}
+      priorityClassName: {{ . }}
+      {{- end }}
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      # No runAsUser, for the reason the agent's pod has none.
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: collector
+          image: {{ include "qloudpulse-agent.image" . | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args:
+            - --config=/conf/config.yaml
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          envFrom:
+            - configMapRef:
+                name: {{ .Release.Name }}-settings
+          env:
+            - name: MY_POD_IP
+              valueFrom:
+                fieldRef:
+                  fieldPath: status.podIP
+            - name: QLOUDPULSE_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "qloudpulse-agent.secretName" . }}
+                  key: token
+            - name: GOMEMLIMIT
+              value: {{ .Values.otlp.goMemLimit | quote }}
+          ports:
+            - name: otlp-http
+              containerPort: 4318
+            - name: health
+              containerPort: 13133
+          startupProbe:
+            httpGet:
+              path: /
+              port: health
+            periodSeconds: 5
+            failureThreshold: 24
+          livenessProbe:
+            httpGet:
+              path: /
+              port: health
+            periodSeconds: 20
+            timeoutSeconds: 5
+          readinessProbe:
+            httpGet:
+              path: /
+              port: health
+            periodSeconds: 10
+            timeoutSeconds: 5
+          resources:
+            {{- toYaml .Values.otlp.resources | nindent 12 }}
+          volumeMounts:
+            - name: config
+              mountPath: /conf
+              readOnly: true
+      volumes:
+        - name: config
+          configMap:
+            name: {{ .Release.Name }}-otlp-config
+      nodeSelector:
+        {{- include "qloudpulse-agent.nodeSelector" .Values.nodeSelector | nindent 8 }}
+      {{- with .Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+---
+# Where the apps send: http://<this name>.<the namespace>:4318. Inside the cluster only.
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ .Release.Name }}-otlp
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "qloudpulse-agent.otlp.labels" . | nindent 4 }}
+spec:
+  type: ClusterIP
+  selector:
+    {{- include "qloudpulse-agent.otlp.selectorLabels" . | nindent 4 }}
+  ports:
+    - name: otlp-http
+      port: 4318
+      targetPort: otlp-http
+      protocol: TCP
+      appProtocol: http
+{{- end }}

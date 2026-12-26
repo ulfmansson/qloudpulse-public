@@ -28,6 +28,8 @@ node is, from ten node labels such as its VM size, region and operating system, 
 With qloudpulse's Enterprise plan you can also turn on `profiles`: a DaemonSet of Grafana Alloy that profiles which code
 uses the CPU, for Cost by code. It is off by default, and runs as root in each node's PID namespace with seven
 capabilities, which docs/agent.md lists.
+`jvm.enabled`, off by default too, adds a pod that takes in five metrics from your Java apps, such as how much of the heap
+is in use, for the pods that send them. It is the one part that anything in the cluster connects to.
 [docs/agent.md](docs/agent.md) has the install with Helm or plain YAML, how to verify what you install, what it reads
 and sends, and how to remove it.
 

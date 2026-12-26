@@ -1,0 +1,39 @@
+{{- if include "qloudpulse-agent.otlp.enabled" . }}
+# The OTLP receiver's own service account and role, apart from the agent's: any pod can connect to it, so it may read
+# no more than it needs, which is less than the agent may.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ .Release.Name }}-otlp
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "qloudpulse-agent.otlp.labels" . | nindent 4 }}
+---
+# Read-only: the pods, to find the one that has a connection's address.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ .Release.Name }}-otlp
+  labels:
+    {{- include "qloudpulse-agent.otlp.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    # {{ if .Values.environmentNamespaceLabel }}The namespaces are for environmentNamespaceLabel.{{ else }}environmentNamespaceLabel would add the namespaces.{{ end }}
+    resources: [pods{{ if .Values.environmentNamespaceLabel }}, namespaces{{ end }}]
+    verbs: [list, watch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ .Release.Name }}-otlp
+  labels:
+    {{- include "qloudpulse-agent.otlp.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ .Release.Name }}-otlp
+subjects:
+  - kind: ServiceAccount
+    name: {{ .Release.Name }}-otlp
+    namespace: {{ .Release.Namespace }}
+{{- end }}

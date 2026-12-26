@@ -37,6 +37,21 @@ not. It sends no message, and reads no log or event. Turn it off with --set work
 docs/agent.md, "Which workloads do not work or are not used", says more.
 {{- end }}
 
+What a JVM uses of its memory: {{ if (.Values.jvm).enabled }}taken in{{ else }}not taken in{{ end }} (jvm.enabled).
+{{- if (.Values.jvm).enabled }}
+A second pod takes in five metrics from your Java apps, over OTLP and HTTP. Any pod in the cluster can send to it. An app
+sends once its OpenTelemetry Java agent has
+
+  OTEL_EXPORTER_OTLP_METRICS_ENDPOINT=http://{{ .Release.Name }}-otlp.{{ .Release.Namespace }}:4318/v1/metrics
+
+which replaces where its metrics went before. Check that the pod runs:
+
+  kubectl -n {{ .Release.Namespace }} get pods -l app.kubernetes.io/name=qloudpulse-agent-otlp
+
+Data whose pod is not certain is dropped without a word: from hostNetwork, or through a proxy or a Collector. Turn it
+off with --set jvm.enabled=false. docs/agent.md, "What a JVM uses of its memory", says more.
+{{- end }}
+
 Profiles for Cost by code: {{ if .Values.profiles.enabled }}on{{ else }}off{{ end }} (profiles.enabled).
 {{- if .Values.profiles.enabled }}
 A DaemonSet of Grafana Alloy profiles the CPU use of the pods on every node with eBPF: native code, HotSpot JVM,
