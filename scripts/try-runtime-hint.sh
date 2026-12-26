@@ -321,9 +321,15 @@ logs_it() { grep -aF -- "$IMAGE_MARKER" "$work/$1.log" | sed -n 's/.*"otelcol.co
 for name in debug error; do expect "parts of $name that log an image's name" "$(logs_it today)" "$(logs_it $name)"; done
 expect "requests with an image's name, of every agent" 0 "$(count "$IMAGE_MARKER" "$work/kept/raw")"
 expect "requests with the name of one of Microsoft's images" 0 "$(count mcr.microsoft.com "$work/kept/raw")"
-named() { grep -acE 'JAVA|CATALINA_OPTS|SPRING_PROFILES|ASPNETCORE|DOTNET_|CORECLR' "$1" || true; }
+VARIABLES='JAVA|CATALINA_OPTS|SPRING_PROFILES|ASPNETCORE|DOTNET_|CORECLR'
+named() { grep -acE "$VARIABLES" "$1" || true; }
+# As it starts, the Collector logs this message with every statement of transform/runtime_hint_container, and those name
+# the variables. They are the chart's own words and hold nothing from the cluster, so in a log its lines do not count.
+STARTUP='one or more paths were modified to include their context prefix, please rewrite them accordingly'
+named_in_log() { { grep -avF -- "$STARTUP" "$1" || true; } | { grep -acE "$VARIABLES" || true; }; }
 expect "requests with a variable's name, of every agent" 0 "$(named "$work/kept/raw")"
-for name in off on; do expect "lines of $name's log with a variable's name" 0 "$(named "$work/$name.log")"; done
+for name in off on; do expect "lines of $name's log with a variable's name" 0 "$(named_in_log "$work/$name.log")"; done
+expect "the control's log has a variable's name, so the search finds it" yes "$([ "$(named_in_log "$work/control.log")" -gt 0 ] && echo yes || echo no)"
 expect "the failing statement failed" yes "$([ "$(count 'failed to execute statement' "$work/error.log")" -gt 0 ] && echo yes || echo no)"
 
 for name in off today; do
