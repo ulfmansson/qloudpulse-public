@@ -10,15 +10,29 @@ whose section has no date, or while Unreleased still has lines.
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-26
+
 ### Added
 
 - `--help` ends with the files on this machine: where `login` keeps the token (the system keychain, else
   `~/.config/qloudpulse/credentials`, or `QLOUDPULSE_CREDENTIALS_FILE`) and the update check's cache.
+- `qloudpulse-stack update` installs the newest release over the running one, with the release's own install script,
+  checked against the release's `SHA256SUMS` first. `--check` only says whether one is out; `--version` installs a
+  given release; `--attest` also checks its signed provenance.
 
 ### Changed
 
 - TLS runs on aws-lc instead of ring, the default of `ureq` 3.6 (was 3.5), which can agree on a post-quantum key with
   a server that has one. Nothing else the CLI does changes.
+- The line saying a newer release is out, and the error below the oldest qloudpulse takes, name
+  `qloudpulse-stack update`.
+
+### Fixed
+
+- A resource the change leaves the same sends its references, as a changed one does: an unchanged Auto Scaling group
+  names its launch template, an ECS service its task definition, an Aurora instance its cluster. qloudpulse prices
+  them through those, so before this every unchanged one came back not priced and the stack's cost left out its
+  biggest resources. What such a resource refers to goes in the request too, while it has room.
 
 ### Security
 
@@ -46,26 +60,6 @@ whose section has no date, or while Unreleased still has lines.
 - `update` runs the install script from a new directory with a random name that only you can enter (0700), created
   in one step that fails if the name is taken. Before, the directory's name was the client's name and the process
   id, which another user of the machine could guess and create first.
-
-## [0.6.0] - 2026-11-22
-
-### Added
-
-- `qloudpulse-stack update` installs the newest release over the running one, with the release's own install script,
-  checked against the release's `SHA256SUMS` first. `--check` only says whether one is out; `--version` installs a
-  given release; `--attest` also checks its signed provenance.
-
-### Changed
-
-- The line saying a newer release is out, and the error below the oldest qloudpulse takes, name
-  `qloudpulse-stack update`.
-
-### Fixed
-
-- A resource the change leaves the same sends its references, as a changed one does: an unchanged Auto Scaling group
-  names its launch template, an ECS service its task definition, an Aurora instance its cluster. qloudpulse prices
-  them through those, so before this every unchanged one came back not priced and the stack's cost left out its
-  biggest resources. What such a resource refers to goes in the request too, while it has room.
 
 ## [0.5.0] - 2026-11-21
 
