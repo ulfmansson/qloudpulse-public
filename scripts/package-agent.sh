@@ -42,11 +42,11 @@ It runs the OpenTelemetry Collector $app_version, pulled by digest:
 
 From 0.5.0 on it sends each container's memory limit, and marks the containers that look like Java, with a label drawn
 from the image's name and the names of environment variables in the pod spec. Neither of the two is sent.
-The first release after 0.5.0 marks those that look like .NET too, in the same way.
+From 0.6.0 on it marks those that look like .NET too, in the same way.
 \`runtimeHint=false\` turns the marking of both off. docs/agent.md, "Which containers look like Java or .NET", says how it
 is done. The default memory limit is 768 Mi from 0.5.0 on, and was 512 Mi before.
 
-The first release after 0.5.0 also sends what says that a workload does not work or is not used, such as restarts, pods
+From 0.6.0 on it also sends what says that a workload does not work or is not used, such as restarts, pods
 that are missing and network bytes, and the name of every namespace and CronJob. So names leave the cluster that did not
 before: those of namespaces that have no pods, and of CronJobs between their runs. \`workloadState=false\` turns all of it
 off. docs/agent.md, "Which workloads do not work or are not used", has each figure.
