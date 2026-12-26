@@ -452,9 +452,15 @@ Collector can turn metrics away once its own memory passes 55% of the limit, abo
 
 `runtimeHint=false` saves some of the memory.
 
-The table was measured before the agent had [`workloadState`](#which-workloads-do-not-work-or-are-not-used). What that
-adds has been measured outside a cluster only, with the same Collector reading made-up pods: 23 to 33 MiB more at the
-highest with 3,000 pods, and 26 to 57 MiB with 5,000. `workloadState=false` saves it.
+The table was measured before the agent had [`workloadState`](#which-workloads-do-not-work-or-are-not-used). This is the
+highest memory use with that off and on, in a k3s cluster too, with the default limit:
+
+| Pods | `workloadState` off | `workloadState` on |
+|---|---|---|
+| 3,000 | 324 MiB | 393 MiB |
+| 5,000 | 523 MiB | 534 MiB |
+
+`workloadState=false` saves the difference.
 
 ## An optional NetworkPolicy
 
