@@ -114,7 +114,7 @@ data:
         error_mode: ignore
         metrics:
           metric:
-            - 'not IsMatch(metric.name, "^k8s\\.(container\\.((cpu|memory)_request|memory_limit)|container\\.ready|container\\.runtime_hint|pod\\.phase|node\\.allocatable_(cpu|memory)|pod\\.cpu\\.usage|pod\\.memory\\.working_set|container\\.(restarts|status\\.reason)|deployment\\.(desired|available)|statefulset\\.(desired|ready)_pods|pod\\.network\\.io)$")'
+            - 'not IsMatch(metric.name, "^k8s\\.(container\\.((cpu|memory)_request|memory_limit)|container\\.ready|container\\.runtime_hint|pod\\.phase|node\\.allocatable_(cpu|memory)|pod\\.cpu\\.usage|pod\\.memory\\.working_set|container\\.(restarts|status\\.reason)|deployment\\.(desired|available)|statefulset\\.(desired|ready)_pods|pod\\.network\\.io|namespace\\.phase|cronjob\\.active_jobs)$")'
       # A container that has not started again sends no number of restarts. Of the nine series the Collector makes of
       # each container's reason, only the one that holds is sent, and none for a container that has done its work.
       filter/workload_state:

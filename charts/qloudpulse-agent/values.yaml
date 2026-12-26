@@ -57,8 +57,10 @@ runtimeHint: true
 # many times a container has started again, that it is not ready, why it waits or stopped, how many pods each Deployment
 # and StatefulSet wants and has, and the bytes each pod receives and sends. The first three are sent only of a container
 # that has something to say, so a healthy pod adds two series. The reason is one of nine names, such as
-# CrashLoopBackOff: no message is sent, and no log or event is read. docs/agent.md, "Which workloads do not work or are
-# not used", has each one. false turns all of it off.
+# CrashLoopBackOff: no message is sent, and no log or event is read. It also sends that each namespace is there, and how
+# many jobs of each CronJob are running, 0 too, so that qloudpulse can list the namespaces that have no pods. So the
+# names of namespaces that have no pods, and of CronJobs between their runs, leave the cluster. docs/agent.md, "Which
+# workloads do not work or are not used", has each one. false turns all of it off.
 workloadState: true
 
 kubelet:

@@ -3,9 +3,10 @@
 
   scripts/check-workload-state.py [--on <file>...] [--off <file>...]
                                   each file is what `helm template qloudpulse-agent` wrote, with workloadState on or off
-  scripts/check-workload-state.py --self-test <file> <file>
-                                  the first with the chart's defaults, the second with `images` on: breaks their
-                                  configs in each way the rules below forbid, and fails if a broken one passes
+  scripts/check-workload-state.py --self-test <file> <file> <file>
+                                  the first with the chart's defaults, the second with `images` on, the third with
+                                  workloadState off: breaks their configs in each way the rules below forbid, and
+                                  fails if a broken one passes
 
 It puts example figures through the config's own metrics pipeline: every condition of its filters and every statement
 of transform/labels is run here, on one figure at a time, and what comes out has to be what docs/agent.md says is sent,
@@ -37,14 +38,15 @@ REASONS = ["ContainerCreating", "CrashLoopBackOff", "CreateContainerConfigError"
 REASON = "k8s.container.status.reason"
 RECEIVERS = {"k8s_cluster", "receiver_creator", "k8s_objects/runtime_hint"}
 FIRST, LAST = "filter/workload_state", "filter/workload_state_ready"
+# What is not of a pod or its workload, as the filter's list of names has them.
+AROUND = (r"namespace\\.phase", r"cronjob\\.active_jobs")
 # Figures the two receivers make, or can be told to make, that are never sent.
-NEVER = ["k8s.container.cpu_limit", "k8s.container.status.state", "k8s.container.storage_request", "k8s.cronjob.active_jobs",
+NEVER = ["k8s.container.cpu_limit", "k8s.container.status.state", "k8s.container.storage_request",
          "k8s.daemonset.desired_scheduled_nodes", "k8s.daemonset.ready_nodes", "k8s.hpa.current_replicas",
-         "k8s.job.active_pods", "k8s.job.failed_pods", "k8s.namespace.phase", "k8s.node.condition",
-         "k8s.pod.filesystem.usage", "k8s.pod.memory.usage", "k8s.pod.network.errors", "k8s.pod.status_reason",
-         "k8s.pod.volume.usage", "k8s.replicaset.available", "k8s.replicaset.desired", "k8s.resource_quota.used",
-         "k8s.service.endpoint.count", "k8s.statefulset.current_pods", "k8s.statefulset.pod.available",
-         "k8s.statefulset.updated_pods"]
+         "k8s.job.active_pods", "k8s.job.failed_pods", "k8s.node.condition", "k8s.pod.filesystem.usage",
+         "k8s.pod.memory.usage", "k8s.pod.network.errors", "k8s.pod.status_reason", "k8s.pod.volume.usage",
+         "k8s.replicaset.available", "k8s.replicaset.desired", "k8s.resource_quota.used", "k8s.service.endpoint.count",
+         "k8s.statefulset.current_pods", "k8s.statefulset.pod.available", "k8s.statefulset.updated_pods"]
 
 
 class Unknown(Exception):
@@ -117,7 +119,7 @@ def sent(config, name, value, attributes, resource):
     return dict(attributes)
 
 
-def examples(on, images, hint):
+def examples(on, images, hint, environment):
     """Each figure: what it is, its name, value, attributes and resource, and the labels it has to be sent with."""
     pod = {"k8s.namespace.name": "shop", "k8s.pod.name": "web-1", "k8s.node.name": "node-1", "k8s.pod.uid": "1",
            "k8s.deployment.name": "web"}
@@ -151,6 +153,18 @@ def examples(on, images, hint):
                 yield (f"{kind}, {name} {value}", f"{key}.{name}", value, {},
                        {"k8s.namespace.name": "shop", f"{key}.name": "web", f"{key}.uid": "2"},
                        {"k8s_namespace_name": "shop", "k8s_workload_kind": kind, "k8s_workload_name": "web"} if on else None)
+    # A namespace and a CronJob are sent whatever they say: 0 is a namespace that is being deleted, and a CronJob between
+    # its runs. k8s_attributes puts the namespace labels a company named on both. One it listed is sent on k8s.pod.phase
+    # alone, and the one that holds the environment on every figure of the namespace.
+    namespace = {"k8s.namespace.name": "shop", "qloudpulse.namespace.label.team": "payments", "qloudpulse.environment": "test"}
+    of_namespace = {"k8s_namespace_name": "shop", **({"environment": "test"} if environment else {})}
+    for value in (0, 1):
+        yield (f"a namespace, {value}", "k8s.namespace.phase", value, {}, {**namespace, "k8s.namespace.uid": "3"},
+               of_namespace if on else None)
+    for value in (0, 2):
+        yield (f"a CronJob with {value} jobs running", "k8s.cronjob.active_jobs", value, {},
+               {**namespace, "k8s.cronjob.name": "report", "k8s.cronjob.uid": "4"},
+               {**of_namespace, "k8s_workload_kind": "CronJob", "k8s_workload_name": "report"} if on else None)
     for way in ("receive", "transmit"):
         for value in (0, 9000):
             yield (f"{value} bytes, {way}", "k8s.pod.network.io", value, {"direction": way, "interface": "eth0"}, pod,
@@ -190,8 +204,9 @@ def problems(config, on):
             "auth_type", "collection_interval", "endpoint", "insecure_skip_verify", "metric_groups"}:
         found.append(f"rule 3: kubeletstats is told to make more than a pod's figures: {kubelet}")
 
-    images = any("container_image_name" in one for group in processors["transform/labels"]["metric_statements"]
-                 for one in group["statements"])
+    statements = [one for group in processors["transform/labels"]["metric_statements"] for one in group["statements"]]
+    images = any("container_image_name" in one for one in statements)
+    environment = any('attributes["environment"]' in one for one in statements)
     hint = "k8s_objects/runtime_hint" in receivers
     parts = {name for name in processors if "workload_state" in name}
     if parts != ({FIRST} | (set() if images else {LAST}) if on else set()):
@@ -201,7 +216,7 @@ def problems(config, on):
     for name in parts:
         if processors[name].get("error_mode") != "ignore":
             found.append(f"{name} loses the other figures when one cannot be judged")
-    for what, name, value, attributes, resource, goes in examples(on, images, hint):
+    for what, name, value, attributes, resource, goes in examples(on, images, hint, environment):
         try:
             does = as_exported(sent(config, name, value, attributes, resource))
         except Unknown as unknown:
@@ -246,6 +261,8 @@ def broken(config, with_images):
     made = ("receivers", "k8s_cluster", "metrics")
     yield "rule 1: the reason is not made", put(made, {})
     yield "rule 1: the state is made too", put(made, {REASON: {"enabled": True}, "k8s.container.status.state": {"enabled": True}})
+    for name in ("k8s.namespace.phase", "k8s.cronjob.active_jobs"):
+        yield f"rule 1: {name} is not made", put(made, {REASON: {"enabled": True}, name: {"enabled": False}})
     yield "rule 1: the reason a container ended last time", put(
         ("receivers", "k8s_cluster", "resource_attributes"), {"k8s.container.status.last_terminated_reason": {"enabled": True}})
     yield "rule 2: events", put(("receivers", "k8s_events"), {"auth_type": "serviceAccount"})
@@ -254,14 +271,18 @@ def broken(config, with_images):
     yield "rule 3: every network interface", put(kubelet + ("collect_all_network_interfaces",), {"pod": True})
     yield "rule 3: a container's figures", put(kubelet + ("metric_groups",), ["pod", "container"])
     yield "rule 4: the reasons go through every step", moved(FIRST, "transform/labels")
-    for name in ("restarts", "reason", "deployment", "available", "statefulset", "(desired|ready)_pods", r"network\\.io", r"container\\.ready"):
+    for name in ("restarts", "reason", "deployment", "available", "statefulset", "(desired|ready)_pods", r"network\\.io",
+                 r"container\\.ready", *AROUND):
         yield f"{name} is not let through", swap(names, name, "nothing")
     yield "every figure of a StatefulSet", swap(names, "(desired|ready)_pods", ".*")
     yield "every figure of a Deployment's kind", swap(names, "deployment", "(deployment|replicaset)")
+    yield "a Job's figure beside a CronJob's", swap(names, r"cronjob\\.active_jobs", r"(cron)?job\\.active_(job|pod)s")
     yield "network errors", swap(names, r"network\\.io", r"network\\.(io|errors)")
     yield "the container's state", swap(names, r"status\\.reason", r"status\\.(reason|state)")
     yield "every restart count", put(first, at(config, first)[1:])
     yield "every reason", put(first, at(config, first)[:1])
+    yield "a CronJob between its runs", put(first, [*at(config, first), 'metric.name == "k8s.cronjob.active_jobs" and value_int == 0'])
+    yield "a namespace that is being deleted", put(first, [*at(config, first), 'metric.name == "k8s.namespace.phase" and value_int != 1'])
     yield "no restart count", swap(first + (0,), " and value_int == 0", "")
     yield "one restart is not enough", swap(first + (0,), "value_int == 0", "(value_int == 0 or value_int == 1)")
     yield "the reasons that do not hold", swap(first + (1,), "value_int != 1 or ", "")
@@ -283,8 +304,26 @@ def broken(config, with_images):
     yield "the interface's name is sent", put(labels, others)
     yield "the direction is not sent", put(labels, [*others, drop, drop.replace("interface", "direction")])
     yield "the reason's name is not sent", put(labels, [*others, drop, f'delete_key(attributes, "{REASON}")'])
-    yield "a Deployment's figures do not name it", put(labels, [one for one in at(config, labels) if '"Deployment"' not in one])
+    for kind in ("Deployment", "CronJob"):
+        yield f"a {kind}'s figures do not say what it is", put(labels, [one for one in at(config, labels) if f'"{kind}"' not in one])
+    yield "a CronJob's figure does not name it", put(labels, [
+        one for one in at(config, labels) if 'k8s_workload_name' not in one or 'k8s.cronjob.name' not in one])
+    yield "a namespace's figure does not name it", put(labels, [one for one in at(config, labels) if '"k8s_namespace_name"' not in one])
+    for name in ("k8s.namespace.phase", "k8s.cronjob.active_jobs"):
+        yield f"a namespace's label is sent on {name}", put(labels, [*at(config, labels), 'set(attributes["k8s_namespace_label_team"], '
+              f'resource.attributes["qloudpulse.namespace.label.team"]) where metric.name == "{name}"'])
     yield "something this check does not know", put(first + (0,), 'HasPrefix(metric.name, "k8s")')
+
+
+def broken_off(config):
+    """The same of a config that has workloadState off: a figure that is let through all the same."""
+    for name in (r"container\\.restarts", r"pod\\.network\\.io", *AROUND):
+        changed = copy.deepcopy(config)
+        dropped = changed["processors"]["filter/only_cost_metrics"]["metrics"]["metric"]
+        if r"|pod\\.phase|" not in dropped[0]:
+            raise SystemExit(f"check-workload-state: k8s.pod.phase is not in {dropped[0]}, so there is nothing to break")
+        dropped[0] = dropped[0].replace(r"|pod\\.phase|", rf"|pod\\.phase|{name}|")
+        yield f"{name} is let through with it off", changed
 
 
 def config_reader():
@@ -297,12 +336,13 @@ def config_reader():
 
 def main(arguments):
     config_of = config_reader()
-    if arguments[:1] == ["--self-test"] and len(arguments) == 3:
-        config, with_images = (config_of(path) for path in arguments[1:])
-        for path, one in zip(arguments[1:], (config, with_images)):
-            if problems(one, True):
-                raise SystemExit(f"check-workload-state: {path} is not a good config with workloadState on")
+    if arguments[:1] == ["--self-test"] and len(arguments) == 4:
+        config, with_images, with_it_off = (config_of(path) for path in arguments[1:])
+        for path, one, on in zip(arguments[1:], (config, with_images, with_it_off), (True, True, False)):
+            if problems(one, on):
+                raise SystemExit(f"check-workload-state: {path} is not a good config with workloadState {'on' if on else 'off'}")
         ways = [*((name, one, True) for name, one in broken(config, with_images)),
+                *((name, one, False) for name, one in broken_off(with_it_off)),
                 ("the parts are there with it off", config, False), ("and with images", with_images, False)]
         passed = [name for name, one, on in ways if not problems(one, on)]
         if passed:

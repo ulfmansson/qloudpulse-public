@@ -216,7 +216,7 @@ that names a kubelet is [the kubelet's certificate](#the-kubelets-certificate).
 | `labels.pod`, `labels.namespace` | none | The pod and namespace labels to send, for grouping costs. Node labels are not a setting: [What each node is](#what-each-node-is) lists the ten that are sent |
 | `images` | `false` | Whether to send which image each container runs |
 | `runtimeHint` | `true` | Whether to mark the containers that look like Java, and those that look like .NET. See [Which containers look like Java or .NET](#which-containers-look-like-java-or-net) |
-| `workloadState` | `true` | Whether to send what says that a workload does not work or is not used. See [Which workloads do not work or are not used](#which-workloads-do-not-work-or-are-not-used) |
+| `workloadState` | `true` | Whether to send what says that a workload does not work or is not used, and which namespaces and CronJobs there are. See [Which workloads do not work or are not used](#which-workloads-do-not-work-or-are-not-used) |
 | `collectionInterval` | `30s` | How often to read the cluster |
 | `kubelet.insecureSkipVerify` | `false` | Do not check the kubelet's certificate before sending it the service account token. See [The kubelet's certificate](#the-kubelets-certificate) |
 | `resources`, `goMemLimit` | see [`values.yaml`](../charts/qloudpulse-agent/values.yaml) | Raise them together for clusters of more than about 100 nodes or 5,000 pods. See [What it uses](#what-it-uses) |
@@ -231,9 +231,10 @@ that names a kubelet is [the kubelet's certificate](#the-kubelets-certificate).
 ## What it sends
 
 Eight metrics, every 30 seconds, for each pod and node, and two more for the containers that
-[look like Java or .NET](#which-containers-look-like-java-or-net). Seven more say
-[which workloads do not work or are not used](#which-workloads-do-not-work-or-are-not-used), and most of those are sent
-only when something is wrong. Nothing else leaves the cluster, because filters in the config drop everything else.
+[look like Java or .NET](#which-containers-look-like-java-or-net). Nine more say
+[which workloads do not work or are not used](#which-workloads-do-not-work-or-are-not-used), and which namespaces have no
+pods; some of those are sent only when something is wrong. Nothing else leaves the cluster, because filters in the config
+drop everything else.
 
 | Metric | From | Says |
 |---|---|---|
@@ -246,6 +247,8 @@ only when something is wrong. Nothing else leaves the cluster, because filters i
 | `k8s_container_runtime_hint` | Kubernetes API | That a container sets a variable that Java or .NET programs use, for those containers alone, every four minutes |
 | `k8s_container_restarts`, `k8s_container_status_reason`, `k8s_deployment_desired`, `k8s_deployment_available`, `k8s_statefulset_desired_pods`, `k8s_statefulset_ready_pods` | Kubernetes API | Which workloads do not work: [see below](#which-workloads-do-not-work-or-are-not-used) |
 | `k8s_pod_network_io_bytes_total` | Kubelet | The bytes each pod has received and sent |
+| `k8s_namespace_phase` | Kubernetes API | That each namespace is there, [with pods or without](#which-workloads-do-not-work-or-are-not-used) |
+| `k8s_cronjob_active_jobs` | Kubernetes API | How many jobs of each CronJob are running, 0 between its runs |
 
 Each carries the names of its cluster, namespace, pod, container, node and owning workload, those of them it has.
 Pod and namespace labels are sent only if you list them, on `k8s_pod_phase` alone. Image names and tags are sent only if
@@ -307,18 +310,26 @@ not sent, where it can be left out:
 | `k8s_deployment_desired`, `k8s_deployment_available` | Always | "0 of 3 running", also when no pod could be made |
 | `k8s_statefulset_desired_pods`, `k8s_statefulset_ready_pods` | Always | The same for a StatefulSet |
 | `k8s_pod_network_io_bytes_total` | Always, two for each pod: `direction` is `receive` or `transmit` | A pod that works and that nothing calls |
+| `k8s_namespace_phase` | Always, one for each namespace, with pods or without: 1, or 0 while it is being deleted | A namespace that has no pods |
+| `k8s_cronjob_active_jobs` | Always, one for each CronJob: how many of its jobs are running, which is 0 between its runs | A namespace that has no pods just now, because its CronJob is between two runs |
 
 The reasons are `ContainerCreating`, `CrashLoopBackOff`, `CreateContainerConfigError`, `ErrImagePull`, `ImagePullBackOff`,
 `OOMKilled`, `Error` and `ContainerCannotRun`. The Collector has a fixed list of nine, and the ninth, `Completed`, is not
 sent.
 
+- **Names leave the cluster that did not before**: those of namespaces that have no pods, and of CronJobs between their
+  runs. Up to 0.5.0 every figure is of a pod or a node, so what has no pods is not named at all. Of a namespace its name
+  is sent, and whether it is there or being deleted. Of a CronJob it is its name, its namespace and how many of its jobs
+  are running, and not its schedule or what it runs. Neither figure carries a label or an annotation of theirs: a
+  namespace label you list is sent on `k8s_pod_phase` alone, so not for a namespace that has no pods. The one exception is
+  the label you name in `environmentNamespaceLabel`, which sets `environment` on these two as it does on a pod's.
 - **No message is sent, and no log or event is read.** Kubernetes keeps a message beside each reason, and a program can
   leave one when it stops. Either can hold anything, a password too. They come with the list of pods, as the pods' specs
   do, and stay in the agent's memory: the Collector makes a figure of the reason's name alone. A reason that is not in its
   list is not sent at all, and the container then only says that it is not ready.
 - **A healthy pod adds two series**, its traffic. A Deployment or a StatefulSet adds two, and a container that is broken
   up to three: its restarts, that it is not ready, and the reason. A container that has finished, such as a Job's, is not
-  ready either, and says so until its pod is removed.
+  ready either, and says so until its pod is removed. A namespace adds one, and a CronJob one.
 - **What it does not see.** Only a pod's ordinary containers are looked at. While an init container fails, the others
   say that they are not ready, with no reason. A container that is killed for memory and started again mostly says
   `CrashLoopBackOff`, since `OOMKilled` holds only until Kubernetes makes it wait.
@@ -392,8 +403,10 @@ a metric and nothing else: the names of its namespace, node, containers and owni
 each container's CPU and memory request and its memory limit, that a container looks like Java or .NET, how many
 times it has started again, that it is not ready and the one word that says why, the labels you listed, and each
 container's image if `images` is on. From a Deployment or a StatefulSet it puts its name and namespace and how many pods
-it wants and has. From a node it puts on a metric its name, the CPU and memory it has to give, and the ten labels under
-[What each node is](#what-each-node-is); its other labels and its annotations stay in the cluster too.
+it wants and has. From a CronJob it puts its name and namespace and how many of its jobs are running, and from a
+namespace its name and whether it is there or being deleted, also when it has no pods. From a node it puts on a metric
+its name, the CPU and memory it has to give, and the ten labels under [What each node is](#what-each-node-is); its other
+labels and its annotations stay in the cluster too.
 Environment variables, command lines, annotations, the messages in a pod's status, and images unless `images` is on, never
 leave the cluster. What does leave, unless you turn `runtimeHint` off, is the answer drawn from the variables' names and
 the image's:
@@ -603,8 +616,9 @@ PODS="3000 5000" scripts/try-runtime-hint.sh
 
 **What says that a workload does not work or is not used** is one of the Collector's experimental figures and several
 ordinary ones. `scripts/check-workload-state.py` has what each has to be sent with. Try a change in a cluster too. This
-makes one in Docker with a workload broken in each way, compares what arrives with what should, looks for the message a
-crashed container left in all that the agent sends and logs, and measures what the agent uses with the figures on and off:
+makes one in Docker with a workload broken in each way, a namespace that has no pods and a CronJob between its runs. It
+compares what arrives with what should, looks for the message a crashed container left in all that the agent sends and
+logs, and measures what the agent uses with the figures on and off:
 
 ```bash
 PODS="3000 5000" scripts/try-workload-state.sh

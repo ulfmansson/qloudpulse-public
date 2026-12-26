@@ -119,12 +119,13 @@ minutes, which is how long a Prometheus query looks back for a series' last samp
 
 {{/*
 What workloadState lets through the filter, as the end of its list of names: nothing when it is off. Whether a
-container is ready is in the list already when `images` or `runtimeHint` is on.
+container is ready is in the list already when `images` or `runtimeHint` is on. The last two are what says that a
+namespace is there when it has no pods, and that it has a CronJob when none of its runs is going on.
 */}}
 {{- define "qloudpulse-agent.workloadStateMetrics" -}}
 {{- if .Values.workloadState -}}
 {{- if not (or .Values.images .Values.runtimeHint) }}|container\\.ready{{ end -}}
-|container\\.(restarts|status\\.reason)|deployment\\.(desired|available)|statefulset\\.(desired|ready)_pods|pod\\.network\\.io
+|container\\.(restarts|status\\.reason)|deployment\\.(desired|available)|statefulset\\.(desired|ready)_pods|pod\\.network\\.io|namespace\\.phase|cronjob\\.active_jobs
 {{- end -}}
 {{- end }}
 

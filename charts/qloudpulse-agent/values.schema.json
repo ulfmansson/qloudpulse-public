@@ -70,7 +70,7 @@
     },
     "workloadState": {
       "type": "boolean",
-      "description": "Sends what says that a workload does not work or is not used: restarts, containers that are not ready and why, the pods a Deployment or a StatefulSet wants and has, and each pod's network bytes. No message is sent. false turns all of it off."
+      "description": "Sends what says that a workload does not work or is not used: restarts, containers that are not ready and why, the pods a Deployment or a StatefulSet wants and has, each pod's network bytes, that each namespace is there, and how many jobs of each CronJob are running. No message is sent. false turns all of it off."
     },
     "image": {
       "type": "object",

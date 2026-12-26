@@ -32,7 +32,8 @@ docs/agent.md, "Which containers look like Java or .NET", says more.
 Which workloads do not work or are not used: {{ if .Values.workloadState }}sent{{ else }}not sent{{ end }} (workloadState).
 {{- if .Values.workloadState }}
 The agent sends restarts, containers that are not ready and why, the pods each Deployment and StatefulSet wants and has,
-and each pod's network bytes. It sends no message, and reads no log or event. Turn it off with --set workloadState=false.
+and each pod's network bytes. It also sends each namespace's name, with pods or without, and each CronJob's, running or
+not. It sends no message, and reads no log or event. Turn it off with --set workloadState=false.
 docs/agent.md, "Which workloads do not work or are not used", says more.
 {{- end }}
 
