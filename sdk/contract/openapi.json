@@ -3700,7 +3700,7 @@
       "post": {
         "operationId": "syncCollectSourceSetup",
         "summary": "Keep a source's AWS setup in sync",
-        "description": "qloudpulse-collect sends what its config says of the source's AWS setup, and the answer is what the config is to say, so that it and the AWS accounts page always say the same. The client syncs as it starts, before each run and when someone saves in its UI. It tries each role among `changes`, writes those it can assume into its config, and syncs once more, naming in `refused` the roles it could not.\n\n**The config wins.** A setting the config changed since the last sync is saved on the AWS accounts page. Where an admin had changed the same setting there, `replaced` says which value gave way. A setting changed on the page alone is in `changes` until the config holds it.\n\nThe body holds account ids, role names and role ARNs: never what the client hides, where its bundles go, or anything collected, and the answer cannot change those. A client set to pseudonymize account ids does not sync. Taken with an event source's `qpev_` token, or the own token of someone whose role keeps your company's connections; a token made from a setup code syncs its own source only. The body is read up to 512 KiB, and a token may sync 30 times a minute. A client that gets any refusal here collects as its config says.",
+        "description": "qloudpulse-collect sends what its config says of the source's AWS setup, and the answer is what the config is to say, so that it and the AWS accounts page always say the same. The client syncs as it starts, before each run and when someone saves in its UI. It tries each role among `changes`, writes those it can assume into its config, and syncs once more, naming in `refused` the roles it could not.\n\n**The config wins.** A setting the config changed since the last sync is saved on the AWS accounts page. Where an admin had changed the same setting there, `replaced` says which value gave way. A setting changed on the page alone is in `changes` until the config holds it.\n\nThe accounts of an organization the config leaves out are kept in sync the same way, in fields of their own: a client that sends `file.exclude` is answered with `exclude`, the accounts to put in and to take out. A client that leaves the field out is told nothing of them: `setup`, `changes` and `replaced` never say that an account is left out.\n\nThe body holds account ids, role names and role ARNs: never what the client hides, where its bundles go, or anything collected, and the answer cannot change those. A client set to pseudonymize account ids does not sync. Taken with an event source's `qpev_` token, or the own token of someone whose role keeps your company's connections; a token made from a setup code syncs its own source only. The body is read up to 512 KiB, and a token may sync 30 times a minute. A client that gets any refusal here collects as its config says.",
         "tags": [
           "Offline collection"
         ],
@@ -3794,6 +3794,18 @@
                           "null"
                         ],
                         "description": "The role the bill is read through, in the payer account: `[cur] role_arn`. Null for the role that account is read through."
+                      },
+                      "exclude": {
+                        "type": [
+                          "array",
+                          "null"
+                        ],
+                        "maxItems": 5000,
+                        "description": "The accounts of the organization the config leaves out, as it has them: `[organization] exclude`. Empty when it leaves none out. Null or left out by a client that does not sync them, whose answer then has no `exclude`. An account that is in `accounts` as well is read, whatever this says.",
+                        "items": {
+                          "type": "string",
+                          "pattern": "^[0-9]{12}$"
+                        }
                       }
                     }
                   },
@@ -3843,7 +3855,10 @@
                         }
                       ],
                       "payerAccount": "111122223333",
-                      "billRole": null
+                      "billRole": null,
+                      "exclude": [
+                        "123456789012"
+                      ]
                     },
                     "canWrite": true,
                     "refused": []
@@ -3971,12 +3986,38 @@
                     "url": {
                       "type": "string",
                       "description": "The AWS accounts page of this source."
+                    },
+                    "exclude": {
+                      "type": "object",
+                      "description": "What to change in the accounts the config leaves out, `[organization] exclude`; both lists are empty when the two agree. Only for a client that sent `file.exclude`. An account given back to the source can be in `remove` here and in `changes` as `account:<id>`: a client that cannot assume that role leaves the account where it is. The payer account is never in `add`, as its bill may stop with it.",
+                      "required": [
+                        "add",
+                        "remove"
+                      ],
+                      "properties": {
+                        "add": {
+                          "type": "array",
+                          "description": "The accounts to leave out from now on, sorted.",
+                          "items": {
+                            "type": "string",
+                            "pattern": "^[0-9]{12}$"
+                          }
+                        },
+                        "remove": {
+                          "type": "array",
+                          "description": "The accounts to leave out no longer, sorted.",
+                          "items": {
+                            "type": "string",
+                            "pattern": "^[0-9]{12}$"
+                          }
+                        }
+                      }
                     }
                   }
                 },
                 "examples": {
                   "change": {
-                    "summary": "One account was given a role of its own on the page",
+                    "summary": "One account the config leaves out was given back to the source on the page",
                     "value": {
                       "setup": {
                         "managementAccount": "111122223333",
@@ -3999,7 +4040,13 @@
                         "account:123456789012"
                       ],
                       "replaced": [],
-                      "url": "https://app.qloudpulse.com/account/aws?company=acme&source=main"
+                      "url": "https://app.qloudpulse.com/account/aws?company=acme&source=main",
+                      "exclude": {
+                        "add": [],
+                        "remove": [
+                          "123456789012"
+                        ]
+                      }
                     }
                   }
                 }
