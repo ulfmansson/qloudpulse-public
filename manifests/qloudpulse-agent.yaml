@@ -198,7 +198,7 @@ data:
               - delete_key(attributes, "interface") where metric.name == "k8s.pod.network.io"
               # Which version of the agent the cluster runs: the chart's, on the agent's own pod alone. qloudpulse reads
               # it to say when a newer one is out.
-              - set(attributes["qloudpulse_agent_version"], "0.6.0") where metric.name == "k8s.pod.phase" and resource.attributes["k8s.pod.uid"] == "${env:MY_POD_UID}"
+              - set(attributes["qloudpulse_agent_version"], "0.7.0") where metric.name == "k8s.pod.phase" and resource.attributes["k8s.pod.uid"] == "${env:MY_POD_UID}"
               # Labels on one series per pod, so that they do not multiply the others.
           # What each node is, on the two node series alone, so that it does not multiply the others. A label the node
           # does not carry sets nothing. One it carries with an empty value, as the role labels are, is sent as "true":

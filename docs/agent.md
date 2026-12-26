@@ -253,7 +253,7 @@ drop everything else.
 Each carries the names of its cluster, namespace, pod, container, node and owning workload, those of them it has.
 Pod and namespace labels are sent only if you list them, on `k8s_pod_phase` alone. Image names and tags are sent only if
 `images` is on, on `k8s_container_ready` alone. What says Java or .NET is one label, `runtime_hint="java"` or `runtime_hint="dotnet"`.
-The two node metrics also say [what each node is](#what-each-node-is). From the first release after 0.6.0 on, the
+The two node metrics also say [what each node is](#what-each-node-is). From 0.7.0 on, the
 agent's own pod says which version of the agent it is, as one label, `qloudpulse_agent_version`, on its own
 `k8s_pod_phase` alone: it is how qloudpulse can tell you that a newer release is out. No logs, events, messages, traces,
 environment variables or Secrets are sent.

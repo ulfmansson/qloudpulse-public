@@ -51,6 +51,9 @@ that are missing and network bytes, and the name of every namespace and CronJob.
 before: those of namespaces that have no pods, and of CronJobs between their runs. \`workloadState=false\` turns all of it
 off. docs/agent.md, "Which workloads do not work or are not used", has each figure.
 
+From 0.7.0 on the agent's own pod says which version of the agent it is, as the label \`qloudpulse_agent_version\` on
+its own \`k8s_pod_phase\` alone, so that qloudpulse can say when a newer release is out. No setting turns it off.
+
 With \`profiles.enabled=true\` (off by default, and never in the plain YAML) it also runs Grafana Alloy $alloy_version
 on every node, for Cost by code, pulled by digest:
 \`grafana/alloy:$alloy_version@$alloy_digest\`
