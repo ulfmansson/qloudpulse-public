@@ -55,6 +55,11 @@ spec:
               valueFrom:
                 fieldRef:
                   fieldPath: status.podIP
+            # How the pod knows its own series among the pods': the one that says which version of the agent runs.
+            - name: MY_POD_UID
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.uid
             - name: QLOUDPULSE_TOKEN
               valueFrom:
                 secretKeyRef:

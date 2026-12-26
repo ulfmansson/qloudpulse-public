@@ -174,6 +174,9 @@ data:
               # nothing apart.
               - delete_key(attributes, "interface") where metric.name == "k8s.pod.network.io"
               {{- end }}
+              # Which version of the agent the cluster runs: the chart's, on the agent's own pod alone. qloudpulse reads
+              # it to say when a newer one is out.
+              - set(attributes["qloudpulse_agent_version"], {{ .Chart.Version | quote }}) where metric.name == "k8s.pod.phase" and resource.attributes["k8s.pod.uid"] == "${env:MY_POD_UID}"
               # Labels on one series per pod, so that they do not multiply the others.
               {{- range .Values.labels.pod }}
               {{- $name := include "qloudpulse-agent.labelName" . }}

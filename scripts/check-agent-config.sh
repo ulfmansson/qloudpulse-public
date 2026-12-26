@@ -24,7 +24,7 @@
 #   - It does not read the settings under receiver_creator's `config:`, which are kubeletstats' own. The receiver
 #     creator keeps them as written until it finds a node, so a mistake there still shows only in a cluster.
 #
-# The pod's environment gives the config five values, ${env:MY_POD_IP} and the rest. Here they get the stand-ins
+# The pod's environment gives the config six values, ${env:MY_POD_IP} and the rest. Here they get the stand-ins
 # below, and the container gets no network, so nothing is sent anywhere. A config that names a variable without a
 # stand-in fails: the Collector reads an unset one as empty, which it can accept without a word.
 #
@@ -35,6 +35,7 @@ REPOSITORY=otel/opentelemetry-collector-contrib
 CONFIGMAP=qloudpulse-agent-config
 # NAME=value, one a line, no spaces: what the Deployment's env and envFrom give the pod.
 STAND_INS="MY_POD_IP=127.0.0.1
+MY_POD_UID=00000000-0000-0000-0000-000000000000
 QLOUDPULSE_TOKEN=check
 QLOUDPULSE_ENDPOINT=https://qloudpulse.invalid/api/v1/write
 QLOUDPULSE_CLUSTER_NAME=check

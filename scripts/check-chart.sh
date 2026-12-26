@@ -99,6 +99,20 @@ done
   fail "a node label with an empty value is not sent as true"
 # Each container's memory limit, without being asked for.
 grep -qF 'container\\.((cpu|memory)_request|memory_limit)' "$TMP/defaults.yaml" || fail "the memory limit is not sent"
+# Which version of the agent the cluster runs: Chart.yaml's, under the name qloudpulse reads it by, on the agent's own
+# pod's k8s.pod.phase and on nothing else. The pod knows itself by its uid, which the Deployment gives it. The plain
+# YAML says the same version, so a release renders it again.
+version=$(sed -n 's/^version: *\([0-9][0-9.]*\) *$/\1/p' "$chart/Chart.yaml")
+[ -n "$version" ] || fail "Chart.yaml has no version"
+own_version="- set(attributes[\"qloudpulse_agent_version\"], \"$version\") where metric.name == \"k8s.pod.phase\" and resource.attributes[\"k8s.pod.uid\"] == \"\${env:MY_POD_UID}\""
+for rendered in "$TMP/defaults.yaml" "$TMP/labels.yaml" "$manifest"; do
+  name=$(basename "$rendered" .yaml)
+  grep -qF -- "$own_version" "$rendered" ||
+    fail "$name: the agent's version, $version, is not sent on its own pod's k8s.pod.phase (in the plain YAML: run scripts/render-manifest.sh)"
+  [ "$(grep -c 'qloudpulse_agent_version' "$rendered")" = 1 ] || fail "$name: the agent's version is set in more than one place"
+  [ "$(grep -A3 '^ *- name: MY_POD_UID$' "$rendered" | grep -c '^ *fieldPath: metadata\.uid$')" = 1 ] ||
+    fail "$name: the pod is not given its own uid as MY_POD_UID"
+done
 # Which containers look like Java or .NET (runtimeHint, on by default). One pipeline reads every pod's spec for it:
 # scripts/check-runtime-hint.py says what keeps the spec inside the agent, and it reads every render further down. The
 # agent may read no more than before, so the ClusterRole is the same, on and off. scripts/check-java-images.py and
