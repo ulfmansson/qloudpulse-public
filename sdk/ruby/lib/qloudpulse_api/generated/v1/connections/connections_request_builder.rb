@@ -30,7 +30,7 @@ module QloudpulseApi
             super(path_parameters, request_adapter, "{+baseurl}/v1/connections")
           end
 
-          # Every connection of your company with how it is doing, as Clouds and services shows it (docs/adr/2026-12-19-a-companys-connections-are-read-through-v1-connections.md): AWS accounts first, then clusters, then the rest, each by name. What a company connected is no secret from its own people, so any key reads it, one narrowed to a group too. Names, account ids and cluster names only: never a key, a role or a token.
+          # Every connection of your company with how it is doing, as Connections shows it (docs/adr/2026-12-19-a-companys-connections-are-read-through-v1-connections.md): AWS accounts first, then clusters, then the rest, each by name. What a company connected is no secret from its own people, so any key reads it, one narrowed to a group too. Names, account ids and cluster names only: never a key, a role or a token.
           # @param request_configuration Configuration for the request such as headers, query parameters, and middleware options.
           # @return a Fiber of connections_get_response
           def get(request_configuration = nil)
@@ -43,7 +43,7 @@ module QloudpulseApi
             @request_adapter.send_async(request_info, ->(pn) { QloudpulseApi::Generated::V1::Connections::ConnectionsGetResponse.create_from_discriminator_value(pn) }, error_mapping)
           end
 
-          # Every connection of your company with how it is doing, as Clouds and services shows it (docs/adr/2026-12-19-a-companys-connections-are-read-through-v1-connections.md): AWS accounts first, then clusters, then the rest, each by name. What a company connected is no secret from its own people, so any key reads it, one narrowed to a group too. Names, account ids and cluster names only: never a key, a role or a token.
+          # Every connection of your company with how it is doing, as Connections shows it (docs/adr/2026-12-19-a-companys-connections-are-read-through-v1-connections.md): AWS accounts first, then clusters, then the rest, each by name. What a company connected is no secret from its own people, so any key reads it, one narrowed to a group too. Names, account ids and cluster names only: never a key, a role or a token.
           # @param request_configuration Configuration for the request such as headers, query parameters, and middleware options.
           # @return a request_information
           def to_get_request_information(request_configuration = nil)
