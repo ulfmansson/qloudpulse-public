@@ -1865,7 +1865,7 @@
       "get": {
         "operationId": "connections",
         "summary": "Every connection and how it is doing",
-        "description": "Every connection of your company with how it is doing, as Clouds and services shows it (docs/adr/2026-12-19-a-companys-connections-are-read-through-v1-connections.md): AWS accounts first, then clusters, then the rest, each by name. What a company connected is no secret from its own people, so any key reads it, one narrowed to a group too. Names, account ids and cluster names only: never a key, a role or a token.",
+        "description": "Every connection of your company with how it is doing, as Connections shows it (docs/adr/2026-12-19-a-companys-connections-are-read-through-v1-connections.md): AWS accounts first, then clusters, then the rest, each by name. What a company connected is no secret from its own people, so any key reads it, one narrowed to a group too. Names, account ids and cluster names only: never a key, a role or a token.",
         "tags": [
           "Connections"
         ],
@@ -4453,7 +4453,7 @@
         "type": "http",
         "scheme": "bearer",
         "bearerFormat": "qpev_<company>.<token id>.<secret>",
-        "description": "An event source's token, made and rotated by an admin on Settings > Events and shown once, or a member's own token, made under Your tokens or by `qloudpulse-stack login`. Sent as `Authorization: Bearer qpev_...`. It writes events, estimates and, an admin's, offline collection bundles, and reads nothing but the account ids, names and roles a qloudpulse-collect source reads, so a pipeline's token that leaks cannot read your costs. An event source's token can change which accounts and roles such a source reads: keep it as you keep the source's config."
+        "description": "An event source's token, made and rotated by an admin under Data > Connections > Events and shown once, or a member's own token, made under Your tokens or by `qloudpulse-stack login`. Sent as `Authorization: Bearer qpev_...`. It writes events, estimates and, an admin's, offline collection bundles, and reads nothing but the account ids, names and roles a qloudpulse-collect source reads, so a pipeline's token that leaks cannot read your costs. An event source's token can change which accounts and roles such a source reads: keep it as you keep the source's config."
       },
       "apiKey": {
         "type": "http",
