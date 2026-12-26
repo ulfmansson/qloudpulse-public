@@ -42,7 +42,7 @@ func NewConnectionsRequestBuilder(rawUrl string, requestAdapter i2ae4187f7daee26
 	return NewConnectionsRequestBuilderInternal(urlParams, requestAdapter)
 }
 
-// Get every connection of your company with how it is doing, as Clouds and services shows it (docs/adr/2026-12-19-a-companys-connections-are-read-through-v1-connections.md): AWS accounts first, then clusters, then the rest, each by name. What a company connected is no secret from its own people, so any key reads it, one narrowed to a group too. Names, account ids and cluster names only: never a key, a role or a token.
+// Get every connection of your company with how it is doing, as Connections shows it (docs/adr/2026-12-19-a-companys-connections-are-read-through-v1-connections.md): AWS accounts first, then clusters, then the rest, each by name. What a company connected is no secret from its own people, so any key reads it, one narrowed to a group too. Names, account ids and cluster names only: never a key, a role or a token.
 // returns a ConnectionsGetResponseable when successful
 // returns a Problem error when the service returns a 401 status code
 // returns a Problem error when the service returns a 404 status code
@@ -69,7 +69,7 @@ func (m *ConnectionsRequestBuilder) Get(ctx context.Context, requestConfiguratio
 	return res.(ConnectionsGetResponseable), nil
 }
 
-// ToGetRequestInformation every connection of your company with how it is doing, as Clouds and services shows it (docs/adr/2026-12-19-a-companys-connections-are-read-through-v1-connections.md): AWS accounts first, then clusters, then the rest, each by name. What a company connected is no secret from its own people, so any key reads it, one narrowed to a group too. Names, account ids and cluster names only: never a key, a role or a token.
+// ToGetRequestInformation every connection of your company with how it is doing, as Connections shows it (docs/adr/2026-12-19-a-companys-connections-are-read-through-v1-connections.md): AWS accounts first, then clusters, then the rest, each by name. What a company connected is no secret from its own people, so any key reads it, one narrowed to a group too. Names, account ids and cluster names only: never a key, a role or a token.
 // returns a *RequestInformation when successful
 func (m *ConnectionsRequestBuilder) ToGetRequestInformation(ctx context.Context, requestConfiguration *i2ae4187f7daee263371cb1c977df639813ab50ffa529013b7437480d1ec0158f.RequestConfiguration[i2ae4187f7daee263371cb1c977df639813ab50ffa529013b7437480d1ec0158f.DefaultQueryParameters]) (*i2ae4187f7daee263371cb1c977df639813ab50ffa529013b7437480d1ec0158f.RequestInformation, error) {
 	requestInfo := i2ae4187f7daee263371cb1c977df639813ab50ffa529013b7437480d1ec0158f.NewRequestInformationWithMethodAndUrlTemplateAndPathParameters(i2ae4187f7daee263371cb1c977df639813ab50ffa529013b7437480d1ec0158f.GET, m.BaseRequestBuilder.UrlTemplate, m.BaseRequestBuilder.PathParameters)

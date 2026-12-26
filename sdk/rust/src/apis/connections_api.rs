@@ -80,7 +80,7 @@ pub async fn connection(configuration: &configuration::Configuration, provider: 
     }
 }
 
-/// Every connection of your company with how it is doing, as Clouds and services shows it (docs/adr/2026-12-19-a-companys-connections-are-read-through-v1-connections.md): AWS accounts first, then clusters, then the rest, each by name. What a company connected is no secret from its own people, so any key reads it, one narrowed to a group too. Names, account ids and cluster names only: never a key, a role or a token.
+/// Every connection of your company with how it is doing, as Connections shows it (docs/adr/2026-12-19-a-companys-connections-are-read-through-v1-connections.md): AWS accounts first, then clusters, then the rest, each by name. What a company connected is no secret from its own people, so any key reads it, one narrowed to a group too. Names, account ids and cluster names only: never a key, a role or a token.
 pub async fn connections(configuration: &configuration::Configuration, ) -> Result<models::Connections200Response, Error<ConnectionsError>> {
 
     let uri_str = format!("{}/v1/connections", configuration.base_path);
