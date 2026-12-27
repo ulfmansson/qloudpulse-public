@@ -54,11 +54,14 @@ off. docs/agent.md, "Which workloads do not work or are not used", has each figu
 From 0.7.0 on the agent's own pod says which version of the agent it is, as the label \`qloudpulse_agent_version\` on
 its own \`k8s_pod_phase\` alone, so that qloudpulse can say when a newer release is out. No setting turns it off.
 
-With \`jvm.enabled=true\` (off by default, and never in the plain YAML) a second pod takes in what your Java apps say of
-their memory, over OTLP: five metrics, with the memory's type and pool and the collector's name. Everything else an app sends
-is dropped, its command line and environment too, and so is data whose pod is not certain. It opens a port to every pod in
-the cluster, which nothing before it did. An app sends only once you point it there. docs/agent.md, "What a JVM uses of its
-memory", says how, what a pod that means harm could do, and what each series is called.
+From 0.8.0 on, \`jvm.enabled=true\` (off by default, and never in the plain YAML) adds one pod, \`<release>-otlp\`, that
+takes in what your Java programs say of their memory and garbage collection, as OTLP metrics over HTTP on port 4318. Each
+Java program has to be set up to send there; until one is, nothing comes. What is sent on is how much of each memory pool
+is used, committed, allowed at most and left after the last collection, and how many times each garbage collector has run
+and for how long. Everything else a program sends is dropped, its command line and environment too, and so is data whose
+pod is not certain. Any pod in the cluster can send to that port, and no earlier release opened one. docs/agent.md, "What a
+JVM uses of its memory", says how to turn it on from an older chart, how a program sends, what a pod that means harm could
+do, and what each series is called.
 
 With \`profiles.enabled=true\` (off by default, and never in the plain YAML) it also runs Grafana Alloy $alloy_version
 on every node, for Cost by code, pulled by digest:

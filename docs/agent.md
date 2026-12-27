@@ -4,8 +4,8 @@ The agent is one pod running the upstream [OpenTelemetry Collector](https://open
 no code of ours in it. Everything it does is in the config you can read in
 [`templates/configmap.yaml`](../charts/qloudpulse-agent/templates/configmap.yaml). With qloudpulse's Enterprise plan
 you can add a second part, off by default: a DaemonSet of Grafana Alloy that profiles which code uses the CPU, described
-in [Profiles for Cost by code](#profiles-for-cost-by-code). A third, off by default too, is a second pod of the same
-Collector that takes in what your Java apps say of their memory: [What a JVM uses of its
+in [Profiles for Cost by code](#profiles-for-cost-by-code). A third, off by default too and there from chart 0.8.0 on, is a
+second pod of the same Collector that takes in what your Java apps say of their memory: [What a JVM uses of its
 memory](#what-a-jvm-uses-of-its-memory).
 
 ## What you need
@@ -226,7 +226,7 @@ that names a kubelet is [the kubelet's certificate](#the-kubelets-certificate).
 | `image.repository`, `image.tag`, `image.digest` | the upstream image at the chart's version, by digest | A registry of your own, and the digest it gives the image. See [Verify what you install](#verify-what-you-install) |
 | `nodeSelector`, `tolerations`, `affinity`, `podAnnotations`, `priorityClassName`, `imagePullSecrets` | none | The usual pod settings. `nodeSelector` is added beside `kubernetes.io/os: linux`, which the chart always sets, and does not replace it |
 | `networkPolicy.enabled` and the addresses under `networkPolicy` | off | Limits what the pod may connect to. See [An optional NetworkPolicy](#an-optional-networkpolicy) |
-| `jvm.enabled` | `false` | A second pod that takes in five metrics from your Java apps, over OTLP. Any pod in the cluster can send to it. See [What a JVM uses of its memory](#what-a-jvm-uses-of-its-memory) |
+| `jvm.enabled` | `false` | From chart 0.8.0 on. A second pod that takes in five metrics from your Java apps, over OTLP. Any pod in the cluster can send to it. See [What a JVM uses of its memory](#what-a-jvm-uses-of-its-memory) |
 | `otlp.resources`, `otlp.goMemLimit` | see [`values.yaml`](../charts/qloudpulse-agent/values.yaml) | That pod's own. Raise the memory limit and `goMemLimit` together. Its other pod settings are the agent's |
 | `profiles.enabled` | `false` | A DaemonSet that profiles which code uses the CPU, for Cost by code. See [Profiles for Cost by code](#profiles-for-cost-by-code) |
 | `profiles.resources`, `profiles.goMemLimit`, `profiles.nodeSelector`, `profiles.tolerations`, `profiles.priorityClassName`, `profiles.imagePullSecrets` | see [`values.yaml`](../charts/qloudpulse-agent/values.yaml): Linux nodes, every taint tolerated | The profiles pods' own settings |
@@ -471,10 +471,11 @@ highest memory use with that off and on, in a k3s cluster too, with the default 
 `workloadState=false` saves the difference.
 
 [`jvm.enabled`](#what-a-jvm-uses-of-its-memory) adds a pod of its own, which asks for 10m CPU and 96 Mi of memory, with limits
-of 500m and 384 Mi. In a one-node k3s cluster with 22 apps that sent every five to ten seconds it used 2m to 5m CPU and 60
-MiB at the highest, and 121 MiB with 5,000 more pods in the cluster, since it keeps every pod's name and address. The
-agent's own pod used no more with it on than with it off: 2m to 8m CPU and 64 to 78 MiB either way, from one run to the
-next. Many more apps than that have not been measured.
+of 500m and 384 Mi. It was measured twice in a one-node k3s cluster, with 22 and with 23 apps that sent every five to ten
+seconds. Its memory was 60 and 57 MiB at the highest, and with 5,000 more pods in the cluster 121 and 129 MiB, since it keeps
+every pod's name and address. The agent's own pod used about as much with it on as with it off: 63 to 78 MiB either way,
+from one run to the next, and with the 5,000 more pods 466 MiB at the highest with it on and 459 with it off. In the first
+run the new pod took 2m to 5m CPU, and the agent's own 2m to 8m either way. Many more apps than that have not been measured.
 
 ## An optional NetworkPolicy
 
@@ -523,6 +524,8 @@ to the JVM alone. With `jvm.enabled=true` the agent takes that in from your Java
 **off by default**, and with it off nothing below exists: no port, no Service, no pod, no role. The plain YAML never has
 it.
 
+It is there **from chart 0.8.0 on**. 0.7.0 and older take `jvm.enabled=true` without an error and do nothing with it.
+
 **What it adds.** A second pod of the same Collector image, `qloudpulse-agent-otlp`, with a Service of the same name on
 port 4318, and nothing in the agent's own pod. It is apart for two reasons. A Collector whose memory is full refuses
 everything it is given, and the Collector cannot limit how many connect to it at once, so in the agent's own pod one app
@@ -532,9 +535,14 @@ The agent's own ClusterRole does not change. If your release has another name, s
 `<release>-otlp`.
 
 ```bash
-helm upgrade qloudpulse-agent <the chart you installed> --namespace qloudpulse --reuse-values \
+helm upgrade qloudpulse-agent <the chart, 0.8.0 or newer> --namespace qloudpulse --reset-then-reuse-values \
   --set jvm.enabled=true
 ```
+
+`--reset-then-reuse-values` needs Helm 3.14 or newer. It keeps what you have set and takes the rest from the new chart.
+`--reuse-values` would keep the older chart's defaults too, which have no settings for this pod, and the upgrade then stops
+with `nil pointer evaluating interface {}.goMemLimit`. With an older Helm, give every `--set` you use again, as in
+[any upgrade](#install-with-helm). Either way, what newer charts do by default comes along, which that section lists.
 
 Nothing is sent until an app is pointed at it.
 
