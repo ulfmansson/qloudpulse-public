@@ -90,6 +90,24 @@
     },
     "goMemLimit": { "type": "string" },
     "nodeSelector": { "type": "object", "additionalProperties": { "type": "string" } },
+    "jvm": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "description": "Takes in five metrics that Java apps send over OTLP about their own memory and garbage collection, in a pod of its own with a Service on port 4318. Everything else an app sends is dropped. Off unless you turn it on."
+        }
+      }
+    },
+    "otlp": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "resources": { "type": "object" },
+        "goMemLimit": { "type": "string" }
+      }
+    },
     "profiles": {
       "type": "object",
       "additionalProperties": false,

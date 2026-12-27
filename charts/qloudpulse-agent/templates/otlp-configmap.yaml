@@ -1,0 +1,253 @@
+{{- if include "qloudpulse-agent.otlp.enabled" . }}
+{{- $metrics := include "qloudpulse-agent.otlp.metrics" . | fromYamlArray }}
+{{- $values := include "qloudpulse-agent.otlp.labelValues" . | fromYaml }}
+{{- $labels := list }}
+{{- range $metrics }}
+{{- $labels = concat $labels .labels | uniq }}
+{{- end }}
+{{- $pod := list "k8s.namespace.name" "k8s.pod.name" "k8s.pod.uid" "k8s.pod.hostname" "k8s.node.name" "k8s.deployment.name" "k8s.statefulset.name" "k8s.daemonset.name" "k8s.job.name" "k8s.cronjob.name" }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ .Release.Name }}-otlp-config
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "qloudpulse-agent.otlp.labels" . | nindent 4 }}
+data:
+  # Two pipelines. metrics/received is the only one that sees what an app sent, and it ends in a connector, which makes
+  # new metrics out of the few numbers and names it is told to take. metrics/sent gets those and has the exporter. So
+  # what an app says that nobody asked for cannot reach the exporter: a description, a unit, the name of a library, or
+  # the example values (exemplars) that hold the attributes a histogram dropped.
+  #
+  # In metrics/received nothing may run OTTL's statements or conditions (transform, filter's conditions, the
+  # connector's conditions): at log level debug those write the whole record to the log before the first of them runs.
+  # scripts/check-jvm-metrics.py fails when any of this stops being true.
+  config.yaml: |
+    extensions:
+      health_check:
+        endpoint: ${env:MY_POD_IP}:13133
+      bearertokenauth:
+        token: ${env:QLOUDPULSE_TOKEN}
+
+    receivers:
+      # OTLP over HTTP, for metrics alone: with no pipeline for them, traces and logs get a 404. Any pod in the cluster
+      # can send here, so each request may be no larger than this, unpacked, and take no longer.
+      otlp:
+        protocols:
+          http:
+            endpoint: ${env:MY_POD_IP}:4318
+            max_request_body_size: 2097152
+            compression_algorithms: ["", gzip]
+            read_header_timeout: 5s
+            read_timeout: 10s
+            write_timeout: 15s
+            keepalive:
+              idle_timeout: 90s
+
+    processors:
+      # Above 55 % of the pod's memory limit an app is told to try again later (503).
+      memory_limiter:
+        check_interval: 1s
+        limit_percentage: 80
+        spike_limit_percentage: 25
+      # Every other metric goes, by name. The conditions the Collector's docs now show in place of `include` would put
+      # the app's data in the log at debug.
+      filter/listed_metrics:
+        metrics:
+          include:
+            match_type: strict
+            metric_names:
+              {{- range $metrics }}
+              - {{ .name }}
+              {{- end }}
+      # Every attribute that is not listed goes, of the app and of each data point: the command line, the environment,
+      # the host's address. A label with a value that is not one of the known names is masked, and its point dropped below.
+      redaction/listed_attributes:
+        allow_all_keys: false
+        allowed_keys: [{{ join ", " $labels }}]
+        # Who the app says it is. It names no pod: see resource/claims.
+        ignored_keys: [host.name, k8s.pod.name, k8s.pod.uid]
+        allowed_values:
+          {{- range $labels }}
+          - {{ printf "^(?:%s)$" (join "|" (index $values .)) | quote }}
+          {{- end }}
+        blocked_values: ['(?s)^.*$']
+        redact_all_types: true
+        summary: silent
+      # Which pod it is comes from the address the connection has, never from the app. But something that passes on the
+      # data of others, a Collector or a proxy, is a pod with an address too, and its address would put their data on
+      # it. So what the app says it is stays until below, as a hash and under another name, to be compared with the pod
+      # the address names. If the two differ, the data is dropped. It can never move data to another pod.
+      resource/claims:
+        attributes:
+          {{- range list "host.name" "k8s.pod.name" "k8s.pod.uid" }}
+          - { action: insert, key: claimed.{{ . }}, from_attribute: {{ . }} }
+          - { action: delete, key: {{ . }} }
+          {{- end }}
+      redaction/claims:
+        allow_all_keys: false
+        allowed_keys: [claimed.host.name, claimed.k8s.pod.name, claimed.k8s.pod.uid]
+        ignored_keys: [{{ join ", " $labels }}]
+        blocked_values: ['(?s)^.*$']
+        hash_function: sha1
+        redact_all_types: true
+        summary: silent
+      # The pod that has the connection's address. A pod on its node's own network has no address of its own and is
+      # never found, and nor is anything that is no pod.
+      k8s_attributes:
+        auth_type: serviceAccount
+        passthrough: false
+        # Take nothing in before the pods are known.
+        wait_for_metadata: true
+        wait_for_metadata_timeout: 60s
+        pod_association:
+          - sources:
+              - from: connection
+        extract:
+          metadata:
+            {{- range $pod }}
+            - {{ . }}
+            {{- end }}
+          {{- with .Values.environmentNamespaceLabel }}
+          labels:
+            - tag_name: qloudpulse.environment
+              key: {{ . | quote }}
+              from: namespace
+          {{- end }}
+      # The metric's name as an attribute's key, since the connector below can ask for an attribute without a condition.
+      metrics_transform/tag:
+        transforms:
+          {{- range $metrics }}
+          - include: {{ .name }}
+            match_type: strict
+            action: update
+            operations:
+              - { action: add_label, new_label: is.{{ .name }}, new_value: "1" }
+          {{- end }}
+
+      # From here on nothing is the app's own text. Every step is silent about a point it cannot work on: a line in the
+      # log for each would let any pod fill the log.
+      transform/pod:
+        error_mode: silent
+        metric_statements:
+          - context: scope
+            statements:
+              - set(scope.name, "")
+          - context: resource
+            statements:
+              # A host's name is the pod's, cut to 63 characters.
+              - set(attributes["pod.host"], attributes["k8s.pod.name"])
+              - replace_pattern(attributes["pod.host"], "^(.{63}).*$", "$$1")
+              - replace_pattern(attributes["pod.host"], "[.-]+$", "")
+              - set(attributes["pod.host"], attributes["k8s.pod.hostname"]) where attributes["k8s.pod.hostname"] != nil and attributes["k8s.pod.hostname"] != ""
+              # The best thing the app said about itself decides: the pod's uid, else its name, else the host's name.
+              - set(attributes["pod.confirmed"], true) where attributes["claimed.k8s.pod.uid"] != nil and attributes["claimed.k8s.pod.uid"] == SHA1(attributes["k8s.pod.uid"])
+              - set(attributes["pod.confirmed"], true) where attributes["claimed.k8s.pod.uid"] == nil and attributes["claimed.k8s.pod.name"] != nil and attributes["claimed.k8s.pod.name"] == SHA1(attributes["k8s.pod.name"])
+              - set(attributes["pod.confirmed"], true) where attributes["claimed.k8s.pod.uid"] == nil and attributes["claimed.k8s.pod.name"] == nil and attributes["claimed.host.name"] != nil and attributes["claimed.host.name"] == SHA1(attributes["pod.host"])
+              - delete_matching_keys(attributes, "^claimed[.]")
+      # Whose pod is not known for certain is dropped, and so is what no runtime would say: a label with something else
+      # than its own names, the mask above among them, which also bounds how many series a pod can make.
+      filter/unsure:
+        error_mode: silent
+        metrics:
+          datapoint:
+            - resource.attributes["k8s.pod.uid"] == nil or resource.attributes["pod.confirmed"] != true
+            {{- range $labels }}
+            - {{ printf "attributes[%s] != nil and not IsMatch(attributes[%s], %s)" (. | quote) (. | quote) (printf "^(?:%s)$" (join "|" (index $values .)) | quote) | quote }}
+            {{- end }}
+            - not (value_double >= 0.0 and value_double < 1000000000000000000.0)
+            - metric.type == METRIC_DATA_TYPE_SUM and attributes["temporality.1"] == nil and attributes["temporality.2"] == nil
+      # The connector gives every sum as an increase. One that the app gave as a total so far (2) is one.
+      transform/temporality:
+        error_mode: silent
+        metric_statements:
+          - context: datapoint
+            statements:
+              - set(metric.aggregation_temporality, AGGREGATION_TEMPORALITY_CUMULATIVE) where metric.type == METRIC_DATA_TYPE_SUM and attributes["temporality.2"] != nil
+              - delete_matching_keys(attributes, "^(is|temporality)[.]")
+      # An app that sends increases gets its totals here, since remote write takes nothing else.
+      delta_to_cumulative:
+        max_stale: 1h
+        max_streams: 20000
+      transform/labels:
+        error_mode: silent
+        metric_statements:
+          - context: metric
+            statements:
+              - convert_sum_to_gauge() where metric.type == METRIC_DATA_TYPE_SUM
+          - context: datapoint
+            statements:
+              - set(attributes["k8s_namespace_name"], resource.attributes["k8s.namespace.name"])
+              - set(attributes["k8s_pod_name"], resource.attributes["k8s.pod.name"])
+              - set(attributes["k8s_node_name"], resource.attributes["k8s.node.name"])
+              {{- include "qloudpulse-agent.workloadLabels" . | nindent 14 }}
+              {{- if .Values.environmentNamespaceLabel }}
+              - set(attributes["environment"], resource.attributes["qloudpulse.environment"]) where resource.attributes["qloudpulse.environment"] != nil
+              {{- end }}
+      # One sample of each series each time, however often an app sends.
+      interval:
+        interval: {{ .Values.collectionInterval }}
+
+    connectors:
+      # Makes new metrics, with the names, units and attributes written here, from the numbers of those that came in.
+      # Their time is when they came.
+      signal_to_metrics/listed_metrics:
+        # The other modes write to the log for each data point that has another type than it should.
+        error_mode: silent
+        datapoints:
+          {{- range $metrics }}
+          {{- $metric := . }}
+          {{- $made := list (dict "name" .series "unit" .unit "value" "Double(datapoint.value_int) + datapoint.value_double") }}
+          {{- if eq .kind "histogram" }}
+          {{- $made = list (dict "name" (printf "%s.sum" .series) "unit" "" "value" "Double(datapoint.sum)") (dict "name" (printf "%s.count" .series) "unit" "" "value" "Double(datapoint.count)") }}
+          {{- end }}
+          {{- range $made }}
+          - name: {{ .name }}
+            unit: {{ .unit | quote }}
+            include_resource_attributes:
+              {{- range concat $pod (list "qloudpulse.environment" "claimed.host.name" "claimed.k8s.pod.name" "claimed.k8s.pod.uid") }}
+              - key: {{ . }}
+              {{- end }}
+            attributes:
+              - key: is.{{ $metric.name }}
+              {{- range $metric.labels }}
+              - key: {{ . }}
+              {{- end }}
+              {{- if eq $metric.kind "histogram" }}
+              # Whether it is an increase (1) or a total so far (2), as an attribute's key.
+              - keys_expression: 'Split(Concat(["temporality", String(metric.aggregation_temporality)], "."), " ")'
+                default_value: "1"
+              {{- end }}
+            {{ ternary "sum" "gauge" (eq $metric.kind "histogram") }}:
+              value: {{ .value }}
+          {{- end }}
+          {{- end }}
+
+    exporters:
+      prometheus_remote_write:
+        endpoint: ${env:QLOUDPULSE_ENDPOINT}
+        auth:
+          authenticator: bearertokenauth
+        external_labels:
+          k8s_cluster_name: ${env:QLOUDPULSE_CLUSTER_NAME}
+          environment: ${env:QLOUDPULSE_ENVIRONMENT}
+        target_info:
+          enabled: false
+
+    service:
+      extensions: [health_check, bearertokenauth]
+      telemetry:
+        logs:
+          level: info
+        metrics:
+          level: none
+      pipelines:
+        metrics/received:
+          receivers: [otlp]
+          processors: [memory_limiter, filter/listed_metrics, redaction/listed_attributes, resource/claims, redaction/claims, k8s_attributes, metrics_transform/tag]
+          exporters: [signal_to_metrics/listed_metrics]
+        metrics/sent:
+          receivers: [signal_to_metrics/listed_metrics]
+          processors: [transform/pod, filter/unsure, transform/temporality, delta_to_cumulative, transform/labels, interval]
+          exporters: [prometheus_remote_write]
+{{- end }}

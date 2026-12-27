@@ -5,7 +5,8 @@
 #   2. The chart renders with each set of values a customer may give, and refuses the ones it must refuse.
 #      In every render, nothing the agent lists of a pod's spec can reach an exporter (scripts/check-runtime-hint.py),
 #      and what says that a workload does not work or is not used is sent as docs/agent.md has it, or not at all with
-#      workloadState off (scripts/check-workload-state.py).
+#      workloadState off (scripts/check-workload-state.py). The receiver of jvm.enabled lets in and sends what
+#      docs/agent.md has, and none of it is there with jvm.enabled off (scripts/check-jvm-metrics.py).
 #   3. manifests/qloudpulse-agent.yaml is what the chart renders (scripts/render-manifest.sh --check), so the plain
 #      YAML and the chart cannot differ.
 #   4. The image in that manifest is pinned by the digest Chart.yaml holds.
@@ -219,6 +220,37 @@ refuse "a profiles digest that is not one" "$@" --set token=check --set profiles
   --set profiles.image.digest=sha256:abc
 refuse "a profiles value the chart does not know" "$@" --set token=check --set profiles.privileged=true
 
+# What a JVM uses of its memory (jvm.enabled, off by default). It adds objects of its own, and changes none of the
+# agent's: whatever else is set, each object that is there without it is there with it, to the letter, the ClusterRole
+# too. scripts/check-jvm-metrics.py says what the receiver may do, and reads every render further down.
+np="--set networkPolicy.enabled=true --set networkPolicy.apiServer.cidrs={10.0.0.0/16}
+  --set networkPolicy.nodes.cidrs={10.0.0.0/16} --set networkPolicy.endpoint.cidrs={203.0.113.0/24}"
+render jvm "$@" --set token=check --set jvm.enabled=true
+# shellcheck disable=SC2086
+render jvm-network-policy "$@" --set token=check --set jvm.enabled=true $np
+# shellcheck disable=SC2086
+render jvm-with-all "$@" --set token=check --set jvm.enabled=true --set images=true --set profiles.enabled=true \
+  --set 'labels.pod={team}' --set 'labels.namespace={team}' --set environmentNamespaceLabel=environment $np
+render jvm-pod-settings "$@" --set existingSecret=my-secret --set jvm.enabled=true --set nodeSelector.disktype=ssd \
+  --set 'tolerations[0].operator=Exists' --set priorityClassName=system-cluster-critical \
+  --set 'imagePullSecrets[0].name=pull' --set 'podAnnotations.example\.com/a=b' --set otlp.resources.limits.memory=1Gi
+# shellcheck disable=SC2086
+render all-without-jvm "$@" --set token=check --set images=true --set profiles.enabled=true \
+  --set 'labels.pod={team}' --set 'labels.namespace={team}' --set environmentNamespaceLabel=environment $np
+without_otlp() { # file: its objects but the receiver's, which each say in their first line which template they are from
+  awk '/^---/ { held = $0; next } held != "" { on = !/^# Source: .*\/templates\/otlp-/; if (on) print held; held = "" } on' "$1"
+}
+for pair in defaults:jvm network-policy:jvm-network-policy all-without-jvm:jvm-with-all; do
+  without_otlp "$TMP/${pair#*:}.yaml" >"$TMP/without-otlp"
+  cmp -s "$TMP/${pair%%:*}.yaml" "$TMP/without-otlp" || {
+    diff "$TMP/${pair%%:*}.yaml" "$TMP/without-otlp" | head -20; fail "jvm.enabled changes what is there without it: ${pair#*:}"; }
+done
+printf 'the same  every object that is there without jvm.enabled\n'
+grep -q '^ *memory: 1Gi$' "$TMP/jvm-pod-settings.yaml" || fail "otlp.resources does not reach the receiver's pod"
+refuse "a jvm.enabled that is not true or false" "$@" --set token=check --set-string jvm.enabled=yes
+refuse "a jvm value the chart does not know" "$@" --set token=check --set jvm.metrics=all
+refuse "an otlp value the chart does not know" "$@" --set token=check --set jvm.enabled=true --set otlp.port=80
+
 # The pods go to Linux nodes without being told to: both images are Linux images, and a cluster may have Windows
 # nodes that nothing keeps a pod off. A selector of your own is added beside kubernetes.io/os: linux and does not
 # replace it, and taking that key out of the values does not take it out of the pod.
@@ -258,6 +290,10 @@ state_on=$(ls "$TMP"/*.yaml | grep -v '/workload-state-off[^/]*$')
 # shellcheck disable=SC2086
 python3 "$root/scripts/check-workload-state.py" --on "$manifest" $state_on --off $state_off
 python3 "$root/scripts/check-workload-state.py" --self-test "$TMP/defaults.yaml" "$TMP/images.yaml" "$TMP/workload-state-off.yaml"
+
+step "what the receiver of jvm.enabled lets in and sends"
+python3 "$root/scripts/check-jvm-metrics.py" "$TMP"/*.yaml "$manifest"
+python3 "$root/scripts/check-jvm-metrics.py" --self-test "$TMP/jvm-network-policy.yaml"
 
 step "which images say Java, and which .NET"
 python3 "$root/scripts/check-java-images.py" "$TMP/defaults.yaml"

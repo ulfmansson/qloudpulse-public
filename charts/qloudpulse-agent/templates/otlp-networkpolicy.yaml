@@ -1,0 +1,71 @@
+{{- if and (include "qloudpulse-agent.otlp.enabled" .) .Values.networkPolicy.enabled }}
+{{- /* networkpolicy.yaml has already refused networkPolicy.enabled without the addresses this needs. */ -}}
+{{- $np := .Values.networkPolicy }}
+# What may connect to the OTLP receiver, and what it may connect to. In: any pod of this cluster, in any namespace, on
+# the one port. Out: DNS, the Kubernetes API (for the pods' addresses) and the address it sends to, and no kubelet. The
+# kubelet's probes come from the pod's own node, which a NetworkPolicy never stops. It has an effect only where the
+# cluster's network plugin enforces NetworkPolicies.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ .Release.Name }}-otlp
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "qloudpulse-agent.otlp.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "qloudpulse-agent.otlp.selectorLabels" . | nindent 6 }}
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - namespaceSelector: {}
+      ports:
+        - protocol: TCP
+          port: 4318
+  egress:
+    # DNS, to find the address it sends to.
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ $np.dns.namespace | quote }}
+          podSelector:
+            matchLabels:
+              {{- toYaml $np.dns.podLabels | nindent 14 }}
+        {{- range $np.dns.cidrs }}
+        - ipBlock:
+            cidr: {{ . | quote }}
+        {{- end }}
+      ports:
+        {{- range $np.dns.ports }}
+        - protocol: UDP
+          port: {{ . }}
+        - protocol: TCP
+          port: {{ . }}
+        {{- end }}
+    # The Kubernetes API: the pods and their addresses.
+    - to:
+        {{- range $np.apiServer.cidrs }}
+        - ipBlock:
+            cidr: {{ . | quote }}
+        {{- end }}
+      ports:
+        {{- range $np.apiServer.ports }}
+        - protocol: TCP
+          port: {{ . }}
+        {{- end }}
+    {{- if $np.endpoint.cidrs }}
+    # Where the metrics go: the port of `endpoint`.
+    - to:
+        {{- range $np.endpoint.cidrs }}
+        - ipBlock:
+            cidr: {{ . | quote }}
+        {{- end }}
+      ports:
+        - protocol: TCP
+          port: {{ include "qloudpulse-agent.endpointPort" . }}
+    {{- end }}
+    {{- with $np.extraEgress }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+{{- end }}

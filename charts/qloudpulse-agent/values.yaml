@@ -142,6 +142,31 @@ networkPolicy:
   # and pod labels and not by address, or for a proxy the pod sends through.
   extraEgress: []
 
+# Takes in what your Java apps say of their own memory, so that qloudpulse can say where a JVM's heap is larger than what
+# it keeps in it, and where a container is larger than its heap can use. Off unless you turn it on: nothing in the
+# cluster can connect to the agent before that. true adds a second pod and a Service, <release>-otlp, that any pod in
+# the cluster can send OpenTelemetry metrics to, on port 4318. An app sends only once you point it there.
+# Five metrics are kept (jvm.memory.used, .committed, .limit and .used_after_last_gc, and jvm.gc.duration), with the
+# memory's type, the pool's name and the garbage collector's name. Everything else an app sends is dropped, its command
+# line and environment too. Which pod it is comes from the connection's address and never from the app, and data whose
+# pod is not certain is dropped. docs/agent.md, "What a JVM uses of its memory", says how an app sends, what a pod that
+# means harm could do, and what each series is called.
+jvm:
+  enabled: false
+
+# The pod that takes those metrics in. It is there only when jvm.enabled is true. It has a CPU limit, which the agent's
+# own pod does not: any pod in the cluster can give it work. goMemLimit is about 80% of the memory limit. It runs on
+# the nodes that nodeSelector, tolerations and affinity above say, with podAnnotations and priorityClassName too.
+otlp:
+  resources:
+    requests:
+      cpu: 10m
+      memory: 96Mi
+    limits:
+      cpu: 500m
+      memory: 384Mi
+  goMemLimit: 300MiB
+
 # Profiles for Cost by code (qloudpulse's Enterprise plan): a DaemonSet of Grafana Alloy that profiles the CPU use of
 # every pod on its node with eBPF, and sends the profiles to `endpoint` with the same token. Off by default. Each pod
 # runs as root in the host's PID namespace, with seven capabilities and not privileged. docs/agent.md, "Profiles for

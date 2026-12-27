@@ -193,3 +193,103 @@ none, never the chart's digest.
 {{- printf "%s:%s" $image.repository ($image.tag | default (index .Chart.Annotations "qloudpulse.com/alloy-version")) -}}
 {{- with $digest }}@{{ . }}{{- end -}}
 {{- end }}
+
+{{/*
+The OTTL statements that put a pod's workload on its series, from what k8s_attributes found. The agent's own series and
+those the OTLP receiver makes have to say it alike, or nothing could be read from the two together.
+*/}}
+{{- define "qloudpulse-agent.workloadLabels" -}}
+# One workload name and kind. A CronJob comes last, so it wins over the Job it made.
+- set(attributes["k8s_workload_name"], resource.attributes["k8s.deployment.name"]) where resource.attributes["k8s.deployment.name"] != nil
+- set(attributes["k8s_workload_kind"], "Deployment") where resource.attributes["k8s.deployment.name"] != nil
+- set(attributes["k8s_workload_name"], resource.attributes["k8s.statefulset.name"]) where resource.attributes["k8s.statefulset.name"] != nil
+- set(attributes["k8s_workload_kind"], "StatefulSet") where resource.attributes["k8s.statefulset.name"] != nil
+- set(attributes["k8s_workload_name"], resource.attributes["k8s.daemonset.name"]) where resource.attributes["k8s.daemonset.name"] != nil
+- set(attributes["k8s_workload_kind"], "DaemonSet") where resource.attributes["k8s.daemonset.name"] != nil
+- set(attributes["k8s_workload_name"], resource.attributes["k8s.job.name"]) where resource.attributes["k8s.job.name"] != nil
+- set(attributes["k8s_workload_kind"], "Job") where resource.attributes["k8s.job.name"] != nil
+- set(attributes["k8s_workload_name"], resource.attributes["k8s.cronjob.name"]) where resource.attributes["k8s.cronjob.name"] != nil
+- set(attributes["k8s_workload_kind"], "CronJob") where resource.attributes["k8s.cronjob.name"] != nil
+{{- end }}
+
+{{/*
+What a JVM is asked for (jvm.enabled), as a YAML list. This and jvmLabels below are all that is Java's own: the OTLP
+receiver, how it finds the pod and how it drops the rest do not know which runtime sends (templates/otlp-*.yaml). A
+second runtime is two more lists like these, a switch of its own, and a line in each of the two otlp helpers.
+  name    the metric, as OpenTelemetry's semantic conventions call it
+  series  what it is called when it leaves, before the exporter writes its dots as underscores and adds the unit
+  unit    the unit it is said to have, whatever the app says
+  kind    value: the last one is sent. histogram: how many and their sum are sent, as <series>.count and <series>.sum,
+          over everything the labels do not tell apart. No bucket is.
+  labels  the data point's attributes that are sent. A point without one of them is dropped.
+docs/agent.md, "What a JVM uses of its memory", and scripts/check-jvm-metrics.py name the same ones, and change with this.
+*/}}
+{{- define "qloudpulse-agent.jvmMetrics" -}}
+- { name: jvm.memory.used, series: jvm.memory.used, unit: By, kind: value, labels: [jvm.memory.type, jvm.memory.pool.name] }
+- { name: jvm.memory.committed, series: jvm.memory.committed, unit: By, kind: value, labels: [jvm.memory.type, jvm.memory.pool.name] }
+- { name: jvm.memory.limit, series: jvm.memory.limit, unit: By, kind: value, labels: [jvm.memory.type, jvm.memory.pool.name] }
+- { name: jvm.memory.used_after_last_gc, series: jvm.memory.used_after_last_gc, unit: By, kind: value, labels: [jvm.memory.type, jvm.memory.pool.name] }
+- { name: jvm.gc.duration, series: jvm.gc.duration.seconds, unit: s, kind: histogram, labels: [jvm.gc.name] }
+{{- end }}
+
+{{/*
+Every value each of those labels may have, as regular expressions for the whole value. A label's value is text the app
+chose, so one that is not here is not sent, and its point is dropped: neither a secret nor an endless number of series
+can come in that way. They are the names the JVMs give their memory pools and collectors.
+*/}}
+{{- define "qloudpulse-agent.jvmLabels" -}}
+jvm.memory.type:
+- heap|non_heap
+jvm.memory.pool.name:
+# HotSpot's: what is no heap, then G1, Parallel, Serial, ConcurrentMarkSweep, ZGC, Shenandoah and Epsilon.
+- CodeCache|Code Cache|CodeHeap '(non-nmethods|profiled nmethods|non-profiled nmethods)'|Metaspace|Compressed Class Space
+- G1 (Eden Space|Survivor Space|Old Gen)|PS (Eden Space|Survivor Space|Old Gen|Perm Gen)|(Par )?(Eden|Survivor) Space|Tenured Gen|CMS Old Gen
+- ZHeap|ZGC (Young|Old) Generation|Shenandoah( Young Gen| Old Gen)?|Epsilon Heap
+# OpenJ9's.
+- class storage|miscellaneous non-heap storage|JIT (code|data) cache|tenured(-[LS]OA)?|nursery-(allocate|survivor)|balanced-(eden|survivor|old|reserved)
+# Those of GraalVM's native images.
+- eden space|survivor space|old generation space|epsilon heap
+jvm.gc.name:
+# HotSpot's, OpenJ9's, then those of GraalVM's native images.
+- G1 (Young Generation|Old Generation|Concurrent GC)|PS (Scavenge|MarkSweep)|Copy|MarkSweepCompact|ParNew|ConcurrentMarkSweep
+- ZGC( (Minor |Major )?(Cycles|Pauses))?|Shenandoah (Cycles|Pauses)|Epsilon
+- scavenge|global( garbage collect)?|partial gc
+- young generation scavenger|complete scavenger|epsilon scavenger
+{{- end }}
+
+{{/*
+What takes in metrics from the company's own apps, over OTLP (templates/otlp-*.yaml). It is there when a runtime's
+switch asks for it. It is a pod of its own: any pod in the cluster can send to it, and the pod that reads the cluster
+for the cost split must not be the one such a pod can fill.
+*/}}
+{{- define "qloudpulse-agent.otlp.enabled" -}}
+{{- if (.Values.jvm).enabled }}true{{ end -}}
+{{- end }}
+
+{{/* The metrics it lets in, of every runtime whose switch is on. */}}
+{{- define "qloudpulse-agent.otlp.metrics" -}}
+{{- if (.Values.jvm).enabled }}
+{{ include "qloudpulse-agent.jvmMetrics" . }}
+{{- end }}
+{{- end }}
+
+{{/* The values it lets each label have, of every runtime whose switch is on. */}}
+{{- define "qloudpulse-agent.otlp.labelValues" -}}
+{{- if (.Values.jvm).enabled }}
+{{ include "qloudpulse-agent.jvmLabels" . }}
+{{- end }}
+{{- end }}
+
+{{/* Its labels. Its own app.kubernetes.io/name, for the reason the profiles pods have one. */}}
+{{- define "qloudpulse-agent.otlp.selectorLabels" -}}
+app.kubernetes.io/name: qloudpulse-agent-otlp
+app.kubernetes.io/instance: {{ .Release.Name }}
+{{- end }}
+
+{{- define "qloudpulse-agent.otlp.labels" -}}
+{{ include "qloudpulse-agent.otlp.selectorLabels" . }}
+app.kubernetes.io/part-of: qloudpulse-agent
+app.kubernetes.io/version: {{ .Chart.AppVersion | quote }}
+app.kubernetes.io/managed-by: {{ .Release.Service }}
+helm.sh/chart: {{ printf "%s-%s" .Chart.Name .Chart.Version }}
+{{- end }}

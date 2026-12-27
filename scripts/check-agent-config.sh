@@ -1,6 +1,7 @@
 #!/bin/sh
-# Hands the agent's Collector config to the Collector itself. It takes config.yaml out of the ConfigMap
-# qloudpulse-agent-config in each file of rendered objects, and runs `validate` on it in the image Chart.yaml pins:
+# Hands the agent's Collector configs to the Collector itself. It takes config.yaml out of the ConfigMap
+# qloudpulse-agent-config in each file of rendered objects, and out of qloudpulse-agent-otlp-config where a file has
+# one (jvm.enabled), and runs `validate` on each in the image Chart.yaml pins:
 # otel/opentelemetry-collector-contrib:<appVersion>@<digest>, never the tag alone. A config the Collector would not
 # start with, such as a mistyped processor option or OTTL function, fails here and not as a pod that does not start
 # in a customer's cluster.
@@ -33,6 +34,7 @@ set -eu
 
 REPOSITORY=otel/opentelemetry-collector-contrib
 CONFIGMAP=qloudpulse-agent-config
+OTLP_CONFIGMAP=qloudpulse-agent-otlp-config
 # NAME=value, one a line, no spaces: what the Deployment's env and envFrom give the pod.
 STAND_INS="MY_POD_IP=127.0.0.1
 MY_POD_UID=00000000-0000-0000-0000-000000000000
@@ -67,9 +69,9 @@ fi
 work=$(mktemp -d "${TMPDIR:-/tmp}/check-agent-config.XXXXXX")
 trap 'rm -rf "$work"' EXIT INT TERM
 
-# config.yaml of the ConfigMap, as the pod's volume would hold it: the block's own indentation taken off.
+# config.yaml of the ConfigMap in $2, as the pod's volume would hold it: the block's own indentation taken off.
 config_of() {
-  awk -v configmap="$CONFIGMAP" '
+  awk -v configmap="$2" '
     function flush() { if (named && found) printf "%s", config; named = 0; found = 0; config = ""; inside = 0 }
     /^---/ { flush(); next }
     inside {
@@ -102,17 +104,9 @@ validate() {
 
 printf 'with %s\n' "$image"
 files=0 configs=0 refused=""
-for file in "$@"; do
-  files=$((files + 1))
-  if [ "$file" = - ]; then
-    file="$work/stdin.yaml"
-    cat >"$file"
-  fi
-  [ -r "$file" ] || fail "cannot read $file"
-  name=$(basename "$file" .yaml)
-  config_of "$file" >"$work/config"
-  [ -s "$work/config" ] || fail "$name: no ConfigMap $CONFIGMAP with a config.yaml: render with the release name qloudpulse-agent"
-
+# One config, in $work/config, by the name it is reported under.
+check() {
+  name=$1
   same="" i=0
   while [ $i -lt $configs ]; do
     i=$((i + 1))
@@ -120,7 +114,7 @@ for file in "$@"; do
   done
   if [ -n "$same" ]; then
     printf 'same      %s: the config of %s\n' "$name" "$same"
-    continue
+    return
   fi
   configs=$((configs + 1))
   cp "$work/config" "$work/$configs.yaml"
@@ -143,6 +137,24 @@ $variable="*) ;;
   fi
   # What the Collector said, a refusal or a warning.
   sed 's/^/    /' "$work/said"
+}
+
+for file in "$@"; do
+  files=$((files + 1))
+  if [ "$file" = - ]; then
+    file="$work/stdin.yaml"
+    cat >"$file"
+  fi
+  [ -r "$file" ] || fail "cannot read $file"
+  rendered=$(basename "$file" .yaml)
+  config_of "$file" "$CONFIGMAP" >"$work/config"
+  [ -s "$work/config" ] || fail "$rendered: no ConfigMap $CONFIGMAP with a config.yaml: render with the release name qloudpulse-agent"
+  check "$rendered"
+  if grep -q "^  name: \"\{0,1\}$OTLP_CONFIGMAP\"\{0,1\} *\$" "$file"; then
+    config_of "$file" "$OTLP_CONFIGMAP" >"$work/config"
+    [ -s "$work/config" ] || fail "$rendered: no config.yaml was found in its ConfigMap $OTLP_CONFIGMAP"
+    check "$rendered, OTLP receiver"
+  fi
 done
 
 [ -z "$refused" ] || fail "the Collector $app_version refuses the config of:$refused"
