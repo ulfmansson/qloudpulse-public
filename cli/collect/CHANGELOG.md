@@ -20,6 +20,9 @@ whose section has no date, or while Unreleased still has lines.
   A bundle grows by about what its running instances take, by the instances that have stopped, and by the second answer
   of spot prices where there is one. AWS does not charge for the calls, and the role needs nothing new.
   [Every hour](../../docs/collect.md#every-hour).
+- `zbus` 5.19.1 (was 5.19.0), for RUSTSEC-2026-0724 (one message with an unknown header field makes a program stop
+  reading from D-Bus). It comes in through `keyring`, for the Secret Service on Linux, where `login` keeps the token
+  the client shares with the qloudpulse CLI. How a token is stored and read does not change.
 
 ## [0.5.0] - 2026-12-26
 
