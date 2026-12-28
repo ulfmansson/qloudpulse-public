@@ -9,7 +9,7 @@
     <b>Delivery targets</b>
     {% if targets.is_empty() %}<p class="muted">None configured: bundles stay in the output directory. See <code>[deliver]</code> in the config.</p>{% else %}
     <ul class="plain">{% for t in targets %}<li><code>{{ t.name }}</code> → {{ t.detail }}{% if !t.state.is_empty() %}<br><span class="{{ t.state_class }}">{{ t.state }}</span>{% endif %}</li>{% endfor %}</ul>{% endif %}
-    {% if !progress.is_empty() %}<p><b>After an upload</b><br>qloudpulse checks each bundle, then reads it into your reports when its hour is replayed. Follow each one by its reference under <a href="{{ progress }}" target="_blank" rel="noopener noreferrer">Bundles arrived on qloudpulse ↗</a></p>{% endif %}
+    {% if !progress.is_empty() %}<p><b>After an upload</b><br>qloudpulse checks each bundle, then reads it into your reports when its hour is replayed. Follow each one by its reference under <b>Uploads</b> on the page <a href="{{ progress }}" target="_blank" rel="noopener noreferrer">Offline collection on qloudpulse ↗</a></p>{% endif %}
   </div>
 </div>
 {% if held %}
