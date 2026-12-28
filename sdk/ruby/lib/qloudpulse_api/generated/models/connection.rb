@@ -25,7 +25,7 @@ module QloudpulseApi
         # Why it is failing, in a word: `refused` (the role refuses us), `paused`, `stopped` (its data stopped), `silent` (a cluster that never sent), or the connection check's own word. Null unless failing.
         attr_accessor :problem
 
-        # The provider's key: `aws`, `kubernetes`, `azure`, `google`, `digitalocean`, `datadog` and the rest, as the connection's own page names it.
+        # The provider's key: `aws`, `kubernetes`, `azure`, `google`, `digitalocean`, `datadog`, `anthropic` and the rest, as the connection's own page names it.
         attr_accessor :provider
 
         # What the connection's own page knows it by: an AWS account id, a cluster's name, a connection's id. Its address is `/v1/connections/{provider}/{ref}`.

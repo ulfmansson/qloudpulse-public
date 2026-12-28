@@ -31,7 +31,7 @@ public class Connection implements AdditionalDataHolder, Parsable {
      */
     private String problem;
     /**
-     * The provider&apos;s key: `aws`, `kubernetes`, `azure`, `google`, `digitalocean`, `datadog` and the rest, as the connection&apos;s own page names it.
+     * The provider&apos;s key: `aws`, `kubernetes`, `azure`, `google`, `digitalocean`, `datadog`, `anthropic` and the rest, as the connection&apos;s own page names it.
      */
     private String provider;
     /**
@@ -120,7 +120,7 @@ public class Connection implements AdditionalDataHolder, Parsable {
         return this.problem;
     }
     /**
-     * Gets the provider property value. The provider&apos;s key: `aws`, `kubernetes`, `azure`, `google`, `digitalocean`, `datadog` and the rest, as the connection&apos;s own page names it.
+     * Gets the provider property value. The provider&apos;s key: `aws`, `kubernetes`, `azure`, `google`, `digitalocean`, `datadog`, `anthropic` and the rest, as the connection&apos;s own page names it.
      * @return a {@link String}
      */
     @jakarta.annotation.Nullable
@@ -203,7 +203,7 @@ public class Connection implements AdditionalDataHolder, Parsable {
         this.problem = value;
     }
     /**
-     * Sets the provider property value. The provider&apos;s key: `aws`, `kubernetes`, `azure`, `google`, `digitalocean`, `datadog` and the rest, as the connection&apos;s own page names it.
+     * Sets the provider property value. The provider&apos;s key: `aws`, `kubernetes`, `azure`, `google`, `digitalocean`, `datadog`, `anthropic` and the rest, as the connection&apos;s own page names it.
      * @param value Value to set for the provider property.
      */
     public void setProvider(@jakarta.annotation.Nullable final String value) {
