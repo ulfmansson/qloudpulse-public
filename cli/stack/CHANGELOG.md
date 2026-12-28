@@ -10,6 +10,12 @@ whose section has no date, or while Unreleased still has lines.
 
 ## [Unreleased]
 
+### Security
+
+- `zbus` 5.19.1 (was 5.19.0), for RUSTSEC-2026-0724 (one message with an unknown header field makes a program stop
+  reading from D-Bus). It comes in through `keyring`, for the Secret Service on Linux, where `login` stores the token.
+  How a token is stored and read does not change.
+
 ## [0.6.0] - 2026-12-26
 
 ### Added

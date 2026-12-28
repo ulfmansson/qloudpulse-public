@@ -10,6 +10,10 @@ whose section has no date, or while Unreleased still has lines.
 
 ## [Unreleased]
 
+- `zbus` 5.19.1 (was 5.19.0), for RUSTSEC-2026-0724 (one message with an unknown header field makes a program stop
+  reading from D-Bus). It comes in through `keyring`, for the Secret Service on Linux, where `login` keeps the token
+  the client shares with the qloudpulse CLI. How a token is stored and read does not change.
+
 ## [0.5.0] - 2026-12-26
 
 - **A missing read stays on the list until a run has tried it again.** The local UI's **AWS accounts** and the report to
