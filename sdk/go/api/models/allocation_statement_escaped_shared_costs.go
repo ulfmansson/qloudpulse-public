@@ -17,7 +17,7 @@ type AllocationStatement_sharedCosts struct {
 	id *i561e97a8befe7661a44c8f54600992b4207a3a0cf6770e5559949bc276de2e22.UUID
 	// The name property
 	name *string
-	// What stayed whole for want of anyone to go to: all of it, or nothing.
+	// What was not split because there was no one to give it to: all of it, or nothing.
 	notSplit *string
 	// How it is divided. More values may be added in /v1.
 	split *string
@@ -117,7 +117,7 @@ func (m *AllocationStatement_sharedCosts) GetName() *string {
 	return m.name
 }
 
-// GetNotSplit gets the notSplit property value. What stayed whole for want of anyone to go to: all of it, or nothing.
+// GetNotSplit gets the notSplit property value. What was not split because there was no one to give it to: all of it, or nothing.
 // returns a *string when successful
 func (m *AllocationStatement_sharedCosts) GetNotSplit() *string {
 	return m.notSplit
@@ -190,7 +190,7 @@ func (m *AllocationStatement_sharedCosts) SetName(value *string) {
 	m.name = value
 }
 
-// SetNotSplit sets the notSplit property value. What stayed whole for want of anyone to go to: all of it, or nothing.
+// SetNotSplit sets the notSplit property value. What was not split because there was no one to give it to: all of it, or nothing.
 func (m *AllocationStatement_sharedCosts) SetNotSplit(value *string) {
 	m.notSplit = value
 }
