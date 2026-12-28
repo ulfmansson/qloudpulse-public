@@ -25,6 +25,8 @@
 #   done         a Job that has finished
 #   every-minute a CronJob whose first run goes on and on, and which starts no other beside it
 #   host-net     runs on the node's network. What it sends is printed and not judged: see docs/agent.md
+#   sidecar      an ordinary container, a sidecar (an init container with restartPolicy: Always) and an init container
+#                that ends before they start. Each requests CPU, and only the first two may be sent
 #
 #   the namespace empty      nothing in it, and a label with a made-up team that nobody listed
 #   the namespace nightly    one CronJob, report, between its runs: it starts on 29 February
@@ -97,7 +99,7 @@ until k get serviceaccount default >/dev/null 2>&1; do
 done
 k version | sed -n 's/^Server/the cluster runs/p'
 
-step "eleven workloads, two namespaces without pods and five agents"
+step "twelve workloads, two namespaces without pods and five agents"
 # A Deployment with one container named main: its name, pods wanted, more of the pod's spec, then its container's lines.
 deployment() {
   printf 'apiVersion: apps/v1\nkind: Deployment\nmetadata: {name: %s, namespace: shop}\nspec:\n  replicas: %s\n' "$1" "$2"
@@ -200,6 +202,31 @@ spec:
           image: $BUSYBOX_IMAGE
           command: [sleep, "3600"]
 ---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: sidecar, namespace: shop}
+spec:
+  selector: {matchLabels: {app: sidecar}}
+  template:
+    metadata: {labels: {app: sidecar}}
+    spec:
+      terminationGracePeriodSeconds: 1
+      initContainers:
+        - name: migrate
+          image: $BUSYBOX_IMAGE
+          command: ["true"]
+          resources: {requests: {cpu: 40m, memory: 64Mi}}
+        - name: proxy
+          image: $BUSYBOX_IMAGE
+          command: [sleep, "3600"]
+          restartPolicy: Always
+          resources: {requests: {cpu: 20m, memory: 32Mi}}
+      containers:
+        - name: main
+          image: $BUSYBOX_IMAGE
+          command: [sleep, "3600"]
+          resources: {requests: {cpu: 10m, memory: 16Mi}}
+---
 YAML
   deployment crash 1 "" <<YAML
 image: $BUSYBOX_IMAGE
@@ -285,14 +312,14 @@ states() {
 waits_for() {
   states | awk '
     $1 == "healthy" && $4 == "true" && $6 == "true" { ok["healthy"] = 1 }
-    ($1 == "host-net" || $1 == "every-minute") && $4 == "true" { ok[$1] = 1 }
+    ($1 == "host-net" || $1 == "sidecar" || $1 == "every-minute") && $4 == "true" { ok[$1] = 1 }
     $1 == "db" && $4 == "true" { if (++db == 2) ok["db"] = 1 }
     $1 == "never-ready" && $2 == "Running" { ok["never-ready"] = 1 }
     ($1 == "crash" || $1 == "oom") && $3 >= 2 { ok[$1] = 1 }
     $1 == "no-image" && /ErrImagePull|ImagePullBackOff/ { ok["no-image"] = 1 }
     $1 == "oom-once" && $2 == "Failed" { ok["oom-once"] = 1 }
     $1 == "done" && $2 == "Succeeded" { ok["done"] = 1 }
-    END { n = split("healthy host-net db never-ready crash oom no-image oom-once done every-minute", all, " ")
+    END { n = split("healthy host-net sidecar db never-ready crash oom no-image oom-once done every-minute", all, " ")
           for (i = 1; i <= n; i++) if (!(all[i] in ok)) printf "%s ", all[i] }'
 }
 tries=0

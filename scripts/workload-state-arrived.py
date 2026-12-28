@@ -27,8 +27,12 @@ LABELS = {READY: POD | {"k8s_container_name"}, "k8s_container_restarts": POD | {
           REASON: POD | {"k8s_container_name", REASON}, NETWORK: POD | {"direction"},
           **{name: EVERY for name in NEW if "deployment" in name or "statefulset" in name or name == JOBS}}
 KIND = {"db": "StatefulSet", "done": "Job", "every-minute": "CronJob", "oom-once": "Job"}
-CONTAINERS = {"healthy": ["beside", "main"]}
-WORKLOADS = ["crash", "db", "done", "every-minute", "healthy", "host-net", "never-ready", "no-image", "no-pod", "oom", "oom-once"]
+CONTAINERS = {"healthy": ["beside", "main"], "sidecar": ["main", "proxy"]}
+# What the containers of the workload sidecar request, in cores and bytes. Its init container that ends is not among them.
+REQUESTS = {"k8s_container_cpu_request": {"main": 0.01, "proxy": 0.02},
+            "k8s_container_memory_request_bytes": {"main": 16 * 2**20, "proxy": 32 * 2**20}}
+WORKLOADS = ["crash", "db", "done", "every-minute", "healthy", "host-net", "never-ready", "no-image", "no-pod", "oom", "oom-once",
+             "sidecar"]
 RESTARTED = ["crash", "oom"]
 NOT_READY = ["crash", "done", "never-ready", "no-image", "oom", "oom-once"]
 # A container that starts again and again is seen between two starts, and now and then as it ends or starts. So: what
@@ -37,9 +41,9 @@ WAITS = {"crash": ({"CrashLoopBackOff"}, {"CrashLoopBackOff", "Error", "Containe
          "oom": ({"CrashLoopBackOff", "OOMKilled"}, {"CrashLoopBackOff", "OOMKilled", "ContainerCreating"}),
          "oom-once": ({"OOMKilled"}, {"OOMKilled"}),
          "no-image": ({"ErrImagePull", "ImagePullBackOff"}, {"ErrImagePull", "ImagePullBackOff"})}
-WANTS = {"db": (2, 2), "no-pod": (3, 0), "healthy": (1, 1), "host-net": (1, 1), **{
+WANTS = {"db": (2, 2), "no-pod": (3, 0), "healthy": (1, 1), "host-net": (1, 1), "sidecar": (1, 1), **{
     name: (1, 0) for name in ("crash", "never-ready", "no-image", "oom")}}
-STEADY = {"healthy", "db", "never-ready", "no-pod", "done", "every-minute"}
+STEADY = {"healthy", "sidecar", "db", "never-ready", "no-pod", "done", "every-minute"}
 
 wrong = []
 
@@ -126,6 +130,15 @@ def judge(name, sent, images):
         f"{w} {labels['direction']} {values[0]:.0f} {values[-1]:.0f}" for labels, values, w in sorted(flat(sent, NETWORK), key=str)))
 
 
+def judge_requests(name, sent):
+    """What an agent sends of the workload sidecar's requests, with workloadState on or off."""
+    print(f"\n{name}, what a pod with a sidecar requests")
+    for metric, has_to_be in REQUESTS.items():
+        came = sorted((labels["k8s_container_name"], value) for labels, values, workload in flat(sent, metric)
+                      if workload == "sidecar" for value in set(values))
+        expect(metric, sorted(has_to_be.items()), came)
+
+
 def judge_namespaces(name, sent):
     """What an agent that sends the new figures says of the namespaces, and all it says of those without pods."""
     print(f"\n{name}, the namespaces")
@@ -156,6 +169,8 @@ def main(path):
     judge("agent-images", agents["agent-images"], True)
     for name in ("agent-on", "agent-images"):
         judge_namespaces(name, namespaces[name])
+    for name in ("agent-on", "agent-images", "agent-off"):
+        judge_requests(name, agents[name])
     print("\nagent-off")
     expect("new figures it sent", [], sorted(set(off) & (NEW | {READY})))
     expect("new figures it sent of any namespace", [], sorted({m for _, m in namespaces["agent-off"]} & (NEW | {PHASE})))

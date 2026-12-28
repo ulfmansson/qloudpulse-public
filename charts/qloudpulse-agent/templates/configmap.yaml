@@ -26,6 +26,10 @@ data:
         collection_interval: {{ .Values.collectionInterval }}
         node_conditions_to_report: []
         allocatable_types_to_report: [cpu, memory]
+        # A sidecar is an init container with restartPolicy: Always. It runs as long as its pod does, and the node keeps
+        # what it requests free for it, so it is read as an ordinary container is. The Collector leaves it out unless
+        # asked. The other init containers end before the pod's work starts, and stay out.
+        collect_sidecar_container_metrics: true
         {{- if .Values.workloadState }}
         # Why a container waits or stopped, as one of the nine names the Collector knows. It is off in the Collector
         # unless asked for, and it is the reason's name alone: no figure is made of the message beside it.
