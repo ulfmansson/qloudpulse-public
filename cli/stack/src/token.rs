@@ -89,7 +89,7 @@ pub fn prompt(endpoint: &str) -> String {
     if is_hosted(endpoint) {
         format!("qloudpulse token (qpev_..., make one at {TOKEN_PAGE}): ")
     } else {
-        "qloudpulse token (qpev_..., make one under Your tokens, under your name in your qloudpulse): ".to_string()
+        "qloudpulse token (qpev_..., make one under Access tokens, under your name in your qloudpulse): ".to_string()
     }
 }
 
@@ -400,7 +400,7 @@ mod tests {
         resolve_here(None, "https://qloudpulse.example.com/v1/estimates", &mut t).unwrap();
         assert_eq!(
             t.asked,
-            ["qloudpulse token (qpev_..., make one under Your tokens, under your name in your qloudpulse): "]
+            ["qloudpulse token (qpev_..., make one under Access tokens, under your name in your qloudpulse): "]
         );
     }
 

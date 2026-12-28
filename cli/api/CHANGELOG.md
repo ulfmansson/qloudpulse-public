@@ -5,6 +5,11 @@ and versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- With no token set, the error names the page where an admin makes an event source's token as qloudpulse does now:
+  **Data, Connections, Events** (was Settings, Events).
+
 ## [0.1.0] - 2026-12-26
 
 ### Added

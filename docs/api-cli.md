@@ -31,7 +31,7 @@ Or build it from `cli/api` with Rust 1.88 or later: `cargo build --release --loc
 | Token | Made by an admin in qloudpulse under | Commands |
 |---|---|---|
 | An API key, `qpk_...` | Settings, API keys | `reports`, `costs`, `allocation`, `connections`, `exports` |
-| An event source's token, or a member's own, `qpev_...` | Settings, Events | `events send`, `estimates change` |
+| An event source's token, or a member's own, `qpev_...` | Data, Connections, Events | `events send`, `estimates change` |
 | None | | `estimates catalogue`, `api contract`, `completions` |
 
 The token comes from the environment variable `QLOUDPULSE_TOKEN`, or from a file with `--token-file <file>` (or

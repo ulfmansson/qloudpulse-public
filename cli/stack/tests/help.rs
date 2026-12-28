@@ -31,12 +31,12 @@ fn every_help_names_the_token_and_where_it_is_made() {
             "{args:?} does not name QLOUDPULSE_TOKEN:\n{text}"
         );
         assert!(
-            text.contains("Your tokens") && text.contains("Settings, Events"),
+            text.contains("Access tokens") && text.contains("Data, Connections, Events"),
             "{args:?} does not say where a token of your own, or an event source's, is made:\n{text}"
         );
         assert!(
             text.contains("https://app.qloudpulse.com/ui/?profile#my-tokens"),
-            "{args:?} does not link hosted qloudpulse's Your tokens page:\n{text}"
+            "{args:?} does not link hosted qloudpulse's Access tokens page:\n{text}"
         );
     }
     assert!(help(&["estimate", "-h"]).contains("QLOUDPULSE_ENDPOINT"));

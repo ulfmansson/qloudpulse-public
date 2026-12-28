@@ -160,7 +160,7 @@ qloudpulse-stack pulumi up -s payments-prod
 | `qloudpulse-stack estimate [FILE]` | Prices the JSON of `pulumi preview --json`, from `FILE` or stdin, and prints the comment |
 | `qloudpulse-stack pulumi preview [PULUMI_ARGS...]` | Runs `pulumi preview` with your arguments, its usual diff on your terminal, then `pulumi preview --json --show-sames` with the same arguments, and prints the estimate after the diff. Pulumi prints its diff or its JSON, never both, so the stack is previewed twice. A preview that fails ends with Pulumi's exit code; an estimate that fails exits 1, after the diff |
 | `qloudpulse-stack login` | Signs in with your browser and keeps a token on this machine, in the system keychain. See [Signing in on your own machine](#signing-in-on-your-own-machine) |
-| `qloudpulse-stack logout` | Removes the token `login` kept on this machine. It still works until it expires or you remove it under Your tokens |
+| `qloudpulse-stack logout` | Removes the token `login` kept on this machine. It still works until it expires or you remove it under Access tokens |
 | `qloudpulse-stack update` | Installs the newest release over this one, with the release's own install script. See [Updates](#updates) |
 | `qloudpulse-stack pulumi up [PULUMI_ARGS...]` | Runs `pulumi preview --json --show-sames` with your arguments, less those only `up` takes (`-y`/`--yes`, `-f`/`--skip-preview`, `--continue-on-error`, `--strict`, `--plan`, `--secrets-provider`, `--expect-no-changes`), prints the estimate, then runs `pulumi up` with your arguments as they are, on your terminal: its own preview, diff and "Do you want to perform this update?" as usual, so the stack is previewed twice. Ends with Pulumi's exit code. With `--yes` the estimate is printed and the update goes ahead without a pause; with `--skip-preview` nothing is priced. An estimate that fails (no token, the network, a refused version) is one line on stderr, and the update goes on |
 
@@ -190,12 +190,12 @@ resource states (`apitype.StepEventStateMetadata`) carry no `propertyDependencie
 estimate needs for references and regions.
 
 The token is read from `QLOUDPULSE_TOKEN`, never from an option: a token of your own (`qpev_…`), which anyone in
-the company, a viewer too, makes under Your tokens, under their name in qloudpulse (on hosted qloudpulse,
+the company, a viewer too, makes under Access tokens, under their name in qloudpulse (on hosted qloudpulse,
 [app.qloudpulse.com/ui/?profile#my-tokens](https://app.qloudpulse.com/ui/?profile#my-tokens)). It lasts 30, 90 or 365
-days, as you choose. An admin's event-source token from Settings, Events works too, and that source can send the
-change event after `pulumi up`. Every run but `--dry-run` needs a token, even one whose preview holds nothing to price.
-When `QLOUDPULSE_TOKEN` is unset, the client uses the token `qloudpulse-stack login` kept on this machine for the same
-qloudpulse, unless it has expired.
+days, as you choose. An admin's event-source token from Data, Connections, Events works too, and that source can send
+the change event after `pulumi up`. Every run but `--dry-run` needs a token, even one whose preview holds nothing to
+price. When `QLOUDPULSE_TOKEN` is unset, the client uses the token `qloudpulse-stack login` kept on this machine for the
+same qloudpulse, unless it has expired.
 
 With neither, at a terminal, the client asks `Sign in with your browser? [Y/n]`. Yes is `qloudpulse-stack login`, below,
 and the run goes on with the token it keeps. No asks for a token to paste, with the input hidden; it takes three tries
@@ -219,7 +219,7 @@ the same code as your terminal, pick how long the token lasts (30, 90 or 365 day
 you started yourself just now: whoever started it gets the token. The code lasts 10 minutes. Nothing listens on a port,
 so over SSH, or where no browser opens, open the address on any device.
 
-qloudpulse then makes a token of your own, listed under Your tokens with the client's version and system (such as
+qloudpulse then makes a token of your own, listed under Access tokens with the client's version and system (such as
 `qloudpulse-stack <version> on macOS arm64`) and never your computer's name. The client keeps it in the macOS Keychain, the
 Windows Credential Manager or Linux's Secret Service, one for each qloudpulse address (`--endpoint`, or
 `QLOUDPULSE_ENDPOINT`), and says until when it lasts. Where there is no keychain, as on a headless Linux machine, it
@@ -232,7 +232,7 @@ qloudpulse-stack logout
 ```
 
 `logout` removes the kept token from this machine. The token itself still works until it expires or you remove it
-under Your tokens.
+under Access tokens.
 
 In GitHub Actions:
 

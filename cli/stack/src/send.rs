@@ -12,8 +12,8 @@ use crate::request::{FORMAT_VERSION, Request, Response};
 /// `https://app.qloudpulse.com/api/report/public/estimates`, which keeps answering.
 pub const DEFAULT_ENDPOINT: &str = "https://api.qloudpulse.com/v1/estimates";
 
-/// Where anyone in a company on hosted qloudpulse makes a token of their own: Your tokens, under their name
-/// (qloudpulse's ADR 0131). An admin's event-source token from Settings, Events works too.
+/// Where anyone in a company on hosted qloudpulse makes a token of their own: Access tokens, under their name
+/// (qloudpulse's ADR 0131). An admin's event-source token from Data, Connections, Events works too.
 pub const TOKEN_PAGE: &str = "https://app.qloudpulse.com/ui/?profile#my-tokens";
 
 /// Whether the endpoint is hosted qloudpulse, so that [`TOKEN_PAGE`] is where its tokens are made: https on
@@ -36,12 +36,12 @@ pub fn is_hosted(endpoint: &str) -> bool {
 pub fn missing_token(endpoint: &str) -> String {
     if is_hosted(endpoint) {
         format!(
-            "set QLOUDPULSE_TOKEN to a token of your own (qpev_...). Make one at {TOKEN_PAGE} (Your tokens, under \
+            "set QLOUDPULSE_TOKEN to a token of your own (qpev_...). Make one at {TOKEN_PAGE} (Access tokens, under \
              your name), or run `qloudpulse-stack login` at a terminal to sign in with your browser, or use --dry-run to \
              see what would be sent."
         )
     } else {
-        "set QLOUDPULSE_TOKEN to a token of your own (qpev_...). Make one under Your tokens, under your name in your \
+        "set QLOUDPULSE_TOKEN to a token of your own (qpev_...). Make one under Access tokens, under your name in your \
          qloudpulse, or run `qloudpulse-stack login` at a terminal to sign in with your browser, or use --dry-run to see \
          what would be sent."
             .to_string()

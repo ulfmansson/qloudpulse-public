@@ -35,7 +35,7 @@ extraConfigFiles: {}
 # decrypts every bundle, and Helm keeps its values in the cluster.
 existingSecret: ""
 
-# For [deliver.qloudpulse] only: a Secret you create with a token from Your tokens under the key `token`. Empty: the
+# For [deliver.qloudpulse] only: a Secret you create with a token from Access tokens under the key `token`. Empty: the
 # Secret <release>-upload. The pod starts without it, and uploads once it is there and the pod restarts.
 uploadToken:
   existingSecret: ""

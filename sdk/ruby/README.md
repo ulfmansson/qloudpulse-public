@@ -56,7 +56,7 @@ Report ids and columns follow the app: read `GET /v1/reports` first rather than 
 ## Send with an event source's token
 
 An event source's token, or a member's own (`qpev_...`), sends events and estimates and reads nothing of your costs.
-An admin makes one under Settings, Events.
+An admin makes one under Data, Connections, Events.
 
 ```ruby
 require "qloudpulse_api"
