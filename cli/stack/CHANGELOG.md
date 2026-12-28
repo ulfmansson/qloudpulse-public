@@ -10,6 +10,8 @@ whose section has no date, or while Unreleased still has lines.
 
 ## [Unreleased]
 
+## [0.6.1] - 2026-12-28
+
 ### Changed
 
 - Messages and `--help` name the pages where a token is made as qloudpulse does now: a token of your own under
