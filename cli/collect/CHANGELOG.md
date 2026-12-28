@@ -10,6 +10,17 @@ whose section has no date, or while Unreleased still has lines.
 
 ## [Unreleased]
 
+- **EC2 instances that no longer run are in the bundle.** Only running instances were read, so one that started and
+  stopped between two runs was missing, and qloudpulse could not show or price the part of the hour it ran. Each region
+  is now also asked for its instances in every state, and for the spot prices of all their types and platforms when
+  those differ from the running ones'. The running instances and their spot prices are recorded as before, so a
+  qloudpulse that asks for those alone reads the new bundles too. Your tag and field rules apply to the added answers.
+  When an added call fails, nothing of it is in the bundle, so qloudpulse goes by the running instances that hour. The
+  failure is in the manifest's `failures`, and a missing permission is told as any other.
+  A bundle grows by about what its running instances take, by the instances that have stopped, and by the second answer
+  of spot prices where there is one. AWS does not charge for the calls, and the role needs nothing new.
+  [Every hour](../../docs/collect.md#every-hour).
+
 ## [0.5.0] - 2026-12-26
 
 - **A missing read stays on the list until a run has tried it again.** The local UI's **AWS accounts** and the report to

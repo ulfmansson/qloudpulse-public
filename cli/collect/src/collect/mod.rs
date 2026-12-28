@@ -216,6 +216,19 @@ impl Run<'_> {
             .call("aws-cost-collect", account, region, service, operation, params)
     }
 
+    /// Like [`Run::call`], but recorded only when every page was answered: see [`Caller::call_whole`].
+    pub fn call_whole(
+        &self,
+        account: &Account,
+        region: &str,
+        service: &str,
+        operation: &str,
+        params: Value,
+    ) -> Result<Vec<Body>> {
+        self.caller
+            .call_whole("aws-cost-collect", account, region, service, operation, params)
+    }
+
     /// Like [`Run::call`], but an AWS error with one of `codes` (a resource gone between list and describe) is
     /// recorded and passed over, as the collector does.
     pub fn call_ignoring(

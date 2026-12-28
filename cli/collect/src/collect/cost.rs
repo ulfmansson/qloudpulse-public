@@ -5,7 +5,7 @@ use super::{Run, distinct, json_objects, json_strings};
 use crate::aws::caller::Account;
 use crate::body::Body;
 use crate::window::HOUR;
-use anyhow::Result;
+use anyhow::{Result, bail};
 use jiff::{SignedDuration, Timestamp};
 use serde_json::{Value, json};
 
@@ -149,50 +149,75 @@ fn timestamp(t: Timestamp) -> String {
     t.strftime("%Y-%m-%dT%H:%M:%SZ").to_string()
 }
 
-fn spot_prices(
-    run: &Run,
-    account: &Account,
-    region: &str,
-    types: &[String],
-    platforms: &[String],
-    start: Timestamp,
-    end: Timestamp,
-) -> Result<()> {
-    if types.is_empty() || platforms.is_empty() {
-        return Ok(());
-    }
-    let params = json!({
-        "InstanceType": types,
-        "ProductDescription": platforms,
-        "StartTime": timestamp(start),
-        "EndTime": timestamp(end),
-        "MaxResults": 1000,
-    });
-    run.call(account, region, "ec2", "DescribeSpotPriceHistory", params)?;
-    Ok(())
+/// The parameters of `DescribeSpotPriceHistory` for a [`spot_query`]; `None` when it asks for nothing.
+fn spot_params((types, platforms): &(Vec<String>, Vec<String>), start: Timestamp, end: Timestamp) -> Option<Value> {
+    (!types.is_empty() && !platforms.is_empty()).then(|| {
+        json!({
+            "InstanceType": types,
+            "ProductDescription": platforms,
+            "StartTime": timestamp(start),
+            "EndTime": timestamp(end),
+            "MaxResults": 1000,
+        })
+    })
 }
 
+/// The running instances, then the instances in every state: one that started and stopped between two runs is only in
+/// the second answer. qloudpulse asks for every state and an older one for the running ones alone, so both are
+/// recorded, each with the spot prices its own types and platforms ask for.
+///
+/// What is asked for every state is recorded whole or not at all: without it qloudpulse falls back to the running
+/// instances, and with an error in its place it would have none. So such a failure stops nothing here, and is named in
+/// the error this ends with, the only place that then tells of it.
 fn ec2(run: &Run, account: &Account, region: &str) -> Result<()> {
     let params = json!({
         "Filter": [{"Name": "instance-state-name", "Value": ["running"]}],
         "MaxResults": 1000,
     });
-    let pages = run.call(account, region, "ec2", "DescribeInstances", params)?;
-    let (types, platforms) = spot_query(&pages);
+    let running = spot_query(&run.call(account, region, "ec2", "DescribeInstances", params)?);
     let hour = run.window.start;
-    spot_prices(run, account, region, &types, &platforms, hour, hour + HOUR)?;
+    let mut windows = vec![("", hour, hour + HOUR)];
     if run.spot_history {
-        spot_prices(
-            run,
-            account,
-            region,
-            &types,
-            &platforms,
-            hour - SignedDuration::from_hours(24 * 90),
-            hour,
-        )?;
+        windows.push((" for 90 days", hour - SignedDuration::from_hours(24 * 90), hour));
+    }
+
+    let mut failed = Vec::new();
+    for &(_, start, end) in &windows {
+        if let Some(params) = spot_params(&running, start, end)
+            && let Err(e) = run.call(account, region, "ec2", "DescribeSpotPriceHistory", params)
+        {
+            failed.push(e.to_string());
+            break;
+        }
+    }
+    // No `Filter` at all: a replay matches on every parameter but the paging ones.
+    match run.call_whole(account, region, "ec2", "DescribeInstances", json!({"MaxResults": 1000})) {
+        Err(e) => failed.push(format!("DescribeInstances in every state: {e}")),
+        Ok(pages) => {
+            let all = spot_query(&pages);
+            for &(what, start, end) in windows.iter().filter(|_| !same_query(&running, &all)) {
+                if let Some(params) = spot_params(&all, start, end)
+                    && let Err(e) = run.call_whole(account, region, "ec2", "DescribeSpotPriceHistory", params)
+                {
+                    failed.push(format!("DescribeSpotPriceHistory{what} in every state: {e}"));
+                }
+            }
+        }
+    }
+    if !failed.is_empty() {
+        bail!(failed.join("; "));
     }
     Ok(())
+}
+
+/// Whether two spot queries ask for the same prices: a replay sorts the lists, so their order is no difference.
+fn same_query(a: &(Vec<String>, Vec<String>), b: &(Vec<String>, Vec<String>)) -> bool {
+    let sorted = |list: &[String]| {
+        let mut list = list.to_vec();
+        list.sort();
+        list
+    };
+    sorted(&a.0) == sorted(&b.0) && sorted(&a.1) == sorted(&b.1)
 }
 
 fn elasticache(run: &Run, account: &Account, region: &str) -> Result<()> {
@@ -514,7 +539,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn spot_query_takes_running_types_and_priced_platforms_in_order() {
+    fn spot_query_takes_types_and_priced_platforms_in_order() {
         let xml = "<DescribeInstancesResponse><reservationSet><item><instancesSet>\
             <item><instanceType>m5.large</instanceType><platformDetails>Linux/UNIX</platformDetails></item>\
             <item><instanceType>c6g.xlarge</instanceType><platformDetails>Windows with SQL Server Standard</platformDetails></item>\
