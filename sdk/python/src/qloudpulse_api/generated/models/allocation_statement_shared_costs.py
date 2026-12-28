@@ -16,7 +16,7 @@ class AllocationStatement_sharedCosts(AdditionalDataHolder, Parsable):
     id: Optional[UUID] = None
     # The name property
     name: Optional[str] = None
-    # What stayed whole for want of anyone to go to: all of it, or nothing.
+    # What was not split because there was no one to give it to: all of it, or nothing.
     not_split: Optional[str] = None
     # How it is divided. More values may be added in /v1.
     split: Optional[str] = None
