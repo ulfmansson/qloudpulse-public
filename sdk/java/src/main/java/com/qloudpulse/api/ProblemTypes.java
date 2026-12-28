@@ -42,7 +42,7 @@ public final class ProblemTypes {
     /** 429 Too many estimates: Past 60 estimates a minute from this source. Wait a minute and send again. */
     public static final String TOO_MANY_ESTIMATES = "https://qloudpulse.com/api-reference.html#problem-too-many-estimates";
 
-    /** 401 Not your token: No token, or one that is not your company's: expired, removed, or its owner left. Run `qloudpulse-stack login` or `qloudpulse-collect login` again, or make one under Your tokens. */
+    /** 401 Not your token: No token, or one that is not your company's: expired, removed, or its owner left. Run `qloudpulse-stack login` or `qloudpulse-collect login` again, or make one under Access tokens. */
     public static final String NOT_YOUR_TOKEN = "https://qloudpulse.com/api-reference.html#problem-not-your-token";
 
     /** 403 Admins only: A member's bundle that cannot be taken or kept as a request: one already waits for an admin of the company to confirm, or the bundle is encrypted. An admin confirms a request on the Offline collection page; an admin's own token, or an event source an admin made, uploads at once. */

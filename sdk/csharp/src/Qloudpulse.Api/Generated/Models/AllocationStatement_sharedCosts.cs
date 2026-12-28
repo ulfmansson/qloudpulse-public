@@ -32,7 +32,7 @@ namespace Qloudpulse.Api.Generated.Models
 #else
         public string Name { get; set; }
 #endif
-        /// <summary>What stayed whole for want of anyone to go to: all of it, or nothing.</summary>
+        /// <summary>What was not split because there was no one to give it to: all of it, or nothing.</summary>
 #if NETSTANDARD2_1_OR_GREATER || NETCOREAPP3_1_OR_GREATER
 #nullable enable
         public string? NotSplit { get; set; }

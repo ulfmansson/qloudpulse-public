@@ -1355,7 +1355,7 @@
       "get": {
         "operationId": "allocationDaily",
         "summary": "One tag value's days",
-        "description": "What one value of a tag key cost each day: its direct cost, its share of the key's shared costs and their sum, for a portal such as Backstage that draws days. A month's shares are the statement's (`GET /v1/allocation`), laid over the days the shared cost ran: a day's share is the value's fraction of the shared cost's month times what the shared cost took that day. A value's days in a month add up to its share in the statement exactly when the window holds the whole month: what rounding leaves over is on the last day of the month the report holds, so a window that ends mid-month can fall a few millionths short. This month's fractions are the projection's, so a past day of this month can change until the month ends. Each day the report holds is there, with zeros on a day the value had nothing, and `billStatus` says whether its figures can still change: the last complete day is the last that is not `run-rate`.",
+        "description": "What one value of a tag key cost each day: its direct cost, its share of the key's shared costs and their sum, for a portal such as Backstage that draws days. A month's shares are the statement's (`GET /v1/allocation`), laid over the days the shared cost ran: a day's share is the value's fraction of the shared cost's month times what the shared cost took that day. A value's days in a month add up to its share in the statement exactly when the window holds the whole month. What rounding leaves over is on the last day of the month the report holds, so a window that ends mid-month can fall a few millionths short. This month's fractions are the projection's, so a past day of this month can change until the month ends. Each day the report holds is there, with zeros on a day the value had nothing, and `billStatus` says whether its figures can still change: the last complete day is the last that is not `run-rate`.",
         "tags": [
           "Allocation"
         ],
@@ -2635,7 +2635,7 @@
       "post": {
         "operationId": "uploadCollectionBundle",
         "summary": "Upload an offline collection bundle",
-        "description": "A bundle `qloudpulse-collect` packed for AWS accounts your company collects from offline bundles (docs/adr/0141, docs/adr/0142), as the body: the `.tgz` as `application/gzip`, or the `.jwe` from `pack --encrypt` as `application/jose`. It takes the same tokens as `/v1/estimates`: a member's own token (Your tokens, or `qloudpulse-collect login`) or an event source's token, and takes a bundle at once only from an admin, or a role that keeps the company's connections. The first bundle sent with the own token of any other member is kept as a request (202, `requested`) that an admin confirms or declines on the Offline collection page; nothing of it is read before that, and one not confirmed in 14 days, or before its hour is 13 days old, is dropped. Until an admin has confirmed it, that member's further bundles are refused with 403, which says where the request waits, and the client keeps them to send again; once confirmed, that token's bundles of that source are taken as an admin's are. A `.jwe` from such a member cannot be read, so it cannot wait, and is refused with 403, also after an admin has confirmed the member. Checked as it arrives: the manifest's SHA-256s, `schema_version` (the current major and the one before), every recorded operation against the call plan, every account against the bundle's `source_id` (an account your company does not feed by bundles yet is added to that source; one that belongs to another source is refused), the bill only from its payer account's source, and a window at most 13 days old. A company whose admins turned on Require encrypted tag values (the AWS accounts page, Offline collection) takes a `.tgz` only when its manifest says `all_tag_values_encrypted` with a `view_key_id` (`[tags] encrypt_all = true`, bundle format 1.2.0) and every tag value in its recorded answers is encrypted under that view token, and takes no `.jwe`, which cannot be checked yet. Up to 64 MiB as sent.",
+        "description": "A bundle `qloudpulse-collect` packed for AWS accounts your company collects from offline bundles (docs/adr/0141, docs/adr/0142), as the body: the `.tgz` as `application/gzip`, or the `.jwe` from `pack --encrypt` as `application/jose`. It takes the same tokens as `/v1/estimates`: a member's own token (Access tokens, or `qloudpulse-collect login`) or an event source's token, and takes a bundle at once only from an admin, or a role that keeps the company's connections. The first bundle sent with the own token of any other member is kept as a request (202, `requested`) that an admin confirms or declines on the Offline collection page; nothing of it is read before that. One not confirmed in 14 days, or before its hour is 13 days old, is dropped. Until an admin has confirmed it, that member's further bundles are refused with 403, which says where the request waits, and the client keeps them to send again; once confirmed, that token's bundles of that source are taken as an admin's are. A `.jwe` from such a member cannot be read, so it cannot wait, and is refused with 403, also after an admin has confirmed the member. Checked as it arrives: the manifest's SHA-256s, `schema_version` (the current major and the one before), every recorded operation against the call plan, every account against the bundle's `source_id` (an account your company does not feed by bundles yet is added to that source; one that belongs to another source is refused), the bill only from its payer account's source, and a window at most 13 days old. A company whose admins turned on Require encrypted tag values (the AWS accounts page, Offline collection) takes a `.tgz` only when its manifest says `all_tag_values_encrypted` with a `view_key_id` (`[tags] encrypt_all = true`, bundle format 1.2.0) and every tag value in its recorded answers is encrypted under that view token, and takes no `.jwe`, which cannot be checked yet. Up to 64 MiB as sent.",
         "tags": [
           "Offline collection"
         ],
@@ -2757,7 +2757,7 @@
                       "type": "https://qloudpulse.com/api-reference.html#problem-not-your-token",
                       "title": "Not your token",
                       "status": 401,
-                      "detail": "The token is not one of this company's: it may have expired, been removed, or its owner left. Run qloudpulse-collect login again, or make one under Your tokens.",
+                      "detail": "The token is not one of this company's: it may have expired, been removed, or its owner left. Run qloudpulse-collect login again, or make one under Access tokens.",
                       "instance": "/v1/collection-bundles"
                     }
                   }
@@ -3075,7 +3075,7 @@
                       "type": "https://qloudpulse.com/api-reference.html#problem-not-your-token",
                       "title": "Not your token",
                       "status": 401,
-                      "detail": "The token is not one of this company's: it may have expired, been removed, or its owner left. Run qloudpulse-collect login again, or make one under Your tokens.",
+                      "detail": "The token is not one of this company's: it may have expired, been removed, or its owner left. Run qloudpulse-collect login again, or make one under Access tokens.",
                       "instance": "/v1/collect-setup-progress"
                     }
                   }
@@ -3370,7 +3370,7 @@
                       "type": "https://qloudpulse.com/api-reference.html#problem-not-your-token",
                       "title": "Not your token",
                       "status": 401,
-                      "detail": "The token is not one of this company's: it may have expired, been removed, or its owner left. Run qloudpulse-collect login again, or make one under Your tokens.",
+                      "detail": "The token is not one of this company's: it may have expired, been removed, or its owner left. Run qloudpulse-collect login again, or make one under Access tokens.",
                       "instance": "/v1/collect-source-access"
                     }
                   }
@@ -3597,7 +3597,7 @@
                       "type": "https://qloudpulse.com/api-reference.html#problem-not-your-token",
                       "title": "Not your token",
                       "status": 401,
-                      "detail": "The token is not one of this company's: it may have expired, been removed, or its owner left. Run qloudpulse-collect login again, or make one under Your tokens.",
+                      "detail": "The token is not one of this company's: it may have expired, been removed, or its owner left. Run qloudpulse-collect login again, or make one under Access tokens.",
                       "instance": "/v1/collect-source-schedule"
                     }
                   }
@@ -3700,7 +3700,7 @@
       "post": {
         "operationId": "syncCollectSourceSetup",
         "summary": "Keep a source's AWS setup in sync",
-        "description": "qloudpulse-collect sends what its config says of the source's AWS setup, and the answer is what the config is to say, so that it and the AWS accounts page always say the same. The client syncs as it starts, before each run and when someone saves in its UI. It tries each role among `changes`, writes those it can assume into its config, and syncs once more, naming in `refused` the roles it could not.\n\n**The config wins.** A setting the config changed since the last sync is saved on the AWS accounts page. Where an admin had changed the same setting there, `replaced` says which value gave way. A setting changed on the page alone is in `changes` until the config holds it.\n\nThe accounts of an organization the config leaves out are kept in sync the same way, in fields of their own: a client that sends `file.exclude` is answered with `exclude`, the accounts to put in and to take out. A client that leaves the field out is told nothing of them: `setup`, `changes` and `replaced` never say that an account is left out.\n\nThe body holds account ids, role names and role ARNs: never what the client hides, where its bundles go, or anything collected, and the answer cannot change those. A client set to pseudonymize account ids does not sync. Taken with an event source's `qpev_` token, or the own token of someone whose role keeps your company's connections; a token made from a setup code syncs its own source only. The body is read up to 512 KiB, and a token may sync 30 times a minute. A client that gets any refusal here collects as its config says.",
+        "description": "qloudpulse-collect sends what its config says of the source's AWS setup, and the answer is what the config is to say, so that it and the AWS accounts page always say the same. The client syncs as it starts, before each run and when someone saves in its UI. It tries each role among `changes`, writes those it can assume into its config, and syncs once more, naming in `refused` the roles it could not.\n\n**The config wins.** A setting the config changed since the last sync is saved on the AWS accounts page. Where an admin had changed the same setting there, `replaced` says which value was overwritten. A setting changed on the page alone is in `changes` until the config holds it.\n\nThe accounts of an organization the config leaves out are kept in sync the same way, in fields of their own: a client that sends `file.exclude` is answered with `exclude`, the accounts to put in and to take out. A client that leaves the field out is told nothing of them: `setup`, `changes` and `replaced` never say that an account is left out.\n\nThe body holds account ids, role names and role ARNs: never what the client hides, where its bundles go, or anything collected, and the answer cannot change those. A client set to pseudonymize account ids does not sync. Taken with an event source's `qpev_` token, or the own token of someone whose role keeps your company's connections; a token made from a setup code syncs its own source only. The body is read up to 512 KiB, and a token may sync 30 times a minute. A client that gets any refusal here collects as its config says.",
         "tags": [
           "Offline collection"
         ],
@@ -3955,7 +3955,7 @@
                     },
                     "replaced": {
                       "type": "array",
-                      "description": "Changes made on the AWS accounts page that gave way to the config's in this sync.",
+                      "description": "Changes made on the AWS accounts page that the config's values overwrote in this sync.",
                       "items": {
                         "type": "object",
                         "required": [
@@ -3971,14 +3971,14 @@
                               "string",
                               "null"
                             ],
-                            "description": "The config's value, which stands."
+                            "description": "The config's value, which is kept."
                           },
                           "web": {
                             "type": [
                               "string",
                               "null"
                             ],
-                            "description": "The page's value, which gave way."
+                            "description": "The page's value, which was overwritten."
                           }
                         }
                       }
@@ -4099,7 +4099,7 @@
                       "type": "https://qloudpulse.com/api-reference.html#problem-not-your-token",
                       "title": "Not your token",
                       "status": 401,
-                      "detail": "The token is not one of this company's: it may have expired, been removed, or its owner left. Run qloudpulse-collect login again, or make one under Your tokens.",
+                      "detail": "The token is not one of this company's: it may have expired, been removed, or its owner left. Run qloudpulse-collect login again, or make one under Access tokens.",
                       "instance": "/v1/collect-source-setup"
                     }
                   }
@@ -4328,7 +4328,7 @@
                       "type": "https://qloudpulse.com/api-reference.html#problem-not-your-token",
                       "title": "Not your token",
                       "status": 401,
-                      "detail": "The token is not one of this company's: it may have expired, been removed, or its owner left. Run qloudpulse-collect login again, or make one under Your tokens.",
+                      "detail": "The token is not one of this company's: it may have expired, been removed, or its owner left. Run qloudpulse-collect login again, or make one under Access tokens.",
                       "instance": "/v1/collection-sources/main"
                     }
                   }
@@ -4453,7 +4453,7 @@
         "type": "http",
         "scheme": "bearer",
         "bearerFormat": "qpev_<company>.<token id>.<secret>",
-        "description": "An event source's token, made and rotated by an admin under Data > Connections > Events and shown once, or a member's own token, made under Your tokens or by `qloudpulse-stack login`. Sent as `Authorization: Bearer qpev_...`. It writes events, estimates and, an admin's, offline collection bundles, and reads nothing but the account ids, names and roles a qloudpulse-collect source reads, so a pipeline's token that leaks cannot read your costs. An event source's token can change which accounts and roles such a source reads: keep it as you keep the source's config."
+        "description": "An event source's token, made and rotated by an admin under Data > Connections > Events and shown once, or a member's own token, made under Access tokens or by `qloudpulse-stack login`. Sent as `Authorization: Bearer qpev_...`. It writes events, estimates and, an admin's, offline collection bundles, and reads nothing but the account ids, names and roles a qloudpulse-collect source reads, so a pipeline's token that leaks cannot read your costs. An event source's token can change which accounts and roles such a source reads: keep it as you keep the source's config."
       },
       "apiKey": {
         "type": "http",
@@ -5107,7 +5107,7 @@
                     "string",
                     "null"
                   ],
-                  "description": "What stayed whole for want of anyone to go to: all of it, or nothing."
+                  "description": "What was not split because there was no one to give it to: all of it, or nothing."
                 }
               }
             }
@@ -6428,7 +6428,7 @@
         "type": "https://qloudpulse.com/api-reference.html#problem-not-your-token",
         "status": 401,
         "title": "Not your token",
-        "description": "No token, or one that is not your company's: expired, removed, or its owner left. Run `qloudpulse-stack login` or `qloudpulse-collect login` again, or make one under Your tokens."
+        "description": "No token, or one that is not your company's: expired, removed, or its owner left. Run `qloudpulse-stack login` or `qloudpulse-collect login` again, or make one under Access tokens."
       },
       "admins-only": {
         "type": "https://qloudpulse.com/api-reference.html#problem-admins-only",

@@ -151,7 +151,7 @@ export interface AllocationStatement_sharedCosts extends AdditionalDataHolder, P
      */
     name?: string | null;
     /**
-     * What stayed whole for want of anyone to go to: all of it, or nothing.
+     * What was not split because there was no one to give it to: all of it, or nothing.
      */
     notSplit?: string | null;
     /**
