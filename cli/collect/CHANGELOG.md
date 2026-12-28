@@ -10,6 +10,12 @@ whose section has no date, or while Unreleased still has lines.
 
 ## [Unreleased]
 
+- **`run` says when a newer release is out.** Started at a terminal, `run` now asks GitHub for the newest release, at
+  most once a day, and says on stderr when one is out; with `--ui` the line is on every page too, as `ui` has it. It
+  asks again each day it stays up, and so does `ui`. A `run` without a terminal (cron, systemd, Kubernetes) or with
+  `--log-json` still never contacts GitHub, and `QLOUDPULSE_NO_UPDATE_CHECK=1` turns it off.
+  [Updates](../../docs/collect.md#updates).
+
 ## [0.5.1] - 2026-12-28
 
 - **EC2 instances that no longer run are in the bundle.** Only running instances were read, so one that started and

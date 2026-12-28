@@ -8,7 +8,7 @@ use qloudpulse_collect::pseudonym::Pseudonymizer;
 use qloudpulse_collect::run::Client;
 use qloudpulse_collect::snapshot::Snapshot;
 use qloudpulse_collect::view_token::ViewToken;
-use qloudpulse_collect::{analyze, bundle, config_file, deliver, log, paths};
+use qloudpulse_collect::{analyze, bundle, config_file, deliver, log, newer, paths};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
@@ -264,10 +264,10 @@ const CLIENT: qloudpulse_stack::update::Client = qloudpulse_stack::update::Clien
     workflow: "cli-collect-release.yml",
 };
 
-/// Whether this run looks for a newer release on GitHub (at most once a day, see `update::daily_notice`): only the
-/// commands a person runs, at a terminal. Never `collect`, `pack`, `deliver`, `upload` or `run`, which are what
-/// unattended jobs run, and never in a build without the upload, which contacts nothing but AWS. `ui` checks on its
-/// own, for its banner.
+/// Whether this run looks for a newer release on GitHub (at most once a day, see `update::daily_notice`) and says so
+/// after its output: only the commands a person runs, at a terminal. Never `collect`, `pack`, `deliver` or `upload`,
+/// which are what unattended jobs run, and never in a build without the upload, which contacts nothing but AWS. `ui`
+/// and `run` stay up, so they check on their own ([`newer_for_run`]).
 #[cfg(feature = "upload")]
 fn checks_for_update(cli: &Cli) -> bool {
     use std::io::IsTerminal as _;
@@ -293,6 +293,26 @@ fn checks_for_update(cli: &Cli) -> bool {
         | Command::Update { .. } => false,
     };
     asked_by_a_person && !cli.log_json && std::io::stderr().is_terminal()
+}
+
+/// The check for a newer release that `run` makes beside its cycles, with `--ui`, `--once` or neither: only at a
+/// terminal, where a person started it. Under cron or systemd, in a container without a terminal, or with
+/// `--log-json`, it never contacts GitHub.
+#[cfg(feature = "upload")]
+fn newer_for_run(log_json: bool) -> Option<newer::Check> {
+    use std::io::IsTerminal as _;
+    (!log_json && std::io::stderr().is_terminal()).then_some(newest_release as newer::Check)
+}
+
+/// A build without the upload contacts nothing but AWS.
+#[cfg(not(feature = "upload"))]
+fn newer_for_run(_: bool) -> Option<newer::Check> {
+    None
+}
+
+#[cfg(feature = "upload")]
+fn newest_release() -> Option<String> {
+    qloudpulse_stack::update::daily_notice(&CLIENT)
 }
 
 /// The config file this run would use, read from the arguments before clap has them: for `--help`.
@@ -441,7 +461,7 @@ fn main() {
     log::set_color(if cli.log_json { log::Color::Never } else { cli.color });
     // Asked beside the command, so the command does not wait for GitHub; said after it.
     #[cfg(feature = "upload")]
-    let newer = checks_for_update(&cli).then(|| std::thread::spawn(|| qloudpulse_stack::update::daily_notice(&CLIENT)));
+    let newer = checks_for_update(&cli).then(|| std::thread::spawn(newest_release));
     let result = run(cli, config_from_env);
     #[cfg(feature = "upload")]
     if let Some(Ok(Some(line))) = newer.map(std::thread::JoinHandle::join) {
@@ -954,7 +974,7 @@ fn run(cli: Cli, config_from_env: bool) -> Result<()> {
             sync_setup(&config_path, cli.log_json)?;
             qloudpulse_collect::stop::listen()?;
             exit_if_refused(&client(&config_path)?);
-            qloudpulse_collect::ui::run_with_ui(config_path, every, options)?;
+            qloudpulse_collect::ui::run_with_ui(config_path, every, options, newer_for_run(cli.log_json))?;
         }
         Command::Ui { ui_bind, ui_allow_host } => {
             // Without a config the UI opens on the setup, which writes one.
@@ -962,14 +982,17 @@ fn run(cli: Cli, config_from_env: bool) -> Result<()> {
                 load(&config_path)?;
             }
             #[cfg(feature = "upload")]
-            let newer = (!cli.log_json).then_some(|| qloudpulse_stack::update::daily_notice(&CLIENT));
+            let newer = (!cli.log_json).then_some(newest_release as newer::Check);
             #[cfg(not(feature = "upload"))]
-            let newer: Option<fn() -> Option<String>> = None;
+            let newer: Option<newer::Check> = None;
             let options = qloudpulse_collect::ui::Options::new(ui_bind, ui_allow_host)?;
             qloudpulse_collect::stop::listen()?;
             qloudpulse_collect::ui::serve(config_path, options, newer)?;
         }
         Command::Run { once, every, .. } => {
+            if let Some(check) = newer_for_run(cli.log_json) {
+                newer::watch(check, newer::on_stderr);
+            }
             #[cfg(feature = "upload")]
             sync_setup(&config_path, cli.log_json)?;
             let mut client = client(&config_path)?;

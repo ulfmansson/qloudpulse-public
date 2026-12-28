@@ -87,10 +87,11 @@ release is out, and `--version <version>` installs that release instead, newer o
 
 When you run `init`, `analyze`, `verify`, `policy`, `call-plan`, `rotate-key`, `login` or `logout` at a terminal, the
 client also asks GitHub for the newest release, at most once a day, and says on stderr when one is out. `ui` asks
-too, and shows the line at the top of every page. Nothing else asks: `collect`, `pack`, `deliver`, `upload` and `run`,
-which are what unattended jobs run, never contact GitHub, and neither does a run with `--log-json` or with
-`QLOUDPULSE_NO_UPDATE_CHECK=1`. What the last check found is kept in `~/.cache/qloudpulse/qloudpulse-collect-update.json`
-(`$XDG_CACHE_HOME`, or `%LOCALAPPDATA%\qloudpulse` on Windows). A machine that cannot reach GitHub waits at most three
+too, and shows the line at the top of every page. `run` asks when it is started at a terminal, and again each day it
+stays up; with `--ui` the line is on every page as well. Nothing else asks: `collect`, `pack`, `deliver` and `upload`
+never contact GitHub. Neither does a `run` without a terminal (cron, systemd, Kubernetes), nor any command with
+`QLOUDPULSE_NO_UPDATE_CHECK=1` or `--log-json`, except `update` itself. What the last check found is kept in
+`~/.cache/qloudpulse/qloudpulse-collect-update.json` (`$XDG_CACHE_HOME`, or `%LOCALAPPDATA%\qloudpulse` on Windows). A machine that cannot reach GitHub waits at most three
 seconds once a day, and nothing is said.
 
 The [build without the upload](#a-build-that-cannot-contact-qloudpulse) has no `update` and never asks GitHub: the
