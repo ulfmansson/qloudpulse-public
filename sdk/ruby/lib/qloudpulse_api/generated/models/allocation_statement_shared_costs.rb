@@ -21,7 +21,7 @@ module QloudpulseApi
         # The name property
         attr_accessor :name
 
-        # What stayed whole for want of anyone to go to: all of it, or nothing.
+        # What was not split because there was no one to give it to: all of it, or nothing.
         attr_accessor :not_split
 
         # How it is divided. More values may be added in /v1.

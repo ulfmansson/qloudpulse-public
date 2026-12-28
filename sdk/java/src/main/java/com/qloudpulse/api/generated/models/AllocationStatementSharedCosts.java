@@ -27,7 +27,7 @@ public class AllocationStatementSharedCosts implements AdditionalDataHolder, Par
      */
     private String name;
     /**
-     * What stayed whole for want of anyone to go to: all of it, or nothing.
+     * What was not split because there was no one to give it to: all of it, or nothing.
      */
     private String notSplit;
     /**
@@ -97,7 +97,7 @@ public class AllocationStatementSharedCosts implements AdditionalDataHolder, Par
         return this.name;
     }
     /**
-     * Gets the notSplit property value. What stayed whole for want of anyone to go to: all of it, or nothing.
+     * Gets the notSplit property value. What was not split because there was no one to give it to: all of it, or nothing.
      * @return a {@link String}
      */
     @jakarta.annotation.Nullable
@@ -154,7 +154,7 @@ public class AllocationStatementSharedCosts implements AdditionalDataHolder, Par
         this.name = value;
     }
     /**
-     * Sets the notSplit property value. What stayed whole for want of anyone to go to: all of it, or nothing.
+     * Sets the notSplit property value. What was not split because there was no one to give it to: all of it, or nothing.
      * @param value Value to set for the notSplit property.
      */
     public void setNotSplit(@jakarta.annotation.Nullable final String value) {

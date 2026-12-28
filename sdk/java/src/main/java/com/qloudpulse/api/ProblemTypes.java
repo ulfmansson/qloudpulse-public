@@ -12,13 +12,13 @@ import java.util.Set;
 public final class ProblemTypes {
     private ProblemTypes() {}
 
-    /** 401 Not an API key: No API key, or one that is malformed, wrong, rotated, expired or removed. Send one of your company's `qpk_` keys; an admin makes a new one under Settings, API keys. */
+    /** 401 Not an API key: No API key, or one that is malformed, wrong, replaced, expired or removed. Send one of your company's `qpk_` keys; an admin creates a new one under Settings, API keys. */
     public static final String NOT_AN_API_KEY = "https://qloudpulse.com/api-reference.html#problem-not-an-api-key";
 
     /** 429 Too many requests: Past 60 requests a minute for the key or 600 for the company. Wait the seconds `Retry-After` says. */
     public static final String RATE_LIMITED = "https://qloudpulse.com/api-reference.html#problem-rate-limited";
 
-    /** 401 Not an event source's token: No token, or one that is not one of your company's event sources or members' tokens: it may have been rotated or removed. */
+    /** 401 Not an event source's token: No token, or one that is not one of your company's event sources or members' tokens: it may have been replaced or removed. */
     public static final String NOT_A_SOURCE_TOKEN = "https://qloudpulse.com/api-reference.html#problem-not-a-source-token";
 
     /** 413 Too large: The body is over the route's limit; `detail` says what the limit is. */
@@ -42,7 +42,7 @@ public final class ProblemTypes {
     /** 429 Too many estimates: Past 60 estimates a minute from this source. Wait a minute and send again. */
     public static final String TOO_MANY_ESTIMATES = "https://qloudpulse.com/api-reference.html#problem-too-many-estimates";
 
-    /** 401 Not your token: No token, or one that is not your company's: expired, removed, or its owner left. Run `qloudpulse-stack login` or `qloudpulse-collect login` again, or make one under Your tokens. */
+    /** 401 Not your token: No token, or one that is not your company's: expired, removed, or its owner left. Run `qloudpulse-stack login` or `qloudpulse-collect login` again, or create one under Access tokens. */
     public static final String NOT_YOUR_TOKEN = "https://qloudpulse.com/api-reference.html#problem-not-your-token";
 
     /** 403 Admins only: A member's bundle that cannot be taken or kept as a request: one already waits for an admin of the company to confirm, or the bundle is encrypted. An admin confirms a request on the Offline collection page; an admin's own token, or an event source an admin made, uploads at once. */

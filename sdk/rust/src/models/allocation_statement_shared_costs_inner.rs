@@ -23,7 +23,7 @@ pub struct AllocationStatementSharedCostsInner {
     /// Everything it picked in the month.
     #[serde(rename = "amount", default, with = "::serde_with::rust::double_option", skip_serializing_if = "Option::is_none")]
     pub amount: Option<Option<String>>,
-    /// What stayed whole for want of anyone to go to: all of it, or nothing.
+    /// What was not split because there was no one to give it to: all of it, or nothing.
     #[serde(rename = "notSplit", default, with = "::serde_with::rust::double_option", skip_serializing_if = "Option::is_none")]
     pub not_split: Option<Option<String>>,
 }
