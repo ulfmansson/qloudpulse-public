@@ -165,7 +165,7 @@
             }
           },
           "401": {
-            "description": "No token, or one that is malformed, wrong, rotated or removed. The answer does not say which.",
+            "description": "No token, or one that is malformed, wrong, replaced or removed. The answer does not say which.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -406,7 +406,7 @@
             }
           },
           "401": {
-            "description": "No token, or one that is malformed, wrong, rotated or removed. The answer does not say which.",
+            "description": "No token, or one that is malformed, wrong, replaced or removed. The answer does not say which.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -2757,7 +2757,7 @@
                       "type": "https://qloudpulse.com/api-reference.html#problem-not-your-token",
                       "title": "Not your token",
                       "status": 401,
-                      "detail": "The token is not one of this company's: it may have expired, been removed, or its owner left. Run qloudpulse-collect login again, or make one under Access tokens.",
+                      "detail": "The token is not one of this company's: it may have expired, been removed, or its owner left. Run qloudpulse-collect login again, or create one under Access tokens.",
                       "instance": "/v1/collection-bundles"
                     }
                   }
@@ -2810,7 +2810,7 @@
             }
           },
           "409": {
-            "description": "This source already delivered this window; the client counts the bundle as delivered.",
+            "description": "This source already delivered this window; your collector counts the bundle as delivered.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -2889,7 +2889,7 @@
                       "type": "https://qloudpulse.com/api-reference.html#problem-bundle-refused",
                       "title": "Bundle refused",
                       "status": 422,
-                      "detail": "An account belongs to one source: 444455556666 belongs to source main, not dc-stockholm. Change the source on the AWS accounts page (https://app.qloudpulse.com/account/aws?company=acme-k3v9q2), or the accounts in this client's config.",
+                      "detail": "An account belongs to one source: 444455556666 belongs to source main, not dc-stockholm. Change the source on the AWS accounts page (https://app.qloudpulse.com/account/aws?company=acme-k3v9q2), or the accounts in this collector's config.",
                       "instance": "/v1/collection-bundles"
                     }
                   },
@@ -2999,7 +2999,7 @@
                   "sourceId": {
                     "type": "string",
                     "pattern": "^[A-Za-z0-9_-]{1,64}$",
-                    "description": "The `source_id` of the client's config."
+                    "description": "The `source_id` of your collector's config."
                   },
                   "step": {
                     "type": "string",
@@ -3014,7 +3014,7 @@
               },
               "examples": {
                 "connected": {
-                  "summary": "The client holds a token",
+                  "summary": "Your collector holds a token",
                   "value": {
                     "provider": "aws",
                     "sourceId": "main",
@@ -3075,7 +3075,7 @@
                       "type": "https://qloudpulse.com/api-reference.html#problem-not-your-token",
                       "title": "Not your token",
                       "status": 401,
-                      "detail": "The token is not one of this company's: it may have expired, been removed, or its owner left. Run qloudpulse-collect login again, or make one under Access tokens.",
+                      "detail": "The token is not one of this company's: it may have expired, been removed, or its owner left. Run qloudpulse-collect login again, or create one under Access tokens.",
                       "instance": "/v1/collect-setup-progress"
                     }
                   }
@@ -3209,14 +3209,14 @@
                   "sourceId": {
                     "type": "string",
                     "pattern": "^[A-Za-z0-9_-]{1,64}$",
-                    "description": "The `source_id` of the client's config."
+                    "description": "The `source_id` of your collector's config."
                   },
                   "runsAs": {
                     "type": [
                       "string",
                       "null"
                     ],
-                    "description": "The ARN of the IAM role the client's own credentials belong to, with its path, or `arn:aws:iam::<account>:root` for any other identity. Never a session or a user."
+                    "description": "The ARN of the IAM role your collector's own credentials belong to, with its path, or `arn:aws:iam::<account>:root` for any other identity. Never a session or a user."
                   },
                   "problems": {
                     "type": "array",
@@ -3230,7 +3230,7 @@
                       "properties": {
                         "kind": {
                           "type": "string",
-                          "description": "`credentials`: the client's own credentials are missing or expired. `assume_role`: it could not assume `role`. `permission`: `action` was refused.",
+                          "description": "`credentials`: your collector's own credentials are missing or expired. `assume_role`: it could not assume `role`. `permission`: `action` was refused.",
                           "x-extensible-enum": [
                             "credentials",
                             "assume_role",
@@ -3261,7 +3261,7 @@
                             "string",
                             "null"
                           ],
-                          "description": "The role's ARN. Required for `assume_role`; left out of `permission` where the client reads with its own credentials."
+                          "description": "The role's ARN. Required for `assume_role`; left out of `permission` where your collector reads with its own credentials."
                         },
                         "action": {
                           "type": [
@@ -3309,7 +3309,7 @@
                   "properties": {
                     "url": {
                       "type": "string",
-                      "description": "The page that shows what to change, for the client to print."
+                      "description": "The page that shows what to change, for your collector to print."
                     }
                   }
                 },
@@ -3370,7 +3370,7 @@
                       "type": "https://qloudpulse.com/api-reference.html#problem-not-your-token",
                       "title": "Not your token",
                       "status": 401,
-                      "detail": "The token is not one of this company's: it may have expired, been removed, or its owner left. Run qloudpulse-collect login again, or make one under Access tokens.",
+                      "detail": "The token is not one of this company's: it may have expired, been removed, or its owner left. Run qloudpulse-collect login again, or create one under Access tokens.",
                       "instance": "/v1/collect-source-access"
                     }
                   }
@@ -3503,7 +3503,7 @@
                   "sourceId": {
                     "type": "string",
                     "pattern": "^[A-Za-z0-9_-]{1,64}$",
-                    "description": "The `source_id` of the client's config."
+                    "description": "The `source_id` of your collector's config."
                   },
                   "nextRun": {
                     "type": [
@@ -3511,7 +3511,7 @@
                       "null"
                     ],
                     "format": "date-time",
-                    "description": "When the client's next run is due to start, in UTC, such as `2026-12-23T11:05:00Z`. Null, or left out, when it schedules no run itself: a single run. Not more than a day back or 367 days ahead."
+                    "description": "When your collector's next run is due to start, in UTC, such as `2026-12-23T11:05:00Z`. Null, or left out, when it schedules no run itself: a single run. Not more than a day back or 367 days ahead."
                   },
                   "everyHours": {
                     "type": [
@@ -3520,7 +3520,7 @@
                     ],
                     "minimum": 1,
                     "maximum": 8760,
-                    "description": "How often the client's own loop runs, in whole hours. Null, or left out, without a `nextRun`."
+                    "description": "How often your collector's own loop runs, in whole hours. Null, or left out, without a `nextRun`."
                   }
                 }
               },
@@ -3597,7 +3597,7 @@
                       "type": "https://qloudpulse.com/api-reference.html#problem-not-your-token",
                       "title": "Not your token",
                       "status": 401,
-                      "detail": "The token is not one of this company's: it may have expired, been removed, or its owner left. Run qloudpulse-collect login again, or make one under Access tokens.",
+                      "detail": "The token is not one of this company's: it may have expired, been removed, or its owner left. Run qloudpulse-collect login again, or create one under Access tokens.",
                       "instance": "/v1/collect-source-schedule"
                     }
                   }
@@ -3700,7 +3700,7 @@
       "post": {
         "operationId": "syncCollectSourceSetup",
         "summary": "Keep a source's AWS setup in sync",
-        "description": "qloudpulse-collect sends what its config says of the source's AWS setup, and the answer is what the config is to say, so that it and the AWS accounts page always say the same. The client syncs as it starts, before each run and when someone saves in its UI. It tries each role among `changes`, writes those it can assume into its config, and syncs once more, naming in `refused` the roles it could not.\n\n**The config wins.** A setting the config changed since the last sync is saved on the AWS accounts page. Where an admin had changed the same setting there, `replaced` says which value was overwritten. A setting changed on the page alone is in `changes` until the config holds it.\n\nThe accounts of an organization the config leaves out are kept in sync the same way, in fields of their own: a client that sends `file.exclude` is answered with `exclude`, the accounts to put in and to take out. A client that leaves the field out is told nothing of them: `setup`, `changes` and `replaced` never say that an account is left out.\n\nThe body holds account ids, role names and role ARNs: never what the client hides, where its bundles go, or anything collected, and the answer cannot change those. A client set to pseudonymize account ids does not sync. Taken with an event source's `qpev_` token, or the own token of someone whose role keeps your company's connections; a token made from a setup code syncs its own source only. The body is read up to 512 KiB, and a token may sync 30 times a minute. A client that gets any refusal here collects as its config says.",
+        "description": "qloudpulse-collect sends what its config says of the source's AWS setup, and the answer is what the config is to say, so that it and the AWS accounts page always say the same. Your collector syncs as it starts, before each run and when someone saves in its UI. It tries each role among `changes`, writes those it can assume into its config, and syncs once more, naming in `refused` the roles it could not.\n\n**The config wins.** A setting the config changed since the last sync is saved on the AWS accounts page. Where an admin had changed the same setting there, `replaced` says which value was overwritten. A setting changed on the page alone is in `changes` until the config holds it.\n\nThe accounts of an organization the config leaves out are kept in sync the same way, in fields of their own: a collector that sends `file.exclude` is answered with `exclude`, the accounts to put in and to take out. A collector that leaves the field out is told nothing of them: `setup`, `changes` and `replaced` never say that an account is left out.\n\nThe body holds account ids, role names and role ARNs: never what your collector hides, where its bundles go, or anything collected, and the answer cannot change those. A collector set to pseudonymize account ids does not sync. Taken with an event source's `qpev_` token, or the own token of someone whose role keeps your company's connections; a token made from a setup code syncs its own source only. The body is read up to 512 KiB, and a token may sync 30 times a minute. A collector that gets any refusal here collects as its config says.",
         "tags": [
           "Offline collection"
         ],
@@ -3731,7 +3731,7 @@
                   "sourceId": {
                     "type": "string",
                     "pattern": "^[A-Za-z0-9_-]{1,64}$",
-                    "description": "The `source_id` of the client's config."
+                    "description": "The `source_id` of your collector's config."
                   },
                   "file": {
                     "type": "object",
@@ -3793,7 +3793,7 @@
                           "string",
                           "null"
                         ],
-                        "description": "The role the bill is read through, in the payer account: `[cur] role_arn`. Null for the role that account is read through."
+                        "description": "The role the bill is read through, in the management account (payer): `[cur] role_arn`. Null for the role that account is read through."
                       },
                       "exclude": {
                         "type": [
@@ -3812,12 +3812,12 @@
                   "canWrite": {
                     "type": "boolean",
                     "default": true,
-                    "description": "Whether the client can change its config: false where it is mounted read-only, say. The AWS accounts page then says what to change by hand."
+                    "description": "Whether your collector can change its config: false where it is mounted read-only, say. The AWS accounts page then says what to change by hand."
                   },
                   "refused": {
                     "type": "array",
                     "maxItems": 1000,
-                    "description": "The roles of the last answer the client could not assume, so that its config keeps the ones it had.",
+                    "description": "The roles of the last answer your collector could not assume, so that its config keeps the ones it had.",
                     "items": {
                       "type": "object",
                       "required": [
@@ -3942,7 +3942,7 @@
                             "string",
                             "null"
                           ],
-                          "description": "The role the bill is read through, in the payer account: `[cur] role_arn`. Null for the role that account is read through."
+                          "description": "The role the bill is read through, in the management account (payer): `[cur] role_arn`. Null for the role that account is read through."
                         }
                       }
                     },
@@ -3989,7 +3989,7 @@
                     },
                     "exclude": {
                       "type": "object",
-                      "description": "What to change in the accounts the config leaves out, `[organization] exclude`; both lists are empty when the two agree. Only for a client that sent `file.exclude`. An account given back to the source can be in `remove` here and in `changes` as `account:<id>`: a client that cannot assume that role leaves the account where it is. The payer account is never in `add`, as its bill may stop with it.",
+                      "description": "What to change in the accounts the config leaves out, `[organization] exclude`; both lists are empty when the two agree. Only for a collector that sent `file.exclude`. An account given back to the source can be in `remove` here and in `changes` as `account:<id>`: a collector that cannot assume that role leaves the account where it is. The management account (payer) is never in `add`, as its bill may stop with it.",
                       "required": [
                         "add",
                         "remove"
@@ -4099,7 +4099,7 @@
                       "type": "https://qloudpulse.com/api-reference.html#problem-not-your-token",
                       "title": "Not your token",
                       "status": 401,
-                      "detail": "The token is not one of this company's: it may have expired, been removed, or its owner left. Run qloudpulse-collect login again, or make one under Access tokens.",
+                      "detail": "The token is not one of this company's: it may have expired, been removed, or its owner left. Run qloudpulse-collect login again, or create one under Access tokens.",
                       "instance": "/v1/collect-source-setup"
                     }
                   }
@@ -4196,7 +4196,7 @@
             }
           },
           "502": {
-            "description": "The setup could not be synced just now. The client collects as its config says.",
+            "description": "The setup could not be synced just now. Your collector collects as its config says.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -4209,7 +4209,7 @@
                       "type": "https://qloudpulse.com/api-reference.html#problem-not-handed-on",
                       "title": "Try again",
                       "status": 502,
-                      "detail": "The setup could not be synced just now. The client collects as its config says.",
+                      "detail": "The setup could not be synced just now. Your collector collects as its config says.",
                       "instance": "/v1/collect-source-setup"
                     }
                   }
@@ -4242,7 +4242,7 @@
               "type": "string",
               "pattern": "^[A-Za-z0-9_-]{1,64}$"
             },
-            "description": "The `source_id` of the client's config.",
+            "description": "The `source_id` of your collector's config.",
             "example": "main"
           }
         ],
@@ -4296,7 +4296,7 @@
                       "type": "https://qloudpulse.com/api-reference.html#problem-invalid-request",
                       "title": "Invalid request",
                       "status": 400,
-                      "detail": "The source id is the source_id of this client's config: 1 to 64 letters, digits, - and _.",
+                      "detail": "The source id is the source_id of your collector's config: 1 to 64 letters, digits, - and _.",
                       "instance": "/v1/collection-sources/main"
                     }
                   }
@@ -4328,7 +4328,7 @@
                       "type": "https://qloudpulse.com/api-reference.html#problem-not-your-token",
                       "title": "Not your token",
                       "status": 401,
-                      "detail": "The token is not one of this company's: it may have expired, been removed, or its owner left. Run qloudpulse-collect login again, or make one under Access tokens.",
+                      "detail": "The token is not one of this company's: it may have expired, been removed, or its owner left. Run qloudpulse-collect login again, or create one under Access tokens.",
                       "instance": "/v1/collection-sources/main"
                     }
                   }
@@ -4416,7 +4416,7 @@
                       "type": "https://qloudpulse.com/api-reference.html#problem-not-handed-on",
                       "title": "Try again",
                       "status": 502,
-                      "detail": "The source's accounts could not be read just now. The client collects as its config says.",
+                      "detail": "The source's accounts could not be read just now. Your collector collects as its config says.",
                       "instance": "/v1/collection-sources/main"
                     }
                   }
@@ -4453,13 +4453,13 @@
         "type": "http",
         "scheme": "bearer",
         "bearerFormat": "qpev_<company>.<token id>.<secret>",
-        "description": "An event source's token, made and rotated by an admin under Data > Connections > Events and shown once, or a member's own token, made under Access tokens or by `qloudpulse-stack login`. Sent as `Authorization: Bearer qpev_...`. It writes events, estimates and, an admin's, offline collection bundles, and reads nothing but the account ids, names and roles a qloudpulse-collect source reads, so a pipeline's token that leaks cannot read your costs. An event source's token can change which accounts and roles such a source reads: keep it as you keep the source's config."
+        "description": "An event source's token, created and replaced by an admin under Data > Connections > Events and shown once, or a member's own token, created under Access tokens or by `qloudpulse-stack login`. Sent as `Authorization: Bearer qpev_...`. It writes events, estimates and, an admin's, offline collection bundles, and reads nothing but the account ids, names and roles a qloudpulse-collect source reads, so a pipeline's token that leaks cannot read your costs. An event source's token can change which accounts and roles such a source reads: keep it as you keep the source's config."
       },
       "apiKey": {
         "type": "http",
         "scheme": "bearer",
         "bearerFormat": "qpk_<company>.<key id>.<secret>",
-        "description": "An API key, made and rotated by an admin under Settings > API keys and shown once. Sent as `Authorization: Bearer qpk_...`. It reads everything your company has or, made for one group, only what that group grants, as a member in that group sees it; it writes nothing, and expires within a year. At most 60 requests a minute per key and 600 per company."
+        "description": "An API key, created and replaced by an admin under Settings > API keys and shown once. Sent as `Authorization: Bearer qpk_...`. It reads everything your company has or, made for one group, only what that group grants, as a member in that group sees it; it writes nothing, and expires within a year. At most 60 requests a minute per key and 600 per company."
       }
     },
     "schemas": {
@@ -6264,7 +6264,7 @@
         }
       },
       "WrongToken": {
-        "description": "No API key, or one that is malformed, wrong, rotated, expired or removed. The answer does not say which.",
+        "description": "No API key, or one that is malformed, wrong, replaced, expired or removed. The answer does not say which.",
         "content": {
           "application/problem+json": {
             "schema": {
@@ -6299,7 +6299,7 @@
                   "type": "https://qloudpulse.com/api-reference.html#problem-whole-company-only",
                   "title": "Whole company only",
                   "status": 403,
-                  "detail": "This key reads one group's data, and this holds the whole company's. Use a key that reads everything, which an admin makes under Settings, API keys.",
+                  "detail": "This key reads one group's data, and this holds the whole company's. Use a key that reads everything, which an admin creates under Settings, API keys.",
                   "instance": "/v1/exports"
                 }
               }
@@ -6368,7 +6368,7 @@
         "type": "https://qloudpulse.com/api-reference.html#problem-not-an-api-key",
         "status": 401,
         "title": "Not an API key",
-        "description": "No API key, or one that is malformed, wrong, rotated, expired or removed. Send one of your company's `qpk_` keys; an admin makes a new one under Settings, API keys."
+        "description": "No API key, or one that is malformed, wrong, replaced, expired or removed. Send one of your company's `qpk_` keys; an admin creates a new one under Settings, API keys."
       },
       "rate-limited": {
         "type": "https://qloudpulse.com/api-reference.html#problem-rate-limited",
@@ -6380,7 +6380,7 @@
         "type": "https://qloudpulse.com/api-reference.html#problem-not-a-source-token",
         "status": 401,
         "title": "Not an event source's token",
-        "description": "No token, or one that is not one of your company's event sources or members' tokens: it may have been rotated or removed."
+        "description": "No token, or one that is not one of your company's event sources or members' tokens: it may have been replaced or removed."
       },
       "too-large": {
         "type": "https://qloudpulse.com/api-reference.html#problem-too-large",
@@ -6428,7 +6428,7 @@
         "type": "https://qloudpulse.com/api-reference.html#problem-not-your-token",
         "status": 401,
         "title": "Not your token",
-        "description": "No token, or one that is not your company's: expired, removed, or its owner left. Run `qloudpulse-stack login` or `qloudpulse-collect login` again, or make one under Access tokens."
+        "description": "No token, or one that is not your company's: expired, removed, or its owner left. Run `qloudpulse-stack login` or `qloudpulse-collect login` again, or create one under Access tokens."
       },
       "admins-only": {
         "type": "https://qloudpulse.com/api-reference.html#problem-admins-only",
