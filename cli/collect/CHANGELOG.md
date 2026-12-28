@@ -25,6 +25,8 @@ whose section has no date, or while Unreleased still has lines.
   the client shares with the qloudpulse CLI. How a token is stored and read does not change.
 - `login`, `logout --help` and the starter config call the page with your own tokens **Access tokens**, as qloudpulse
   does now (it was Your tokens). The link `login` prints is the same.
+- The local UI sends you to **Uploads** on qloudpulse's **Offline collection** page to follow a bundle.
+  These are qloudpulse's names now (the UI said Bundles arrived). The links are the same.
 
 ## [0.5.0] - 2026-12-26
 

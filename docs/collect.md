@@ -823,8 +823,9 @@ qloudpulse-collect run --ui
   what [`qloudpulse-collect check`](#check-access-before-a-run) prints.
 - **Bundles**: every bundle, which target has it, its manifest checked against its files, and every record as it
   left. **Run history**: each bundle's window, failures and deliveries, and under `run --ui` each cycle of the
-  process, the one at its start included. Once qloudpulse has a bundle, its `qloudpulse ✓` links to **Bundles
-  arrived** on qloudpulse (`/account/aws#aws-offline`), which shows each upload by reference and what became of it.
+  process, the one at its start included. Once qloudpulse has a bundle, its `qloudpulse ✓` links to the
+  **Offline collection** page on qloudpulse (`/account/aws#aws-offline`), which lists each upload under
+  **Uploads**, by reference, with what became of it.
   The link opens in a new tab; the UI itself still loads nothing from qloudpulse. A bundle deleted once delivered
   stays on both pages, under **Delivered and deleted** on Bundles: before deleting it the client writes its window,
   record and account counts, targets and what each answered (qloudpulse: the reference) to

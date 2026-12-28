@@ -900,7 +900,7 @@ mod tests {
             let page = body(call(app.clone(), get(path, "127.0.0.1:7781", Some(&s.token))));
             let links = outside_links(&page);
             // The header's two come first: the app and its collectors page. A page may add its own after them,
-            // as /bundles does with Bundles arrived.
+            // as /bundles does with Offline collection.
             assert!(links.len() >= 2, "{path}: the app and its collectors page: {links:?}");
             assert!(links[0].contains(r#"href="https://app.qloudpulse.com""#), "{links:?}");
             assert!(
@@ -1231,6 +1231,11 @@ mod tests {
                 cfg!(feature = "upload"),
                 "{path}: qloudpulse has it, so its page follows it: {p}"
             );
+            assert_eq!(
+                p.contains(r#"title="Offline collection on qloudpulse">qloudpulse ↗</a>"#),
+                cfg!(feature = "upload"),
+                "{path}: {p}"
+            );
         }
         let gone = page(&format!("/bundles/{name}"));
         assert!(
@@ -1446,13 +1451,37 @@ mod tests {
             assert!(html.contains("qloudpulse ✓ ↗</a>"), "{uri}: {html}");
             assert!(html.contains(r#"<span class="dv bad">qloudpulse ✗"#), "{uri}: {html}");
         }
-        let html = page(&text(call(app, get("/bundles", "127.0.0.1:7781", Some(&s.token)))));
-        assert!(
-            html.contains(
-                r#"<a href="PAGE" target="_blank" rel="noopener noreferrer">Bundles arrived on qloudpulse ↗</a>"#
-            ),
-            "{html}"
-        );
+        // The bundle's own page says so too, for one that can be read.
+        let now = at("2026-11-27T04:05:00Z");
+        let snapshot = crate::snapshot::Snapshot {
+            dir: dir.join("raw"),
+            meta: crate::snapshot::SnapshotMeta {
+                tool_version: "test".into(),
+                call_plan_version: "test".into(),
+                window: crate::window::Window::last_full_hour(now),
+                collected_at: now,
+                outcome: Default::default(),
+            },
+            records: vec![],
+        };
+        let config = crate::config::Config::load(&s.config_path).unwrap().0;
+        let pseudonyms = crate::pseudonym::Pseudonymizer::new(vec![3; 32], false);
+        let packed = crate::bundle::pack(&config, b"", &pseudonyms, &snapshot, false).unwrap();
+        let name = packed.file_name().unwrap().to_str().unwrap();
+        std::fs::write(
+            bundles.join(".delivered.json"),
+            format!(r#"{{"{name}":["qloudpulse"]}}"#),
+        )
+        .unwrap();
+        for uri in ["/bundles", &format!("/bundles/{name}")] {
+            let html = page(&text(call(app.clone(), get(uri, "127.0.0.1:7781", Some(&s.token)))));
+            assert!(
+                html.contains(
+                    r#"under <b>Uploads</b> on the page <a href="PAGE" target="_blank" rel="noopener noreferrer">Offline collection on qloudpulse ↗</a>"#
+                ),
+                "{uri}: {html}"
+            );
+        }
     }
 
     /// A page of the UI over the starter config with `extra` after it, signed in as `sign_in` says.

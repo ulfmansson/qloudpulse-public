@@ -195,9 +195,9 @@ pub fn signed_in_with(env: Option<String>, kept: impl FnOnce() -> Option<credent
     }
 }
 
-/// The page of the qloudpulse behind `endpoint` that follows each uploaded bundle: Settings, AWS, Offline collection,
-/// whose "Bundles arrived" lists the latest uploads by reference with what became of them (checked, replayed,
-/// refused). `https://app.qloudpulse.com/account/aws#aws-offline` for hosted qloudpulse.
+/// The page of the qloudpulse behind `endpoint` that follows each uploaded bundle: Offline collection, whose
+/// "Uploads" lists the latest ones by reference with what became of them (checked, replayed, refused).
+/// `https://app.qloudpulse.com/account/aws#aws-offline` for hosted qloudpulse.
 pub const PROGRESS_PAGE: &str = "/account/aws#aws-offline";
 
 pub fn progress_page(endpoint: &str) -> Result<String> {
