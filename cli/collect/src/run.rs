@@ -255,8 +255,11 @@ impl Client {
         self.set_missing(Missing::default());
         let mut access = Access::default();
         let read = self.read(&caller, now, daily, &mut access);
+        let left_out = caller.take_left_out();
         let records = caller.into_records();
-        access.refused_calls(&records, CallPlan::embedded());
+        for made in [&records, &left_out] {
+            access.refused_calls(made, CallPlan::embedded());
+        }
         access.finished = read.is_ok();
         access.unknown |= read.is_err();
         if let Ok(mut last) = self.access.lock() {

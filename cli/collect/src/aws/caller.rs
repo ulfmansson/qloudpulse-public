@@ -51,6 +51,17 @@ pub struct FailedCall {
     pub code: Option<String>,
 }
 
+/// What [`Caller::call_inner`] keeps of a call.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Keep {
+    /// Every page, an error too; a repeat is answered from memory.
+    Every,
+    /// The latest answer to each request.
+    Latest,
+    /// Every page, or none when one of them fails.
+    Whole,
+}
+
 /// Throttling and server errors are retried this many times before the last answer is recorded.
 const ATTEMPTS: u32 = 6;
 
@@ -72,6 +83,7 @@ pub struct Caller<'a> {
     transport: &'a dyn Transport,
     options: Vec<String>,
     records: Mutex<Vec<Record>>,
+    left_out: Mutex<Vec<Record>>,
     memo: Mutex<HashMap<String, std::result::Result<Vec<Body>, AwsError>>>,
     failed: Mutex<Vec<FailedCall>>,
     /// Waits between retries; tests set it to zero.
@@ -90,6 +102,7 @@ impl<'a> Caller<'a> {
             transport,
             options,
             records: Mutex::new(Vec::new()),
+            left_out: Mutex::new(Vec::new()),
             memo: Mutex::new(HashMap::new()),
             failed: Mutex::new(Vec::new()),
             backoff: Duration::from_millis(500),
@@ -118,6 +131,12 @@ impl<'a> Caller<'a> {
             .collect()
     }
 
+    /// Takes what [`Caller::call_whole`] left out of the records: the pages of each call AWS answered with an error,
+    /// that answer last. For what the role lacks ([`crate::access`]), never for a bundle.
+    pub fn take_left_out(&self) -> Vec<Record> {
+        std::mem::take(&mut *self.left_out.lock().expect("records left out"))
+    }
+
     pub fn into_records(self) -> Vec<Record> {
         self.records
             .into_inner()
@@ -135,7 +154,7 @@ impl<'a> Caller<'a> {
         operation: &str,
         params: Value,
     ) -> Result<Vec<Body>> {
-        self.call_inner(collector, account, region, service, operation, params, true)
+        self.call_inner(collector, account, region, service, operation, params, Keep::Every)
     }
 
     /// Like [`Caller::call`], for a request repeated until its answer changes (Athena's GetQueryExecution): never
@@ -149,7 +168,22 @@ impl<'a> Caller<'a> {
         operation: &str,
         params: Value,
     ) -> Result<Vec<Body>> {
-        self.call_inner(collector, account, region, service, operation, params, false)
+        self.call_inner(collector, account, region, service, operation, params, Keep::Latest)
+    }
+
+    /// Like [`Caller::call`], for a call a replay can do without: when any page fails, none is recorded. A replay
+    /// would take the error, or the pages before it, for the answer, where a call that is not there has it ask for
+    /// less. The failure is noted and returned as any other.
+    pub fn call_whole(
+        &self,
+        collector: &str,
+        account: &Account,
+        region: &str,
+        service: &str,
+        operation: &str,
+        params: Value,
+    ) -> Result<Vec<Body>> {
+        self.call_inner(collector, account, region, service, operation, params, Keep::Whole)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -161,8 +195,9 @@ impl<'a> Caller<'a> {
         service: &str,
         operation: &str,
         params: Value,
-        memo: bool,
+        keep: Keep,
     ) -> Result<Vec<Body>> {
+        let memo = keep != Keep::Latest;
         let (svc, op) = self.plan.operation(service, operation)?;
         if let Some(option) = &op.option
             && !self.options.contains(option)
@@ -186,6 +221,8 @@ impl<'a> Caller<'a> {
             });
         };
         let mut pages = Vec::new();
+        // The pages of a `Keep::Whole` call, until it is known whether they are all there.
+        let mut held = Vec::new();
         let mut request = first;
         let mut page = 1;
         let answer = loop {
@@ -199,17 +236,7 @@ impl<'a> Caller<'a> {
                 Some(_) => without_credentials(&text, &body, &credentials),
                 None => text.into_owned(),
             };
-            let mut records = self.records.lock().expect("records");
-            if !memo {
-                records.retain(|r| {
-                    !(r.account == account.id
-                        && r.region == region
-                        && r.service == service
-                        && r.operation == operation
-                        && r.request == request)
-                });
-            }
-            records.push(Record {
+            let record = Record {
                 collector: collector.to_string(),
                 account: account.id.clone(),
                 region: region.to_string(),
@@ -223,8 +250,22 @@ impl<'a> Caller<'a> {
                     body: recorded,
                 },
                 error_code: error.as_ref().map(|e| e.code.clone()),
-            });
-            drop(records);
+            };
+            if keep == Keep::Whole {
+                held.push(record);
+            } else {
+                let mut records = self.records.lock().expect("records");
+                if keep == Keep::Latest {
+                    records.retain(|r| {
+                        !(r.account == account.id
+                            && r.region == region
+                            && r.service == service
+                            && r.operation == operation
+                            && r.request == request)
+                    });
+                }
+                records.push(record);
+            }
             if let Some(error) = error {
                 note_failed(Some(&error.code));
                 break Err(error);
@@ -239,6 +280,8 @@ impl<'a> Caller<'a> {
                 _ => break Ok(pages),
             }
         };
+        let to = if answer.is_ok() { &self.records } else { &self.left_out };
+        to.lock().expect("records").append(&mut held);
         if memo {
             self.memo.lock().expect("memo").insert(key, answer.clone());
         }

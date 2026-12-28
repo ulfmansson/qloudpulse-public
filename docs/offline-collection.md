@@ -69,7 +69,7 @@ AWS only, mirroring these collectors:
 
 | Collector | Client does | Bundle part |
 |---|---|---|
-| cost (hourly) | Live inventory `Describe*`/`List*` calls in every configured account and region | hourly |
+| cost (hourly) | Live inventory `Describe*`/`List*` calls in every configured account and region; EC2 instances in every state, beside the running ones | hourly |
 | CUR (daily) | Runs the same aggregation SQL as the collector, embedded in the binary, in the customer's Athena over CUR 2.0. Ships **query results only**, never raw CUR files | daily |
 | infra (daily) | Network, tags, config for the resources the **same run's** CUR results named in the last 7 days | daily |
 | forecast (daily, **opt-in**) | Cost Explorer `GetCostAndUsage`/`GetCostForecast`. AWS bills $0.01 per request, so off by default | daily |
@@ -107,7 +107,9 @@ Without our database the client plans its own calls:
   matches its recording on account, region, service, operation, its parameters other than paging ones (`NextToken`,
   `Marker`, `MaxResults`, …) and the page number.
 - **Errors are recorded too.** `AccessDenied`, or a throttle that never cleared, is replayed as the same error, so
-  collectors degrade exactly as they do live.
+  collectors degrade exactly as they do live. The one exception is what is asked for EC2 instances in every state: a call
+  of it that fails on any page is left out whole and named in the manifest's `failures`, so the replay falls back to the
+  running instances, which are recorded beside it.
 - Redaction works on the parsed body and writes it back in the same format. Checksum headers such as DynamoDB's
   `x-amz-crc32` are not recorded, since a redacted body would fail them.
 - `manifest.json`: tool version, `schema_version` (semver), `call_plan_version`, `source_id`, collection window, the

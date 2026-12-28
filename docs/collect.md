@@ -545,6 +545,10 @@ qloudpulse shows when `run` runs next, and a `run --once` as a single run with n
   second bundle of an hour is not taken when nothing changed, nor when the first one holds the daily part.
 - **On a laptop that sleeps**, a cycle that came due meanwhile starts within a minute after it wakes. It collects the
   last full hour before that; the hours slept through are not made up for.
+- **EC2 instances are read in every state**, so one that started and stopped between two runs is in the bundle too, for
+  as long as AWS lists it, which is about an hour after it was terminated. The running ones are also read on their own,
+  for a qloudpulse that asks for those alone. Your tag and field rules apply to both. When a call for every state fails,
+  nothing of its answer is in the bundle, so qloudpulse goes by the running ones that hour, and `failures` names it.
 - **The bill and what goes with it are read once a day**, also when the machine slept at that hour: see
   [The daily part](#the-daily-part).
 - **Accounts and regions are read side by side.** `[run] parallel` (default 8, at most 64) pairs of an account and a
