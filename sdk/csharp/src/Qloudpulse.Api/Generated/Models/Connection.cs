@@ -34,7 +34,7 @@ namespace Qloudpulse.Api.Generated.Models
 #else
         public string Problem { get; set; }
 #endif
-        /// <summary>The provider&apos;s key: `aws`, `kubernetes`, `azure`, `google`, `digitalocean`, `datadog` and the rest, as the connection&apos;s own page names it.</summary>
+        /// <summary>The provider&apos;s key: `aws`, `kubernetes`, `azure`, `google`, `digitalocean`, `datadog`, `anthropic` and the rest, as the connection&apos;s own page names it.</summary>
 #if NETSTANDARD2_1_OR_GREATER || NETCOREAPP3_1_OR_GREATER
 #nullable enable
         public string? Provider { get; set; }

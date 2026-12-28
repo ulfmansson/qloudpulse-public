@@ -20,7 +20,7 @@ pub struct CostRow {
     /// Present when grouped by it: the row's value, or null where the bill names none.
     #[serde(rename = "ProviderName", default, with = "::serde_with::rust::double_option", skip_serializing_if = "Option::is_none")]
     pub provider_name: Option<Option<String>>,
-    /// Present when grouped by `ProviderName`: the provider's key in the catalogue, as `/v1/connections` gives it (`aws`, `azure`, `google`, `digitalocean`, `datadog`), for a `ProviderName` the bill holds: `AWS` and `Amazon Web Services` are `aws`, `Microsoft` and `Azure` are `azure`, `Google Cloud` is `google`, `DigitalOcean` is `digitalocean`, `Datadog` is `datadog`. Null for a cloud the catalogue does not connect, such as one only an uploaded FOCUS file holds. A key added later is a new value, so read one you do not know as no key.
+    /// Present when grouped by `ProviderName`: the provider's key in the catalogue, as `/v1/connections` gives it (`aws`, `azure`, `google`, `digitalocean`, `datadog`, `anthropic`), for a `ProviderName` the bill holds: `AWS` and `Amazon Web Services` are `aws`, `Microsoft` and `Azure` are `azure`, `Google Cloud` is `google`, `DigitalOcean` is `digitalocean`, `Datadog` is `datadog`, `Anthropic` is `anthropic`. Null for a cloud the catalogue does not connect, such as one only an uploaded FOCUS file holds. A key added later is a new value, so read one you do not know as no key.
     #[serde(rename = "provider", default, with = "::serde_with::rust::double_option", skip_serializing_if = "Option::is_none")]
     pub provider: Option<Option<String>>,
     /// Present when grouped by it: the row's value, or null where the bill names none.

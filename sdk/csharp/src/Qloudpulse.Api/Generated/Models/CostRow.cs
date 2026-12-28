@@ -55,7 +55,7 @@ namespace Qloudpulse.Api.Generated.Models
 #else
         public string Period { get; set; }
 #endif
-        /// <summary>Present when grouped by `ProviderName`: the provider&apos;s key in the catalogue, as `/v1/connections` gives it (`aws`, `azure`, `google`, `digitalocean`, `datadog`), for a `ProviderName` the bill holds: `AWS` and `Amazon Web Services` are `aws`, `Microsoft` and `Azure` are `azure`, `Google Cloud` is `google`, `DigitalOcean` is `digitalocean`, `Datadog` is `datadog`. Null for a cloud the catalogue does not connect, such as one only an uploaded FOCUS file holds. A key added later is a new value, so read one you do not know as no key.</summary>
+        /// <summary>Present when grouped by `ProviderName`: the provider&apos;s key in the catalogue, as `/v1/connections` gives it (`aws`, `azure`, `google`, `digitalocean`, `datadog`, `anthropic`), for a `ProviderName` the bill holds: `AWS` and `Amazon Web Services` are `aws`, `Microsoft` and `Azure` are `azure`, `Google Cloud` is `google`, `DigitalOcean` is `digitalocean`, `Datadog` is `datadog`, `Anthropic` is `anthropic`. Null for a cloud the catalogue does not connect, such as one only an uploaded FOCUS file holds. A key added later is a new value, so read one you do not know as no key.</summary>
 #if NETSTANDARD2_1_OR_GREATER || NETCOREAPP3_1_OR_GREATER
 #nullable enable
         public string? Provider { get; set; }

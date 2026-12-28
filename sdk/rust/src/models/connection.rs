@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Default, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Connection {
-    /// The provider's key: `aws`, `kubernetes`, `azure`, `google`, `digitalocean`, `datadog` and the rest, as the connection's own page names it.
+    /// The provider's key: `aws`, `kubernetes`, `azure`, `google`, `digitalocean`, `datadog`, `anthropic` and the rest, as the connection's own page names it.
     #[serde(rename = "provider")]
     pub provider: String,
     /// What the connection's own page knows it by: an AWS account id, a cluster's name, a connection's id. Its address is `/v1/connections/{provider}/{ref}`.

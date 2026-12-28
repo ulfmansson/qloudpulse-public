@@ -177,7 +177,7 @@ export interface Connection extends AdditionalDataHolder, Parsable {
      */
     problem?: string | null;
     /**
-     * The provider's key: `aws`, `kubernetes`, `azure`, `google`, `digitalocean`, `datadog` and the rest, as the connection's own page names it.
+     * The provider's key: `aws`, `kubernetes`, `azure`, `google`, `digitalocean`, `datadog`, `anthropic` and the rest, as the connection's own page names it.
      */
     provider?: string | null;
     /**
@@ -297,7 +297,7 @@ export interface CostRow extends AdditionalDataHolder, Parsable {
      */
     period?: string | null;
     /**
-     * Present when grouped by `ProviderName`: the provider's key in the catalogue, as `/v1/connections` gives it (`aws`, `azure`, `google`, `digitalocean`, `datadog`), for a `ProviderName` the bill holds: `AWS` and `Amazon Web Services` are `aws`, `Microsoft` and `Azure` are `azure`, `Google Cloud` is `google`, `DigitalOcean` is `digitalocean`, `Datadog` is `datadog`. Null for a cloud the catalogue does not connect, such as one only an uploaded FOCUS file holds. A key added later is a new value, so read one you do not know as no key.
+     * Present when grouped by `ProviderName`: the provider's key in the catalogue, as `/v1/connections` gives it (`aws`, `azure`, `google`, `digitalocean`, `datadog`, `anthropic`), for a `ProviderName` the bill holds: `AWS` and `Amazon Web Services` are `aws`, `Microsoft` and `Azure` are `azure`, `Google Cloud` is `google`, `DigitalOcean` is `digitalocean`, `Datadog` is `datadog`, `Anthropic` is `anthropic`. Null for a cloud the catalogue does not connect, such as one only an uploaded FOCUS file holds. A key added later is a new value, so read one you do not know as no key.
      */
     provider?: string | null;
     /**
