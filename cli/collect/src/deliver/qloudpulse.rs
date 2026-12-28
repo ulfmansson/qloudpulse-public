@@ -43,7 +43,7 @@ pub fn sign_in(endpoint: &str, terminal: &mut impl token::Terminal) -> Result<St
     let kept = credentials::system().save(&origin, &saved)?;
     let company = login::plain(&signed_in.company);
     terminal.say(&format!(
-        "qloudpulse-collect: signed in to {company}; remove the token under Your tokens ({}).",
+        "qloudpulse-collect: signed in to {company}; remove the token under Access tokens ({}).",
         login::tokens_page(&origin)
     ));
     terminal.say(&match kept {

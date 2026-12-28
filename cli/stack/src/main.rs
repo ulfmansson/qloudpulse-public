@@ -25,9 +25,9 @@ struct Cli {
 /// How the client reaches a company, shown under every help text.
 const CONNECT: &str = "\
 Connecting to your company:
-  Anyone in the company makes their own token under Your tokens (under your name); an admin's
-  event-source token from Settings, Events works too. On hosted qloudpulse, Your tokens is
-  https://app.qloudpulse.com/ui/?profile#my-tokens.
+  Anyone in the company makes their own token under Access tokens (under your name); an admin's
+  event-source token from Data, Connections, Events works too. On hosted qloudpulse, Access
+  tokens is https://app.qloudpulse.com/ui/?profile#my-tokens.
   Put the token in QLOUDPULSE_TOKEN, for example from a CI secret, never in an option, so it
   stays out of logs and shell history. On your own machine, `qloudpulse-stack login` signs in with
   your browser and keeps a token in the system keychain; QLOUDPULSE_TOKEN wins over it. With
@@ -40,7 +40,7 @@ Connecting to your company:
 /// The environment the commands that price read, shown under their help.
 const ENVIRONMENT: &str = "\
 Environment:
-  QLOUDPULSE_TOKEN      A token of your own (qpev_...), from Your tokens under your name in
+  QLOUDPULSE_TOKEN      A token of your own (qpev_...), from Access tokens under your name in
                         qloudpulse. Needed on every run but --dry-run, even one with nothing
                         to price. Unset, the token `qloudpulse-stack login` kept is used; with none,
                         a run at a terminal offers to sign in with the browser; in CI or
@@ -120,14 +120,14 @@ enum Command {
     /// Sign in with your browser, and keep a token on this machine for the runs after.
     ///
     /// Shows a one-time code and opens qloudpulse's page in your browser, where you check the code and approve it.
-    /// qloudpulse then makes a token of your own, listed under Your tokens, and the client keeps it in the system
+    /// qloudpulse then makes a token of your own, listed under Access tokens, and the client keeps it in the system
     /// keychain. Nothing listens on a port, so it works over SSH: open the address on any device.
     #[command(after_help = format!("{LOGIN}\n\n{CONNECT}"))]
     Login(AccountArgs),
 
     /// Remove the token `qloudpulse-stack login` kept on this machine.
     ///
-    /// The token still works until it expires or you remove it under Your tokens in qloudpulse.
+    /// The token still works until it expires or you remove it under Access tokens in qloudpulse.
     #[command(after_help = CONNECT)]
     Logout(AccountArgs),
 
@@ -385,7 +385,7 @@ fn sign_in(endpoint: &str, terminal: &mut impl token::Terminal) -> Result<Signed
     match credentials::system().save(&origin, &saved) {
         Ok(kept) => {
             terminal.say(&format!(
-                "qloudpulse: signed in to {company}. {lasts}; remove it under Your tokens ({page})."
+                "qloudpulse: signed in to {company}. {lasts}; remove it under Access tokens ({page})."
             ));
             terminal.say(&match kept {
                 Kept::Keychain => "qloudpulse: it is kept in the system keychain for the runs after this one.".into(),
@@ -397,7 +397,7 @@ fn sign_in(endpoint: &str, terminal: &mut impl token::Terminal) -> Result<Signed
         }
         // The token works for this run even when it cannot be kept.
         Err(e) => terminal.say(&format!(
-            "qloudpulse: signed in to {company}, for this run only: {e:#}. {lasts}; remove it under Your tokens \
+            "qloudpulse: signed in to {company}, for this run only: {e:#}. {lasts}; remove it under Access tokens \
              ({page})."
         )),
     }
@@ -419,7 +419,7 @@ fn logout_command(args: &AccountArgs) -> Result<ExitCode> {
     if credentials::system().remove(&origin)? {
         eprintln!(
             "qloudpulse: signed out of {origin} on this machine. The token still exists in qloudpulse until it \
-             expires or you remove it under Your tokens: {page}"
+             expires or you remove it under Access tokens: {page}"
         );
     } else {
         eprintln!("qloudpulse: no token was kept for {origin} on this machine.");

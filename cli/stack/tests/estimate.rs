@@ -558,8 +558,8 @@ fn nothing_to_price_still_needs_a_token() {
     assert_eq!(
         stderr.trim(),
         "qloudpulse: set QLOUDPULSE_TOKEN to a token of your own (qpev_...). Make one at \
-         https://app.qloudpulse.com/ui/?profile#my-tokens (Your tokens, under your name), or run `qloudpulse-stack login` at \
-         a terminal to sign in with your browser, or use --dry-run to see what would be sent.",
+         https://app.qloudpulse.com/ui/?profile#my-tokens (Access tokens, under your name), or run `qloudpulse-stack login` \
+         at a terminal to sign in with your browser, or use --dry-run to see what would be sent.",
         "the default endpoint is hosted qloudpulse: the page is linked"
     );
 
@@ -571,7 +571,7 @@ fn nothing_to_price_still_needs_a_token() {
     assert!(!ok);
     assert_eq!(
         stderr.trim(),
-        "qloudpulse: set QLOUDPULSE_TOKEN to a token of your own (qpev_...). Make one under Your tokens, under your \
+        "qloudpulse: set QLOUDPULSE_TOKEN to a token of your own (qpev_...). Make one under Access tokens, under your \
          name in your qloudpulse, or run `qloudpulse-stack login` at a terminal to sign in with your browser, or use \
          --dry-run to see what would be sent.",
         "an install of its own: no address guessed"

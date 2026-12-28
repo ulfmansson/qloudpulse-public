@@ -10,6 +10,12 @@ whose section has no date, or while Unreleased still has lines.
 
 ## [Unreleased]
 
+### Changed
+
+- Messages and `--help` name the pages where a token is made as qloudpulse does now: a token of your own under
+  **Access tokens** (was Your tokens), an event source's under **Data, Connections, Events** (was Settings, Events).
+  The link to your own tokens is the same.
+
 ### Security
 
 - `zbus` 5.19.1 (was 5.19.0), for RUSTSEC-2026-0724 (one message with an unknown header field makes a program stop

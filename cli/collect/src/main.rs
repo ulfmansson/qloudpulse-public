@@ -160,7 +160,7 @@ enum Command {
         #[arg(long, default_value = qloudpulse_collect::config::QLOUDPULSE_ENDPOINT)]
         endpoint: String,
     },
-    /// Remove the token kept on this machine. It still works until it expires or you remove it under Your tokens.
+    /// Remove the token kept on this machine. It still works until it expires or you remove it under Access tokens.
     #[cfg(feature = "upload")]
     Logout {
         #[arg(long, default_value = qloudpulse_collect::config::QLOUDPULSE_ENDPOINT)]

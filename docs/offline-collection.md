@@ -200,7 +200,7 @@ delivered, never raw snapshots.
 - **qloudpulse** (`qloudpulse-collect upload [<bundle>…]` or `[deliver.qloudpulse]`; `upload` with no bundle named
   packs the newest raw snapshot if it has no bundle yet and sends that, or the newest bundle): an HTTPS `POST` of the bundle to
   `https://api.qloudpulse.com/v1/collection-bundles` (`--endpoint` to change it). It signs in exactly as the
-  qloudpulse CLI does, with the CLI's own code: `QLOUDPULSE_TOKEN` when set (a token from Your tokens, for unattended
+  qloudpulse CLI does, with the CLI's own code: `QLOUDPULSE_TOKEN` when set (a token from Access tokens, for unattended
   runs); else the token `qloudpulse login` or `qloudpulse-collect login` kept on this machine (in the system keychain,
   or a credentials file only its owner can read); else, at a terminal, a sign-in with the browser. The answer is only
   a status and a reference; the client reads nothing else from qloudpulse. It prints the reference with the page

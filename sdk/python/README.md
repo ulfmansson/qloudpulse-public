@@ -21,8 +21,8 @@ Make a token in qloudpulse first:
 
 - an **API key**, `qpk_...`, under Settings, API keys, reads what your company has (or, made for one group, what that
   group grants) and writes nothing;
-- a **source token**, `qpev_...`, on Settings, Events (or your own, under Your tokens), writes events and estimates
-  and reads nothing of your costs.
+- a **source token**, `qpev_...`, on Data, Connections, Events (or your own, under Access tokens), writes events and
+  estimates and reads nothing of your costs.
 
 Keep it out of your code, in an environment variable or your secret store.
 

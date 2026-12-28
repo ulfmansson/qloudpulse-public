@@ -128,7 +128,7 @@ impl Ctx {
             ),
             (Token::SourceToken, None) => bail!(
                 "no token: set {TOKEN_VARIABLE} to an event source's token (qpev_...), or pass --token-file. An admin \
-                 makes one in qloudpulse under Settings, Events"
+                 makes one in qloudpulse under Data, Connections, Events"
             ),
         };
         let options = Options {

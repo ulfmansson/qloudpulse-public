@@ -981,7 +981,7 @@ more `--from-file`. With the chart, you can give the config to Helm instead of c
 `--set-file extraConfigFiles.recipient\.pem=recipient.pem`; a change to either restarts the pod. The key and the view
 token stay in the Secret either way, and out of Helm's values, which Helm keeps in the cluster.
 
-For `[deliver.qloudpulse]`, put a token from Your tokens in a Secret of its own; nothing is shown as you paste it:
+For `[deliver.qloudpulse]`, put a token from Access tokens in a Secret of its own; nothing is shown as you paste it:
 
 ```bash
 read -rs QLOUDPULSE_TOKEN
@@ -1082,7 +1082,7 @@ Each delivery target is opt-in under `[deliver]`:
 | Target | What it does |
 |---|---|
 | `[deliver.s3]` | `PutObject` into **your own** bucket, with optional SSE-KMS. This is the only write the client makes to AWS. `policy` adds a statement for that one bucket. |
-| `[deliver.qloudpulse]`, or `qloudpulse-collect upload [<bundle>…]` | HTTPS `POST` of the bundle (`upload` with none named sends the newest: the newest raw snapshot's bundle, packed first if it is not yet, or the newest bundle when that is newer), signed in exactly as the qloudpulse CLI is: `QLOUDPULSE_TOKEN` (a token from Your tokens, for unattended runs), else the token `qloudpulse login` or `qloudpulse-collect login` kept on this machine (the two share it), else, at a terminal, a sign-in with the browser. A config from a [setup code](#from-a-setup-code) names the source's own token in `token_file` instead, which wins, and may hold the first bundle (`hold_first`) until it is approved. qloudpulse keeps only the newest bundle per source. A member's own token may get its bundle held for an admin to confirm (202): the client prints where to follow it and sends that hour and those after it again at the next cycle. |
+| `[deliver.qloudpulse]`, or `qloudpulse-collect upload [<bundle>…]` | HTTPS `POST` of the bundle (`upload` with none named sends the newest: the newest raw snapshot's bundle, packed first if it is not yet, or the newest bundle when that is newer), signed in exactly as the qloudpulse CLI is: `QLOUDPULSE_TOKEN` (a token from Access tokens, for unattended runs), else the token `qloudpulse login` or `qloudpulse-collect login` kept on this machine (the two share it), else, at a terminal, a sign-in with the browser. A config from a [setup code](#from-a-setup-code) names the source's own token in `token_file` instead, which wins, and may hold the first bundle (`hold_first`) until it is approved. qloudpulse keeps only the newest bundle per source. A member's own token may get its bundle held for an admin to confirm (202): the client prints where to follow it and sends that hour and those after it again at the next cycle. |
 | `[deliver.command]` | Runs your command with `{bundle}` replaced by the bundle's path. |
 
 ## A build that cannot contact qloudpulse

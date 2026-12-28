@@ -235,7 +235,7 @@ pub fn sign_in(
         200 => {}
         404 => bail!(
             "this qloudpulse has no sign-in with the browser yet (404 at {start_url}). Set QLOUDPULSE_TOKEN to a token \
-             from Your tokens ({}) instead",
+             from Access tokens ({}) instead",
             tokens_page(origin)
         ),
         429 | 503 => bail!(

@@ -927,7 +927,7 @@ const STARTER_APP: &str = r#"
 #[cfg(feature = "upload")]
 const STARTER_UPLOAD: &str = r#"# [deliver.qloudpulse]
 # endpoint = "https://api.qloudpulse.com"
-# Signed in as the qloudpulse CLI is: QLOUDPULSE_TOKEN (a token from Your tokens, for unattended runs), else the
+# Signed in as the qloudpulse CLI is: QLOUDPULSE_TOKEN (a token from Access tokens, for unattended runs), else the
 # token `qloudpulse login` or `qloudpulse-collect login` kept on this machine.
 
 "#;

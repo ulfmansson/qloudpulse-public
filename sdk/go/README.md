@@ -47,8 +47,8 @@ for _, row := range costs.GetRows() {
 }
 ```
 
-A **source token** (`qpev_`, an event source's under Settings, Events, or your own) writes events and estimates, and
-reads nothing:
+A **source token** (`qpev_`, an event source's under Data, Connections, Events, or your own) writes events and
+estimates, and reads nothing:
 
 ```go
 client, err := qloudpulse.New(os.Getenv("QLOUDPULSE_SOURCE_TOKEN"))
