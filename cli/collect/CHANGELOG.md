@@ -10,6 +10,8 @@ whose section has no date, or while Unreleased still has lines.
 
 ## [Unreleased]
 
+## [0.5.1] - 2026-12-28
+
 - **EC2 instances that no longer run are in the bundle.** Only running instances were read, so one that started and
   stopped between two runs was missing, and qloudpulse could not show or price the part of the hour it ran. Each region
   is now also asked for its instances in every state, and for the spot prices of all their types and platforms when
