@@ -8,7 +8,8 @@
 //! The client itself never writes to AWS: the roles and the stack set are CloudFormation's, deployed by the
 //! organization's administrator with their own rights, from a template they can read first.
 
-use crate::config::ORGANIZATION_ROLE;
+use crate::config::{CUR_DATABASE, ORGANIZATION_ROLE};
+use crate::policy::{BillPlace, bill_statements};
 use serde_json::{Value, json};
 use std::fmt::Write as _;
 
@@ -45,6 +46,35 @@ pub fn list_statement() -> Value {
             "Resource": "*",
         }],
     })
+}
+
+/// What the hub needs besides [`crate::policy::policy`] to read the bill, when the management account is the payer:
+/// [`bill_statements`] on the places the stack's parameters name.
+pub fn bill_policy() -> Value {
+    let mut statements = bill_statements(&BillPlace {
+        // The stack may be in another region than the bill.
+        region: "*",
+        account: "${AWS::AccountId}",
+        database: "${BillDatabase}",
+        table: "*",
+        export: "${BillBucket}",
+        results: "${Results}",
+    });
+    for resource in statements
+        .iter_mut()
+        .flat_map(|s| s["Resource"].as_array_mut())
+        .flatten()
+    {
+        *resource = match resource.as_str() {
+            Some(arn) if arn.contains("${Results}") => {
+                let bucket =
+                    json!({"Fn::If": ["BillResultsApart", {"Ref": "BillResultsBucket"}, {"Ref": "BillBucket"}]});
+                json!({"Fn::Sub": [arn, {"Results": bucket}]})
+            }
+            arn => json!({"Fn::Sub": arn}),
+        };
+    }
+    json!({"Version": "2012-10-17", "Statement": statements})
 }
 
 /// `PolicyDocument:` at `indent` spaces, then `doc` as indented JSON: a flow mapping, which YAML reads as it is.
@@ -112,6 +142,9 @@ pub fn organization() -> String {
 # and no activate-organizations-access is needed. The client reads every account, this one too, through MemberRole,
 # assumed with its own credentials: that role's trust has to let them in.
 #
+# With BillBucket set, the hub may also read the bill: the CUR 2.0 export in that bucket, through Athena. For a
+# management account that is the payer, read with [cur] and no role_arn. Not with MemberRole.
+#
 # Then the lines of qloudpulse-collect.toml, which the stack's outputs print:
 #
 #   [organization]
@@ -133,7 +166,23 @@ Parameters:
     Default: \"\"
     Description: {member}
     AllowedPattern: {member_pattern}
+  BillBucket:
+    Type: String
+    Default: \"\"
+    Description: {bill_bucket}
+    AllowedPattern: {bucket_pattern}
+  BillResultsBucket:
+    Type: String
+    Default: \"\"
+    Description: {results_bucket}
+    AllowedPattern: {bucket_pattern}
+  BillDatabase:
+    Type: String
+    Default: {CUR_DATABASE}
+    Description: {bill_database}
 Conditions:
+  ReadsBill: !And [!Condition MakeMemberRoles, !Not [!Equals [!Ref BillBucket, \"\"]]]
+  BillResultsApart: !Not [!Equals [!Ref BillResultsBucket, \"\"]]
   HubOnly: !Not [!Equals [!Ref MemberRole, \"\"]]
   MakeMemberRoles: !Equals [!Ref MemberRole, \"\"]
 Resources:
@@ -171,6 +220,11 @@ Resources:
              path, if any: devops/reader) of a role every account has already, which the client assumes with its \
              own credentials: the stack then makes the hub alone, which only lists the accounts"
         ),
+        bill_bucket =
+            quoted("Empty: the hub does not read the bill. Or the bucket this account's CUR 2.0 export lands in"),
+        results_bucket = quoted("The bucket the bill's Athena workgroup keeps its results in; empty: BillBucket"),
+        bill_database = quoted("The Glue database of the bill's table"),
+        bucket_pattern = quoted(r"^$|^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$"),
         member_pattern = quoted(r"^$|^([\w+=,.@-]+/)*[\w+=,.@-]{1,64}$"),
         hub = quoted("qloudpulse-collect's hub: reads this account and the organization's, read-only"),
         hub_only = quoted("qloudpulse-collect's hub: lists the organization's accounts, and nothing else"),
@@ -180,6 +234,11 @@ Resources:
     policy_document(&mut t, 12, &read);
     t.push_str("          - PolicyName: qloudpulse-collect-organization\n");
     policy_document(&mut t, 12, &hub_statement());
+    t.push_str(
+        "  BillPolicy:\n    Type: AWS::IAM::Policy\n    Condition: ReadsBill\n    Properties:\n      \
+         PolicyName: qloudpulse-collect-bill\n      Roles:\n        - !Ref HubRole\n",
+    );
+    policy_document(&mut t, 6, &bill_policy());
     let _ = write!(
         t,
         "  MemberRoles:
@@ -266,13 +325,14 @@ mod tests {
         let docs = documents(&text);
         assert_eq!(
             docs.len(),
-            4,
-            "the hub-only list policy, the hub's read and members policies, the members' read policy"
+            5,
+            "the hub-only list policy, the hub's read, members and bill policies, the members' read policy"
         );
         let policy = crate::policy::policy(None);
         assert_eq!(docs[0], list_statement(), "with MemberRole, the hub only lists");
         assert_eq!(docs[1], policy, "the hub reads what `policy` prints");
-        assert_eq!(docs[3], policy, "every member reads what `policy` prints");
+        assert_eq!(docs[3], bill_policy(), "the hub alone, and only with BillBucket");
+        assert_eq!(docs[4], policy, "every member reads what `policy` prints");
         assert_eq!(docs[2], hub_statement());
         let s = &docs[2]["Statement"][0];
         assert_eq!(s["Action"], "sts:AssumeRole");
@@ -310,7 +370,7 @@ mod tests {
         );
         // Policies is an !If: [HubOnly, [list], [read, organization]].
         let policies = text.split("      Policies: !If\n").nth(1).unwrap();
-        let policies = &policies[..policies.find("\n  MemberRoles:\n").unwrap()];
+        let policies = &policies[..policies.find("\n  BillPolicy:\n").unwrap()];
         let names: Vec<&str> = policies
             .lines()
             .filter_map(|l| l.split("PolicyName: ").nth(1))
@@ -339,6 +399,25 @@ mod tests {
         }
         // The parameter's pattern is the config's own check, read by CloudFormation.
         assert!(text.contains(r#"AllowedPattern: "^$|^([\\w+=,.@-]+/)*[\\w+=,.@-]{1,64}$""#));
+    }
+
+    #[test]
+    fn the_hub_reads_the_bill_only_when_its_bucket_is_named() {
+        let text = organization();
+        assert!(text.contains(
+            "\n  BillPolicy:\n    Type: AWS::IAM::Policy\n    Condition: ReadsBill\n    Properties:\n      \
+             PolicyName: qloudpulse-collect-bill\n      Roles:\n        - !Ref HubRole\n      PolicyDocument:\n"
+        ));
+        assert!(text.contains("\n  BillBucket:\n    Type: String\n    Default: \"\"\n"));
+        let bill = bill_policy().to_string();
+        assert!(bill.contains(r#"{"Fn::Sub":"arn:aws:s3:::${BillBucket}/*"}"#), "{bill}");
+        assert!(bill.contains(r#"{"Fn::Sub":"arn:aws:glue:*:${AWS::AccountId}:table/${BillDatabase}/*"}"#));
+        assert!(!bill.contains(r#""*""#), "nothing on every resource");
+        let members = text.split("TemplateBody: |\n").nth(1).unwrap();
+        assert!(
+            !members.contains("s3:GetObject") && !members.contains("glue:"),
+            "the hub alone"
+        );
     }
 
     #[test]
@@ -379,7 +458,7 @@ mod tests {
         let docs = documents(&organization());
         let size = |d: &Value| serde_json::to_string(d).unwrap().len();
         assert!(size(&docs[0]) < 10_240, "hub alone");
-        assert!(size(&docs[1]) + size(&docs[2]) < 10_240, "hub");
-        assert!(size(&docs[3]) < 10_240, "member");
+        assert!(size(&docs[1]) + size(&docs[2]) + size(&docs[3]) < 10_240, "hub");
+        assert!(size(&docs[4]) < 10_240, "member");
     }
 }

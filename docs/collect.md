@@ -207,7 +207,8 @@ attaches. The stack makes:
   of OUs). An account that joins gets it; one that leaves loses it. StackSets never deploy to the management account,
   which is why the hub is made there directly.
 
-Both roles allow what `qloudpulse-collect policy` prints, and nothing else: the release's own binary printed the
+Both roles allow what `qloudpulse-collect policy` prints without a config, and nothing else, unless you set
+[`BillBucket`](#the-bill) for the hub: the release's own binary printed the
 template from its compiled-in call plan (`qloudpulse-collect template organization` prints the same), the release
 lists it in `SHA256SUMS`, and its provenance is signed with the binaries'. Read it before you deploy it. The client
 writes nothing to AWS: the roles and the stack set are CloudFormation's, deployed with your rights.
@@ -236,8 +237,10 @@ address is dropped, since it is often a person's. Account names are kept while `
 and dropped when account IDs are pseudonymized, since a name would give the account away.
 
 `[cur]` naming the management account with no `role_arn` reads the bill through the hub, or through that account's role
-in `[[accounts]]` when it is listed there. The hub allows the Athena calls; Glue `GetDatabase` and `GetTable` on the
-table and the CUR bucket's grants are still yours to add, as in [The bill](#the-bill).
+in `[[accounts]]` when it is listed there. The hub allows the Athena calls. To let it read the table and the two
+buckets as well, as in [The bill](#the-bill), deploy the stack with `BillBucket`, the bucket the CUR 2.0 export lands in.
+Set `BillResultsBucket` when the Athena workgroup keeps its results in another bucket, and `BillDatabase` when the
+database is not `qloudpulse_cur`. A template from a release after 0.5.1 has them.
 
 ### Through a role every account has already
 
@@ -359,11 +362,17 @@ The log says which months it asks for and, once the answer is there, how far the
 `last_day` is the newest day your CUR export holds, which AWS fills in up to a day behind. A line with no usage date,
 such as a tax or a fee, counts as the first of its month.
 
-The role needs the following besides what `policy` prints. `run` checks all but the export bucket
+The role that reads the bill needs the following. `run` checks all but the export bucket
 [when it starts](#checked-at-the-start):
-- Athena on the workgroup (`qloudpulse-cost` unless you name another),
-- Glue `GetDatabase` and `GetTable` on the database and table (`policy` prints these),
-- read on the CUR export bucket, and write on the workgroup's results location.
+- on the Athena workgroup (`qloudpulse-cost` unless you name another): `athena:StartQueryExecution`,
+  `athena:GetQueryExecution`, `athena:GetQueryResults` and `athena:StopQueryExecution`,
+- on the Glue catalog, database and table: `glue:GetDatabase`, `glue:GetTable` and `glue:GetPartitions`,
+- on the bucket of the CUR export: `s3:GetObject`, `s3:ListBucket` and `s3:GetBucketLocation`,
+- on the bucket of the workgroup's results: the same three and `s3:PutObject`.
+
+`qloudpulse-collect policy` prints all of it once `[cur]` is set. The config does not name the two buckets, so put their
+names in the place of `YOUR-EXPORT-BUCKET` and `YOUR-ATHENA-RESULTS-BUCKET`. A bucket encrypted with a KMS key of your
+own also needs that key's grants, and a table under Lake Formation needs its.
 
 You may name your own workgroup, database and table (`workgroup`, `database`, `table`; `qloudpulse-cost`,
 `qloudpulse_cur` and `cur2` when left out). AWS is asked with your names, and the raw snapshot keeps them. The bundle

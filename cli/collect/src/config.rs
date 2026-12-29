@@ -850,7 +850,7 @@ encrypt = []        # e.g. ["Owner"]: sent encrypted; whoever has the view token
 
 # The bill: CUR 2.0 through Athena in the payer account, once a day ([run] daily_hour). Only query results are
 # recorded, never the CUR files. The role needs Athena on the workgroup, Glue on the database and table, read on the
-# CUR export bucket and write on the workgroup's results location.
+# CUR export bucket and write on the workgroup's results location: `qloudpulse-collect policy` prints it once [cur] is set.
 # workgroup, database and table may be your own: AWS is asked with them, and the bundle names them as below, which is
 # what qloudpulse asks for, so your names stay on this machine.
 # [cur]
