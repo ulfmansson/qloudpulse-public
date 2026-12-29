@@ -10,6 +10,8 @@ whose section has no date, or while Unreleased still has lines.
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-29
+
 - **`[organization]` takes an `external_id`.** It is sent with the role read in each account and with the role that lists
   the accounts, for a company whose own role has a trust policy that asks for one. No command and no page writes it: add
   it by hand, **after** every collector that reads the file is updated, since an older one refuses the key. The local
