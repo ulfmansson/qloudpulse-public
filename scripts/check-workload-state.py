@@ -21,6 +21,9 @@ less or something else fails. The rest is read as it stands:
      leave several series with the same labels.
   4. The eight reasons that do not hold are dropped before k8s_attributes and transform/labels, which would do their
      work on nine figures for every container.
+  5. A pod's sidecars are read as its ordinary containers are, and its other init containers and its debug containers
+     are not. An example pod has one of each: what the Collector makes of it, with the settings the config has, goes
+     through the same pipeline. This holds with workloadState off too.
 
 With workloadState off, the same figures give what they gave before there was one, and none of its parts is there.
 
@@ -40,6 +43,14 @@ RECEIVERS = {"k8s_cluster", "receiver_creator", "k8s_objects/runtime_hint"}
 FIRST, LAST = "filter/workload_state", "filter/workload_state_ready"
 # What is not of a pod or its workload, as the filter's list of names has them.
 AROUND = (r"namespace\\.phase", r"cronjob\\.active_jobs")
+# The settings of k8s_cluster that say which containers besides the ordinary ones it makes figures of.
+SIDECARS, ALL_INIT, DEBUG = ("collect_sidecar_container_metrics", "collect_all_init_container_metrics",
+                             "collect_ephemeral_container_metrics")
+# A pod with one container of each kind, as its spec has them, and what each requests in cores. The proxy is a sidecar.
+POD = {"containers": [{"name": "main", "cpu": 1}],
+       "initContainers": [{"name": "migrate", "cpu": 2}, {"name": "proxy", "cpu": 4, "restartPolicy": "Always"}],
+       "ephemeralContainers": [{"name": "debugger", "cpu": 8}]}
+COUNTED = {"main": 1, "proxy": 4}
 # Figures the two receivers make, or can be told to make, that are never sent.
 NEVER = ["k8s.container.cpu_limit", "k8s.container.status.state", "k8s.container.storage_request",
          "k8s.daemonset.desired_scheduled_nodes", "k8s.daemonset.ready_nodes", "k8s.hpa.current_replicas",
@@ -180,6 +191,39 @@ def examples(on, images, hint, environment):
         yield name, name, 1, {}, ours, None
 
 
+def made_of(pod, k8s_cluster):
+    """The containers of a pod that k8s_cluster makes figures of, as its source has it (internal/pod/pods.go, 0.166.0)."""
+    asked = {name: k8s_cluster.get(name, False) for name in (SIDECARS, ALL_INIT, DEBUG)}
+    return [*pod["containers"],
+            *(one for one in pod["initContainers"]
+              if asked[ALL_INIT] or (asked[SIDECARS] and one.get("restartPolicy") == "Always")),
+            *(pod["ephemeralContainers"] if asked[DEBUG] else [])]
+
+
+def of_each_container(config, on):
+    """What is wrong with what is sent of the example pod's containers: what they request, and that one is broken."""
+    figures = [("k8s.container.cpu_request", None, {}), ("k8s.container.memory_request", None, {}),
+               ("k8s.container.memory_limit", None, {})]
+    broken_one = [("k8s.container.ready", 0, {}), ("k8s.container.restarts", 3, {}), (REASON, 1, {REASON: "CrashLoopBackOff"})]
+    images = any("container_image_name" in one for group in config["processors"]["transform/labels"]["metric_statements"]
+                 for one in group["statements"])
+    for name, value, attributes in figures + broken_one:
+        came = []
+        for one in made_of(POD, config["receivers"]["k8s_cluster"]):
+            resource = {"k8s.namespace.name": "shop", "k8s.pod.name": "web-1", "k8s.pod.uid": "1", "k8s.node.name": "node-1",
+                        "k8s.deployment.name": "web", "k8s.container.name": one["name"],
+                        "container.image.name": "registry.example.com/shop/orders", "container.image.tag": "1"}
+            figure = one["cpu"] if value is None else value
+            labels = as_exported(sent(config, name, figure, attributes, resource))
+            if labels is not None:
+                came.append((labels.get("k8s_container_name"), figure))
+        goes = value is None or on or (images and name == "k8s.container.ready")
+        has_to = sorted((container, cpu if value is None else value) for container, cpu in COUNTED.items()) if goes else []
+        if sorted(came) != has_to:
+            yield (f"rule 5: {name} of a pod with an ordinary container, a sidecar, a regular init container and a debug "
+                   f"container: {sorted(came)}, and has to be {has_to}")
+
+
 def as_exported(labels):
     """The exporter writes every character Prometheus does not take in a label's name as _."""
     return labels and {re.sub(r"[^a-zA-Z0-9_]", "_", key): value for key, value in labels.items()}
@@ -196,7 +240,7 @@ def problems(config, on):
         found.append(f"rule 2: receiver_creator starts {sorted(receivers['receiver_creator']['receivers'])}")
     more = {key: value for key, value in receivers["k8s_cluster"].items()
             if key not in ("auth_type", "collection_interval", "allocatable_types_to_report")
-            and (key, value) != ("node_conditions_to_report", [])}
+            and (key, value) != ("node_conditions_to_report", []) and (key, value) != (SIDECARS, True)}
     if more != ({"metrics": {REASON: {"enabled": True}}} if on else {}):
         found.append(f"rule 1: k8s_cluster is told to make {more or 'nothing more than it does by default'}")
     kubelet = receivers["receiver_creator"]["receivers"].get("kubeletstats", {}).get("config", {})
@@ -224,7 +268,24 @@ def problems(config, on):
         if does != goes:
             found.append(f"{what}: {f'sent with {does}' if does else 'not sent'}, and has to be "
                          f"{f'sent with {goes}' if goes else 'left out'}")
-    return found
+    return [*found, *of_each_container(config, on)]
+
+
+def broken_containers(config):
+    """The ways to read other containers than rule 5 says, whether workloadState is on or off."""
+    for what, settings in (("a sidecar is not read", {}), ("a sidecar is not asked for", {SIDECARS: False}),
+                           ("every init container is read", {SIDECARS: True, ALL_INIT: True}),
+                           ("every init container is read, and no word of sidecars", {ALL_INIT: True}),
+                           ("a debug container is read", {SIDECARS: True, DEBUG: True})):
+        changed = copy.deepcopy(config)
+        changed["receivers"]["k8s_cluster"].pop(SIDECARS)
+        changed["receivers"]["k8s_cluster"].update(settings)
+        yield f"rule 5: {what}", changed
+    for name in COUNTED:
+        changed = copy.deepcopy(config)
+        changed["processors"]["filter/only_cost_metrics"]["metrics"]["datapoint"] = [
+            f'resource.attributes["k8s.container.name"] == "{name}"']
+        yield f"rule 5: a filter drops the container {name}", changed
 
 
 def broken(config, with_images):
@@ -343,8 +404,13 @@ def main(arguments):
                 raise SystemExit(f"check-workload-state: {path} is not a good config with workloadState {'on' if on else 'off'}")
         ways = [*((name, one, True) for name, one in broken(config, with_images)),
                 *((name, one, False) for name, one in broken_off(with_it_off)),
+                *((name, one, True) for name, one in broken_containers(config)),
+                *((name, one, True) for name, one in broken_containers(with_images)),
+                *((name, one, False) for name, one in broken_containers(with_it_off)),
                 ("the parts are there with it off", config, False), ("and with images", with_images, False)]
-        passed = [name for name, one, on in ways if not problems(one, on)]
+        # One that breaks rule 5 has to be refused by it, and not only by the list of what k8s_cluster is told.
+        passed = [name for name, one, on in ways
+                  if not any(one.startswith("rule 5" if name.startswith("rule 5") else "") for one in problems(one, on))]
         if passed:
             raise SystemExit("check-workload-state: these broken configs passed: " + "; ".join(passed))
         print(f"each of {len(ways)} broken configs is refused")
