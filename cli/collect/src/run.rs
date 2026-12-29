@@ -1542,6 +1542,29 @@ mod tests {
     }
 
     #[test]
+    fn a_running_client_keeps_its_settings_when_the_file_gets_a_role_that_cannot_work() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("qloudpulse-collect.toml");
+        let with = |role: &str| {
+            let text = format!("source_id = \"main\"\n[[accounts]]\nid = \"111122223333\"\nrole_arn = \"{role}\"\n");
+            std::fs::write(&path, text).unwrap();
+        };
+        let role = |name: &str| format!("arn:aws:iam::111122223333:role/{name}");
+        with(&role("reader"));
+        let mut client = Client::open(&path, None).unwrap();
+        with("other");
+        client.reload(&path, None);
+        assert_eq!(client.config.accounts[0].role_arn, role("reader"));
+        assert!(
+            Client::open(&path, None).is_err(),
+            "and it does not start with that file"
+        );
+        with(&role("other"));
+        client.reload(&path, None);
+        assert_eq!(client.config.accounts[0].role_arn, role("other"));
+    }
+
+    #[test]
     fn a_window_already_bundled_is_not_collected_again() {
         let dir = tempfile::tempdir().unwrap();
         let mut config: Config = toml::from_str("source_id = \"main\"").unwrap();

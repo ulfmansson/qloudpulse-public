@@ -693,6 +693,24 @@ info setup changed from qloudpulse setting=account:444455556666
 info setup changed from qloudpulse setting=exclude added=123456789012
 ```
 
+### What the file must say of a role
+
+Every role in the config is checked when the file loads, before AWS is asked for anything:
+- `[[accounts]] id` and `[cur] account` are 12-digit account IDs;
+- `[[accounts]] role_arn` and `[cur] role_arn` are ARNs of roles, `arn:aws:iam::<account>:role/<name>`, with the role's
+  path before its name if it has one. Only `[organization] member_role` is a name;
+- the role is in the account its entry names: `[[accounts]] role_arn` in `id`, `[cur] role_arn` in `[cur] account`.
+
+A file with another value is refused, and the error names the field, the value and what to write:
+
+```text
+error: loading the config (create one with `qloudpulse-collect init --config qloudpulse-collect.toml`): [[accounts]] role_arn "reader" is not a role's ARN: write "arn:aws:iam::111122223333:role/reader", with the role's path before its name if it has one
+```
+
+No command that reads the config goes on with such a file, and `run` does not start. A `run` that is already going keeps
+the settings it has when its file changes to one like that, and logs `config not reloaded; the last good one runs` with
+the error at each cycle, until the file is right.
+
 ### Check access before a run
 
 ```bash
