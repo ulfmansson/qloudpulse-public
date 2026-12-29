@@ -11,7 +11,7 @@
 # It asks no cluster but its own: every kubectl is the one inside the k3s container, and no kubeconfig on this machine
 # is read or written. It makes one Docker network and two containers, all named qp-jvm-metrics-<number>, and removes
 # them when it ends. The cluster runs in a privileged container, as k3s in Docker has to. It wants about 6 GB of memory
-# for Docker.
+# for Docker, and a few GB free on Docker's own disk: `docker system df` says what takes room there.
 #
 # Five agents run side by side, each from the chart, and each reads the whole cluster:
 #
@@ -60,9 +60,11 @@ docker network create "$id" >/dev/null
 docker run -d --name "$id-sink" --network "$id" -v "$root/scripts/remote-write-sink.py:/sink.py:ro" \
   "$PYTHON_IMAGE" python3 /sink.py 9009 /kept >/dev/null
 # A log is not rotated: `kubectl logs` gives the newest file alone, and a line in an older one would pass for none.
+# The node shares Docker's disk, and by default evicts pods from 95 % full on, whoever filled it.
 docker run -d --name "$id-k3s" --network "$id" --privileged --tmpfs /run --tmpfs /var/run "$K3S_IMAGE" \
   server --disable traefik,metrics-server,servicelb,local-storage --disable-helm-controller \
-  --kubelet-arg=container-log-max-size=2Gi --kubelet-arg=serialize-image-pulls=false >/dev/null
+  --kubelet-arg=container-log-max-size=2Gi --kubelet-arg=serialize-image-pulls=false \
+  --kubelet-arg="eviction-hard=memory.available<100Mi,nodefs.available<1%,imagefs.available<1%" >/dev/null
 address() { docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$1"; }
 sink=$(address "$id-sink") node=$(address "$id-k3s")
 tries=0
@@ -264,6 +266,14 @@ until [ "$(sending | lines)" -ge "$wanted" ]; do
 done
 echo "every JVM's metrics arrive"
 
+# An evicted pod has no log any more, and what is asked of it later would read as a fault of the chart.
+none_evicted() {
+  gone=$(k get pods -A --field-selector=status.phase=Failed \
+    -o jsonpath='{range .items[*]}{.metadata.namespace}/{.metadata.name}: {.status.reason} {.status.message}{"\n"}{end}')
+  [ -z "$gone" ] || { printf '%s\n' "$gone"; docker exec "$id-k3s" df -h /var/lib/rancher || true
+    fail "the cluster lost pods, so the rest says nothing about the chart. Is Docker short of disk or memory?"; }
+}
+
 step "what it costs, with $(grep -c '^  *image: ' "$work/apps.yaml") apps"
 sleep 20
 measure
@@ -315,9 +325,11 @@ docker exec "$id-k3s" sh -c '
   # There is one only if the flood had the receiver started again.
   kubectl logs -n agent-flood deployment/agent-flood-otlp --previous >flood-before.log 2>&1 || true' || fail "a log could not be read"
 docker cp "$id-k3s:/logs/." "$work" >/dev/null
+docker exec "$id-k3s" rm -rf /logs
 cat "$work/flood-before.log" >>"$work/flood-otlp.log"
 docker cp "$id-sink:/kept" "$work/kept" >/dev/null
 sort -u "$work/kept/series" >"$work/series"
+none_evicted
 for name in on debug control; do
   expect "$name's log is there from its start" yes "$(yes_no grep -qF 'Everything is ready' "$work/$name-otlp.log")"
 done
@@ -363,6 +375,7 @@ done
 jvm_series on | of g1- | sed -n '1p;/used_bytes.*G1 Old/p'
 
 step "whose they are"
+none_evicted
 victim() { grep -F 'k8s_cluster_name="agent-debug"' "$work/series" | grep '^jvm' | of "$1\"" | sed 's/^\([a-z_]*\){.*} \(.*\)$/\1 \2/' | sort -u | tr '\n' ';'; }
 expect "what the honest app sent" "jvm_gc_duration_seconds_count 7;jvm_gc_duration_seconds_sum 0.75;jvm_memory_committed_bytes 121;jvm_memory_used_bytes 111;" "$(victim victim)"
 expect "answers to it" "answer 200" "$(k -n apps-debug logs victim | grep '^answer' | sort -u)"
@@ -386,6 +399,8 @@ for one in liar liar-uid secret-name nobody on-the-node through-relay; do
 done
 expect "each pod the receiver did not find is in its log at debug alone" yes \
   "$([ "$(count 'pod not found' "$work/debug-otlp.log")" -gt 0 ] && [ "$(count 'pod not found' "$work/on-otlp.log")" = 0 ] && echo yes || echo no)"
+
+none_evicted
 
 step "what the agent may read"
 expect "ClusterRole rules of the agent, on and off" same "$([ "$(k get clusterrole agent-on -o jsonpath='{.rules}')" = \
