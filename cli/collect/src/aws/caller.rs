@@ -13,6 +13,7 @@ use aws_credential_types::Credentials;
 use serde_json::Value;
 use std::collections::HashMap;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime};
 
 /// An AWS error answer. Recorded like any other answer; returned so a collector can treat e.g. a table deleted
@@ -21,6 +22,13 @@ use std::time::{Duration, SystemTime};
 pub struct AwsError {
     pub status: u16,
     pub code: String,
+}
+
+impl AwsError {
+    /// Throttling or a failure of AWS's own: the same request can be answered later.
+    pub fn passes(&self) -> bool {
+        self.status == 429 || self.status >= 500 || THROTTLING.contains(&self.code.as_str())
+    }
 }
 
 impl std::fmt::Display for AwsError {
@@ -62,6 +70,13 @@ enum Keep {
     Whole,
 }
 
+/// The answer to a call, for its repeats.
+struct Remembered {
+    answer: std::result::Result<Vec<Body>, AwsError>,
+    /// Asked after [`Caller::ask_again`].
+    again: bool,
+}
+
 /// Throttling and server errors are retried this many times before the last answer is recorded.
 const ATTEMPTS: u32 = 6;
 
@@ -84,7 +99,11 @@ pub struct Caller<'a> {
     options: Vec<String>,
     records: Mutex<Vec<Record>>,
     left_out: Mutex<Vec<Record>>,
-    memo: Mutex<HashMap<String, std::result::Result<Vec<Body>, AwsError>>>,
+    memo: Mutex<HashMap<String, Remembered>>,
+    /// The requests recorded for each call that got no answer, or an error that passes: what a later answer to the
+    /// call takes the place of.
+    unfinished: Mutex<HashMap<String, Vec<WireRequest>>>,
+    again: AtomicBool,
     failed: Mutex<Vec<FailedCall>>,
     /// Waits between retries; tests set it to zero.
     pub backoff: Duration,
@@ -104,11 +123,19 @@ impl<'a> Caller<'a> {
             records: Mutex::new(Vec::new()),
             left_out: Mutex::new(Vec::new()),
             memo: Mutex::new(HashMap::new()),
+            unfinished: Mutex::new(HashMap::new()),
+            again: AtomicBool::new(false),
             failed: Mutex::new(Vec::new()),
             backoff: Duration::from_millis(500),
             now: SystemTime::now,
             endpoint: None,
         }
+    }
+
+    /// From here on a call that ended in an error that passes ([`AwsError::passes`]) is sent once more when it is
+    /// repeated, not answered from memory. What AWS then answers takes the place of what was recorded of it.
+    pub fn ask_again(&self) {
+        self.again.store(true, Ordering::Relaxed);
     }
 
     /// How many answers are recorded so far.
@@ -208,9 +235,17 @@ impl<'a> Caller<'a> {
         let path_style = self.endpoint.is_some();
         let first = protocol::build_with(svc, op, region, &params, None, path_style)?;
         let key = serde_json::to_string(&(&account.id, region, service, operation, &first))?;
-        if memo && let Some(answer) = self.memo.lock().expect("memo").get(&key) {
-            return answer.clone().map_err(Into::into);
+        let again = self.again.load(Ordering::Relaxed);
+        if memo
+            && let Some(known) = self.memo.lock().expect("memo").get(&key)
+            && !(again && !known.again && known.answer.as_ref().is_err_and(AwsError::passes))
+        {
+            return known.answer.clone().map_err(Into::into);
         }
+        // What an earlier try of this call recorded, until this one is answered.
+        let earlier = memo
+            .then(|| self.unfinished.lock().expect("unfinished calls").remove(&key))
+            .flatten();
 
         let note_failed = |code: Option<&str>| {
             self.failed.lock().expect("failed calls").push(FailedCall {
@@ -221,14 +256,23 @@ impl<'a> Caller<'a> {
             });
         };
         let mut pages = Vec::new();
-        // The pages of a `Keep::Whole` call, until it is known whether they are all there.
+        // The pages of a `Keep::Whole` call, or of one tried before, until it is known whether they are all there.
         let mut held = Vec::new();
+        let mut asked = Vec::new();
         let mut request = first;
         let mut page = 1;
         let answer = loop {
-            let (response, credentials) = self
-                .send(&request, svc.signing_name(), region, &account.credentials)
-                .inspect_err(|e| note_failed(e.is::<RenewalFailed>().then_some(NOT_RENEWED)))?;
+            let (response, credentials) = match self.send(&request, svc.signing_name(), region, &account.credentials) {
+                Ok(answered) => answered,
+                Err(e) => {
+                    note_failed(e.is::<RenewalFailed>().then_some(NOT_RENEWED));
+                    // The records are still those of the earlier try, or this one's pages when it is the first.
+                    if let Some(recorded) = earlier.or((keep == Keep::Every).then_some(asked)) {
+                        self.unfinished.lock().expect("unfinished calls").insert(key, recorded);
+                    }
+                    return Err(e);
+                }
+            };
             let body = Body::parse(&response.body);
             let error = error_of(&response, &body);
             let text = String::from_utf8_lossy(&response.body);
@@ -251,7 +295,8 @@ impl<'a> Caller<'a> {
                 },
                 error_code: error.as_ref().map(|e| e.code.clone()),
             };
-            if keep == Keep::Whole {
+            asked.push(request.clone());
+            if keep == Keep::Whole || earlier.is_some() {
                 held.push(record);
             } else {
                 let mut records = self.records.lock().expect("records");
@@ -280,10 +325,35 @@ impl<'a> Caller<'a> {
                 _ => break Ok(pages),
             }
         };
-        let to = if answer.is_ok() { &self.records } else { &self.left_out };
+        if let Some(earlier) = &earlier {
+            for records in [&self.records, &self.left_out] {
+                records.lock().expect("records").retain(|r| {
+                    !(r.account == account.id
+                        && r.region == region
+                        && r.service == service
+                        && r.operation == operation
+                        && earlier.contains(&r.request))
+                });
+            }
+        }
+        let to = if keep == Keep::Whole && answer.is_err() {
+            &self.left_out
+        } else {
+            &self.records
+        };
         to.lock().expect("records").append(&mut held);
         if memo {
-            self.memo.lock().expect("memo").insert(key, answer.clone());
+            if answer.as_ref().is_err_and(AwsError::passes) {
+                self.unfinished
+                    .lock()
+                    .expect("unfinished calls")
+                    .insert(key.clone(), asked);
+            }
+            let answer = answer.clone();
+            self.memo
+                .lock()
+                .expect("memo")
+                .insert(key, Remembered { answer, again });
         }
         answer.map_err(Into::into)
     }
@@ -330,11 +400,7 @@ impl<'a> Caller<'a> {
             };
             let retry = match &outcome {
                 Err(_) => true,
-                Ok((r, _)) => {
-                    r.status == 429
-                        || r.status >= 500
-                        || error_of(r, &Body::parse(&r.body)).is_some_and(|e| THROTTLING.contains(&e.code.as_str()))
-                }
+                Ok((r, _)) => error_of(r, &Body::parse(&r.body)).is_some_and(|e| e.passes()),
             };
             if !retry || attempt >= ATTEMPTS {
                 return outcome;
@@ -426,6 +492,77 @@ mod tests {
         Account {
             id: "111122223333".into(),
             credentials: Credentials::new("AKID", "secret", None, None, "test").into(),
+        }
+    }
+
+    /// Two pages of DescribeVolumes, the second of them failing for the first six tries: with this status, or without
+    /// an answer.
+    struct Recovers {
+        with: Option<u16>,
+        second: AtomicUsize,
+        calls: AtomicUsize,
+    }
+
+    impl Transport for Recovers {
+        fn send(&self, request: &HttpRequest) -> Result<HttpResponse> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            let answer = |status, body: &str| {
+                Ok(HttpResponse {
+                    status,
+                    headers: vec![],
+                    body: body.as_bytes().to_vec(),
+                })
+            };
+            if !String::from_utf8_lossy(&request.body).contains("NextToken") {
+                return answer(200, "<R><nextToken>2</nextToken></R>");
+            }
+            if self.second.fetch_add(1, Ordering::SeqCst) >= ATTEMPTS as usize {
+                return answer(200, "<R/>");
+            }
+            match self.with {
+                Some(status) => answer(
+                    status,
+                    "<Response><Errors><Error><Code>InternalError</Code></Error></Errors></Response>",
+                ),
+                None => bail!("failed to lookup address information"),
+            }
+        }
+    }
+
+    #[test]
+    fn asked_again_a_call_that_failed_takes_the_place_of_its_first_records() {
+        for whole in [false, true] {
+            for with in [Some(500), None] {
+                let transport = Recovers {
+                    with,
+                    second: AtomicUsize::new(0),
+                    calls: AtomicUsize::new(0),
+                };
+                let mut caller = Caller::new(CallPlan::embedded(), &transport, vec![]);
+                caller.backoff = Duration::ZERO;
+                let ask = || {
+                    let (account, params) = (account(), json!({"MaxResults": 500}));
+                    let (c, r, s, o) = ("aws-cost-collect", "eu-west-1", "ec2", "DescribeVolumes");
+                    match whole {
+                        true => caller.call_whole(c, &account, r, s, o, params),
+                        false => caller.call(c, &account, r, s, o, params),
+                    }
+                };
+                assert!(ask().is_err());
+                let calls = transport.calls.load(Ordering::SeqCst);
+                if with.is_some() {
+                    assert!(ask().is_err());
+                    assert_eq!(transport.calls.load(Ordering::SeqCst), calls, "answered from memory");
+                }
+                caller.ask_again();
+                assert_eq!(ask().unwrap().len(), 2);
+                assert_eq!(ask().unwrap().len(), 2);
+                assert_eq!(transport.calls.load(Ordering::SeqCst), calls + 2, "and then remembered");
+                assert!(caller.take_left_out().is_empty());
+                let records = caller.into_records();
+                let got: Vec<_> = records.iter().map(|r| (r.page, r.response.status)).collect();
+                assert_eq!(got, [(1, 200), (2, 200)], "whole {whole}, {with:?}");
+            }
         }
     }
 

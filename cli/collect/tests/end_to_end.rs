@@ -107,7 +107,9 @@ fn hourly_cycle_collects_redacts_packs_and_verifies() {
         parallel: 1,
         names: Default::default(),
     };
-    let outcome = run.collect(&[account], &["eu-west-1".to_string()]);
+    let (accounts, regions) = ([account], ["eu-west-1".to_string()]);
+    let (mut outcome, stopped) = run.collect(&accounts, &regions);
+    run.try_again(&accounts, &regions, &mut outcome, stopped);
     assert!(outcome.failures.is_empty(), "{:?}", outcome.failures);
     // What the local UI shows while this runs: which account and region, and how much is read so far.
     let phases = phases.into_inner().unwrap();

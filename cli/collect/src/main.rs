@@ -101,8 +101,9 @@ enum Command {
     /// Try the credentials and every role of the config, and print what fails with AWS's words.
     ///
     /// It signs in, lists the organization's accounts and assumes each account's role and the bill's own role, as
-    /// `run` does before it collects. It collects nothing, sends qloudpulse nothing and makes no call AWS charges for,
-    /// so it does not test whether the bill can be read, nor most permissions. Exits 1 when something failed.
+    /// `run` does before it collects. Then it lists the regions in each account and has Athena plan a query of the bill
+    /// (an EXPLAIN, which scans no data). It collects nothing, sends qloudpulse nothing, and does not test the roles'
+    /// other permissions, nor whether the export's files can be read. Exits 1 when something failed.
     Check,
     /// Read the accounts into a raw snapshot (local only, never delivered).
     Collect {
@@ -499,6 +500,15 @@ fn load(path: &Path) -> Result<(Config, Vec<u8>)> {
     })
 }
 
+/// The config at `path`, or `None` when there is no file, for a command that works without one. A file that does not
+/// load is an error: going on without it would print or send something else than the file asks for.
+fn load_if_there(path: &Path) -> Result<Option<Config>> {
+    match path.exists() {
+        true => load(path).map(|(config, _)| Some(config)),
+        false => Ok(None),
+    }
+}
+
 /// Before `run` starts: the AWS setup synced with qloudpulse ([`qloudpulse_collect::source_setup`]). One built before
 /// the sync, or a config that is not synced, is instead asked whether it feeds what `[[accounts]]` reads, with the
 /// offer to change it when a person is at the terminal ([`qloudpulse_collect::source_accounts`]). Neither stops the
@@ -797,7 +807,7 @@ fn run(cli: Cli, config_from_env: bool) -> Result<()> {
             no_values,
             draft_rules,
         } => {
-            let config = load(&config_path).ok().map(|(c, _)| c);
+            let config = load_if_there(&config_path)?;
             let path = match path {
                 Some(p) => p,
                 None => newest_snapshot(
@@ -882,7 +892,7 @@ fn run(cli: Cli, config_from_env: bool) -> Result<()> {
         }
         #[cfg(feature = "upload")]
         Command::Upload { bundles, endpoint } => {
-            let loaded = load(&config_path).ok().map(|(c, _)| c);
+            let loaded = load_if_there(&config_path)?;
             let encrypted = loaded.as_ref().is_some_and(|c| c.encrypt.is_some());
             let configured = loaded.as_ref().and_then(|c| c.deliver.qloudpulse.clone());
             let mut target = configured.unwrap_or(qloudpulse_collect::config::QloudpulseTarget::at(
@@ -1017,11 +1027,18 @@ fn run(cli: Cli, config_from_env: bool) -> Result<()> {
                 if packed.is_ok() && !missing.is_empty() {
                     print_error(&anyhow::anyhow!("the bundle was packed without {}", missing.join("; ")));
                 }
+                let bill = match packed {
+                    Ok(_) => client.check_bill(jiff::Timestamp::now()),
+                    Err(_) => Ok(()),
+                };
+                if let Err(e) = &bill {
+                    print_error(e);
+                }
                 // Whatever starts this process again (cron, a systemd timer, a CronJob) is not known here.
                 client.tell_next_run(None);
                 // Under the error, as the last line.
                 client.tell_access();
-                if packed.is_err() || !missing.is_empty() {
+                if packed.is_err() || !missing.is_empty() || bill.is_err() {
                     std::process::exit(1);
                 }
             } else {
@@ -1077,7 +1094,7 @@ fn run(cli: Cli, config_from_env: bool) -> Result<()> {
             }
         }
         Command::Policy => {
-            let config = load(&config_path).ok().map(|(c, _)| c);
+            let config = load_if_there(&config_path)?;
             let policy = qloudpulse_collect::policy::policy(config.as_ref());
             println!("{}", serde_json::to_string_pretty(&policy)?);
             if config.is_some_and(|c| c.cur.is_some()) {

@@ -440,7 +440,7 @@ enum Verdict {
 }
 
 /// `text`, the config at `path`, with what `want` changes in it, each new role tried first. `check` is
-/// [`crate::run::Client::check`] for a config: it assumes roles as a cycle does, and collects nothing.
+/// [`crate::run::Client::check_roles`] for a config: it assumes roles as a cycle does, and collects nothing.
 ///
 /// A role that cannot be used leaves the old one in place. `member_role` is refused only when it works in none of the
 /// accounts. What belongs together stays together: the organization with its roles, the payer with the bill's role, the
@@ -452,12 +452,26 @@ pub fn settle(text: &str, path: &Path, want: &AwsSetup, check: &dyn Fn(Config) -
     let changes = file.changes(want);
     let mut want = want.clone();
     let mut out = Settled::default();
+    let bill = [Setting::PayerAccount, Setting::BillRole];
+    if changes.iter().any(|s| bill.contains(s))
+        && let Some(role) = want.get(&Setting::BillRole)
+        && role_account(role).as_deref() != want.get(&Setting::PayerAccount)
+    {
+        // A file that says so does not load, so this is refused before one is made.
+        out.refused.push(Refused {
+            setting: Setting::BillRole,
+            value: role.to_string(),
+            error: "the role is not in the payer account".into(),
+        });
+        want.take_back(&bill, &file);
+    }
+    let tried = file.changes(&want);
     let mut undone: Vec<Setting> = Vec::new();
     let mut default_alone = None;
     let one_role = want.get(&Setting::MemberRole) == want.get(&Setting::ListingRole);
 
     let after = Config::parse_at(edited(text, path, &want)?.as_bytes(), path)?;
-    for (setting, verdict) in verdicts(&after, &want, &changes, check) {
+    for (setting, verdict) in verdicts(&after, &want, &tried, check) {
         let reason = match verdict {
             Verdict::Works => continue,
             Verdict::Refused(error) => match want.get(&setting) {
@@ -548,18 +562,7 @@ fn verdicts(
         Some(o) if organization => o.exclude.extend(after.accounts.iter().map(|a| a.id.clone())),
         _ => trial.organization = None,
     }
-    let bill = want
-        .get(&Setting::BillRole)
-        .filter(|_| changed(&Setting::BillRole) || changed(&Setting::PayerAccount));
-    let mut try_bill = false;
-    if let Some(role) = bill {
-        if role_account(role).as_deref() == want.get(&Setting::PayerAccount) {
-            try_bill = changed(&Setting::BillRole);
-        } else {
-            let error = "the role is not in the payer account".to_string();
-            out.push((Setting::BillRole, Verdict::Refused(error)));
-        }
-    }
+    let try_bill = changed(&Setting::BillRole) && want.get(&Setting::BillRole).is_some();
     if !try_bill {
         trial.cur = None;
     }
@@ -576,6 +579,7 @@ fn verdicts(
             organization: None,
             bill: None,
             cur: false,
+            unanswered: vec![],
             failures: vec![crate::access::Failure {
                 what: format!("{e:#}"),
                 account: None,
@@ -985,7 +989,7 @@ pub(crate) mod tests {
             let mut client = Client::new(config, vec![])?;
             client.credentials = CredentialSource::from_roles(Box::new(self.clone()));
             client.transport = Box::new(self.clone());
-            Ok(client.check())
+            Ok(client.check_roles())
         }
         pub(crate) fn tried(&self) -> Vec<String> {
             self.tried.lock().unwrap().clone()

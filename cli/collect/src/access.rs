@@ -178,6 +178,8 @@ pub struct Access {
     pub unnamed: bool,
     /// The run got through its reading, whatever was refused on the way.
     pub finished: bool,
+    /// The bill was tried with an `EXPLAIN` alone ([`crate::collect::cur::check`]), which does not prove every read.
+    pub explained: bool,
     /// The run read the daily parts too (the bill, the forecast, carbon).
     pub daily: bool,
     /// The role each account was read through. One that is not here was read with the client's own credentials.
@@ -327,6 +329,17 @@ impl Access {
         let (Some(purpose), Some(account)) = (problem.purpose, &problem.account_id) else {
             return false;
         };
+        // An `EXPLAIN` opens none of the export's files, so what a query was refused there is not looked at again by one.
+        let proven = ["glue:GetDatabase", "glue:GetTable", "s3:PutObject"];
+        if self.explained
+            && call == "athena:GetQueryExecution"
+            && problem
+                .action
+                .as_deref()
+                .is_some_and(|a| a != call && !proven.contains(&a))
+        {
+            return false;
+        }
         self.tried.contains(&(purpose, account.clone(), call.to_string()))
     }
 
@@ -428,14 +441,24 @@ fn refused_query(body: &str) -> Option<Option<String>> {
     if says(&["Permission denied on S3 path"]) {
         return Some(Some("s3:GetObject".into()));
     }
-    says(&[
+    let refused = says(&[
         "Insufficient Lake Formation permission",
         "Insufficient permissions",
         "AccessDenied",
         "Access Denied",
         "Access denied",
-    ])
-    .then_some(None)
+    ]);
+    (refused || refused_type(body)).then_some(None)
+}
+
+/// Whether Athena's number for the error says it is one of permission: 1500 is "Permission error" and 1501 "Amazon S3
+/// permission error" (<https://docs.aws.amazon.com/athena/latest/ug/error-reference.html>). qloudpulse's own check of a
+/// bill's role goes by the same two.
+fn refused_type(body: &str) -> bool {
+    serde_json::from_str::<serde_json::Value>(body)
+        .ok()
+        .and_then(|v| v["QueryExecution"]["Status"]["AthenaError"]["ErrorType"].as_i64())
+        .is_some_and(|t| matches!(t, 1500 | 1501))
 }
 
 fn role_re() -> &'static Regex {
@@ -773,6 +796,29 @@ mod tests {
     }
 
     #[test]
+    fn an_explain_does_not_say_that_the_export_can_be_read() {
+        let run = |explained: bool, body: &str| {
+            let mut access = Access {
+                explained,
+                bill: Some(ROLE.into()),
+                ..Access::default()
+            };
+            access.refused_calls(
+                &[record("aws-cur-collect", "athena", "GetQueryExecution", None, body)],
+                CallPlan::embedded(),
+            );
+            access
+        };
+        let export = run(false, "Permission denied on S3 path: s3://export/x.parquet");
+        let table = run(false, "x is not authorized to perform: glue:GetTable on y");
+        let again =
+            |now: &Access, then: &Access| now.checked_again(&then.problems[0], &then.named_in(&then.problems[0]));
+        assert!(again(&run(false, ""), &export) && again(&run(false, ""), &table));
+        assert!(!again(&run(true, ""), &export), "no file of it was opened");
+        assert!(again(&run(true, ""), &table));
+    }
+
+    #[test]
     fn a_failed_query_says_what_it_was_refused() {
         let failed = |reason: &str| {
             let mut access = Access::default();
@@ -801,6 +847,15 @@ mod tests {
             (None, true)
         );
         assert_eq!(failed("TABLE_NOT_FOUND: line 1:15: no such table"), (None, false));
+
+        // By Athena's number alone.
+        let typed = |t: i64| {
+            let status = serde_json::json!({"State": "FAILED", "StateChangeReason": "it failed", "AthenaError": {"ErrorType": t}});
+            refused_query(&serde_json::json!({"QueryExecution": {"Status": status}}).to_string())
+        };
+        assert_eq!([typed(1500), typed(1501)], [Some(None), Some(None)]);
+        // The bucket is not there; the result could not be written, which a passing fault of S3 also gives.
+        assert_eq!([typed(1306), typed(401)], [None, None]);
     }
 
     #[test]

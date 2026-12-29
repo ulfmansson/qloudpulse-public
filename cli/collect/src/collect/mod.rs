@@ -12,7 +12,7 @@ pub mod infra;
 
 use crate::aws::Caller;
 use crate::aws::caller::{Account, AwsError};
-use crate::aws::session::Session;
+use crate::aws::session::{RenewalFailed, Session};
 use crate::body::Body;
 use crate::log;
 use crate::run::Phase;
@@ -22,6 +22,7 @@ use serde_json::Value;
 use std::collections::BTreeMap;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
 
 /// What the run reached, for the manifest and the log. Names of operations and counts only.
 #[derive(Debug, Default, Clone, serde::Serialize, serde::Deserialize)]
@@ -92,6 +93,29 @@ pub struct Run<'a> {
     pub names: BTreeMap<String, String>,
 }
 
+/// How long after the second try began it still takes up another account and region: with the network down for long,
+/// every collector has stopped, and each call waits through its retries.
+const SECOND_TRY: Duration = Duration::from_secs(5 * 60);
+
+/// A collector that stopped on something that may pass, for [`Run::try_again`].
+pub struct Stopped {
+    account: usize,
+    region: usize,
+    name: &'static str,
+    collector: cost::Collector,
+    /// Its line in [`Outcome::failures`].
+    line: String,
+}
+
+/// Whether trying again can help. A collector that puts several errors in one line counts: what was refused is
+/// answered from memory.
+fn may_pass(e: &anyhow::Error) -> bool {
+    if let Some(e) = e.downcast_ref::<AwsError>() {
+        return e.passes();
+    }
+    !e.downcast_ref::<RenewalFailed>().is_some_and(RenewalFailed::lasting)
+}
+
 impl Run<'_> {
     fn at(&self, part: &'static str, accounts: &[Account], regions: &[String], account: usize, region: usize) {
         if let Some(tell) = self.progress {
@@ -107,7 +131,21 @@ impl Run<'_> {
         }
     }
 
-    pub fn collect(&self, accounts: &[Account], regions: &[String]) -> Outcome {
+    /// Reads every account and region. Also what stopped and may be read on a second try: see [`Run::try_again`].
+    pub fn collect(&self, accounts: &[Account], regions: &[String]) -> (Outcome, Vec<Stopped>) {
+        let stopped = Mutex::new(Vec::new());
+        let note = |account, region, name, collector, line: &String, e: &anyhow::Error| {
+            if may_pass(e) {
+                let line = line.clone();
+                stopped.lock().expect("stopped collectors").push(Stopped {
+                    account,
+                    region,
+                    name,
+                    collector,
+                    line,
+                });
+            }
+        };
         let mut outcome = Outcome {
             accounts: accounts.iter().map(|a| a.id.clone()).collect(),
             regions: regions.to_vec(),
@@ -121,10 +159,12 @@ impl Run<'_> {
             self.at("inventory", accounts, regions, a, r);
             let mut failures = Vec::new();
             // Within one account and region the collectors keep qloudpulse's order.
-            for (name, collector) in cost::COLLECTORS {
+            for &(name, collector) in cost::COLLECTORS {
                 if let Err(e) = collector(self, account, region) {
                     log::warn("collector stopped", &self.stopped(account, region, name, &e));
-                    failures.push(format!("{} {region} {name}: {e}", account.id));
+                    let line = format!("{} {region} {name}: {e}", account.id);
+                    note(a, r, name, collector, &line, &e);
+                    failures.push(line);
                 }
             }
             failures
@@ -135,13 +175,96 @@ impl Run<'_> {
             self.at("ECS", accounts, regions, a, r);
             match cost::ecs(self, account, region) {
                 Ok(()) => Vec::new(),
-                Err(e) => vec![format!("{} {region} ecs: {e}", account.id)],
+                Err(e) => {
+                    let line = format!("{} {region} ecs: {e}", account.id);
+                    note(a, r, "ecs", cost::ecs, &line, &e);
+                    vec![line]
+                }
             }
         }));
-        outcome
+        (outcome, stopped.into_inner().expect("stopped collectors"))
     }
 
-    /// The log's fields for a collector that stopped early, with the account's name when it is known.
+    /// Runs each of `stopped` once more. One that now ends well is taken out of the outcome's failures; one that stops
+    /// again has its latest error there. What was answered before comes from memory, so only what failed is asked.
+    pub fn try_again(&self, accounts: &[Account], regions: &[String], outcome: &mut Outcome, stopped: Vec<Stopped>) {
+        self.try_again_within(SECOND_TRY, accounts, regions, outcome, stopped);
+    }
+
+    fn try_again_within(
+        &self,
+        limit: Duration,
+        accounts: &[Account],
+        regions: &[String],
+        outcome: &mut Outcome,
+        stopped: Vec<Stopped>,
+    ) {
+        if stopped.is_empty() {
+            return;
+        }
+        if let Some(tell) = self.progress {
+            tell(Phase::Reading("what stopped, once more"));
+        }
+        self.caller.ask_again();
+        let tried = stopped.len();
+        // Those of one account and region go one after another: they share calls.
+        let mut cells: BTreeMap<(usize, usize), Vec<Stopped>> = BTreeMap::new();
+        for s in stopped {
+            cells.entry((s.account, s.region)).or_default().push(s);
+        }
+        let cells: Vec<_> = cells.into_iter().collect();
+        let start = Instant::now();
+        // The line of each collector tried, and the one to have in its place.
+        let lines: Mutex<BTreeMap<&str, Option<String>>> = Mutex::new(BTreeMap::new());
+        self.side_by_side(cells.len(), |i| {
+            let ((a, r), stopped) = &cells[i];
+            let (account, region) = (&accounts[*a], &regions[*r]);
+            if start.elapsed() >= limit {
+                return Vec::new();
+            }
+            for s in stopped {
+                let line = match (s.collector)(self, account, region) {
+                    Ok(()) => {
+                        let mut fields = self.about(account, region, s.name);
+                        fields.push(("first_error", s.line.clone()));
+                        log::info("collector read on the second try", &fields);
+                        None
+                    }
+                    Err(e) => Some(format!("{} {region} {}: {e}", account.id, s.name)),
+                };
+                lines.lock().expect("lines").insert(&s.line, line);
+            }
+            Vec::new()
+        });
+        let lines = lines.into_inner().expect("lines");
+        let read = lines.values().filter(|l| l.is_none()).count();
+        outcome.failures = std::mem::take(&mut outcome.failures)
+            .into_iter()
+            .filter_map(|line| lines.get(line.as_str()).cloned().unwrap_or(Some(line)))
+            .collect();
+        let fields = [
+            ("stopped", tried.to_string()),
+            ("read", read.to_string()),
+            ("still_stopped", (tried - read).to_string()),
+        ];
+        if read == tried {
+            log::info("stopped collectors tried again", &fields);
+        } else {
+            log::warn("stopped collectors tried again", &fields);
+        }
+    }
+
+    /// The log's fields for a collector in an account and region, with the account's name when it is known.
+    fn about(&self, account: &Account, region: &str, collector: &str) -> Vec<(&'static str, String)> {
+        let mut fields = vec![("account", account.id.clone())];
+        if let Some(name) = self.names.get(&account.id) {
+            fields.push(("account_name", name.clone()));
+        }
+        fields.extend([("region", region.to_string()), ("collector", collector.to_string())]);
+        fields
+    }
+
+    /// The log's fields for a collector that stopped early.
     fn stopped(
         &self,
         account: &Account,
@@ -149,15 +272,8 @@ impl Run<'_> {
         collector: &str,
         error: &anyhow::Error,
     ) -> Vec<(&'static str, String)> {
-        let mut fields = vec![("account", account.id.clone())];
-        if let Some(name) = self.names.get(&account.id) {
-            fields.push(("account_name", name.clone()));
-        }
-        fields.extend([
-            ("region", region.to_string()),
-            ("collector", collector.to_string()),
-            ("error", error.to_string()),
-        ]);
+        let mut fields = self.about(account, region, collector);
+        fields.push(("error", error.to_string()));
         fields
     }
 
@@ -431,6 +547,99 @@ mod tests {
             line(&accounts[1]),
             "account=1 region=us-west-2 collector=resolver error=io: no answer"
         );
+    }
+
+    /// Directory Service is not found for `down` tries, `DescribeNetworkInterfaces` fails with a 500 for as many, and
+    /// KMS is refused. Anything else has an empty answer.
+    struct Flaky {
+        down: usize,
+        directories: AtomicUsize,
+        interfaces: AtomicUsize,
+        kms: AtomicUsize,
+    }
+
+    impl Transport for Flaky {
+        fn send(&self, request: &HttpRequest) -> Result<HttpResponse> {
+            let answer = |status, body: &str| {
+                Ok(HttpResponse {
+                    status,
+                    headers: vec![],
+                    body: body.as_bytes().to_vec(),
+                })
+            };
+            if request.url.contains("//ds.") {
+                if self.directories.fetch_add(1, Ordering::SeqCst) < self.down {
+                    anyhow::bail!("io: failed to lookup address information");
+                }
+                return answer(200, "{}");
+            }
+            if request.url.contains("//kms.") {
+                self.kms.fetch_add(1, Ordering::SeqCst);
+                return answer(400, r#"{"__type": "AccessDeniedException"}"#);
+            }
+            if String::from_utf8_lossy(&request.body).contains("DescribeNetworkInterfaces")
+                && self.interfaces.fetch_add(1, Ordering::SeqCst) < self.down
+            {
+                return answer(
+                    500,
+                    "<Response><Errors><Error><Code>InternalError</Code></Error></Errors></Response>",
+                );
+            }
+            if request.url.contains("//ec2.") {
+                return answer(200, "<R/>");
+            }
+            answer(200, "{}")
+        }
+    }
+
+    /// The failures after the first try and after the second, and how often KMS was asked.
+    fn two_tries(down: usize, limit: Duration) -> (Vec<String>, Vec<String>, usize) {
+        let aws = Flaky {
+            down,
+            directories: AtomicUsize::new(0),
+            interfaces: AtomicUsize::new(0),
+            kms: AtomicUsize::new(0),
+        };
+        let mut caller = Caller::new(CallPlan::embedded(), &aws, vec![]);
+        caller.backoff = Duration::ZERO;
+        let run = Run {
+            caller: &caller,
+            window: Window::last_full_hour("2026-11-21T00:05:00Z".parse().unwrap()),
+            spot_history: false,
+            progress: None,
+            parallel: 4,
+            names: BTreeMap::new(),
+        };
+        let (accounts, regions) = (accounts(1), ["eu-west-3".to_string()]);
+        let (mut outcome, stopped) = run.collect(&accounts, &regions);
+        let first = outcome.failures.clone();
+        run.try_again_within(limit, &accounts, &regions, &mut outcome, stopped);
+        (first, outcome.failures, aws.kms.load(Ordering::SeqCst))
+    }
+
+    const INTERFACES: &str = "0 eu-west-3 public-ipv4: AWS answered 500 InternalError";
+    const KMS: &str = "0 eu-west-3 kms: AWS answered 400 AccessDeniedException";
+    const DIRECTORIES: &str = "0 eu-west-3 directories: io: failed to lookup address information";
+
+    #[test]
+    fn what_stopped_on_something_that_passes_is_read_on_the_second_try() {
+        let (first, second, kms) = two_tries(6, SECOND_TRY);
+        assert_eq!(first, [INTERFACES, KMS, DIRECTORIES]);
+        assert_eq!(second, [KMS], "a refusal stays, the others are read");
+        assert_eq!(kms, 1, "and is not asked again");
+    }
+
+    #[test]
+    fn what_stops_again_stays_in_the_failures_once() {
+        let (first, second, _) = two_tries(usize::MAX, SECOND_TRY);
+        assert_eq!(first, [INTERFACES, KMS, DIRECTORIES]);
+        assert_eq!(second, first);
+    }
+
+    #[test]
+    fn past_its_time_the_second_try_leaves_the_failures_as_they_are() {
+        let (first, second, _) = two_tries(6, Duration::ZERO);
+        assert_eq!(second, first);
     }
 
     #[test]
