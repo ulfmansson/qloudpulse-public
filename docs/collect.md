@@ -240,7 +240,7 @@ and dropped when account IDs are pseudonymized, since a name would give the acco
 in `[[accounts]]` when it is listed there. The hub allows the Athena calls. To let it read the table and the two
 buckets as well, as in [The bill](#the-bill), deploy the stack with `BillBucket`, the bucket the CUR 2.0 export lands in.
 Set `BillResultsBucket` when the Athena workgroup keeps its results in another bucket, and `BillDatabase` when the
-database is not `qloudpulse_cur`. A template from a release after 0.5.1 has them.
+database is not `qloudpulse_cur`. The template of 0.6.0 and later has them.
 
 ### Through a role every account has already
 
