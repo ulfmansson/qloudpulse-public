@@ -136,7 +136,8 @@ def judge_requests(name, sent):
     for metric, has_to_be in REQUESTS.items():
         came = sorted((labels["k8s_container_name"], value) for labels, values, workload in flat(sent, metric)
                       if workload == "sidecar" for value in set(values))
-        expect(metric, sorted(has_to_be.items()), came)
+        # The sink writes six digits of a value: 16777216 is 1.67772e+07 there.
+        expect(metric, sorted((container, float(f"{value:g}")) for container, value in has_to_be.items()), came)
 
 
 def judge_namespaces(name, sent):
