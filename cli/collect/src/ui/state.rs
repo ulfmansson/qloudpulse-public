@@ -146,7 +146,7 @@ pub struct Shared {
     /// saving the AWS setup only assume roles, and do not wait for it.
     pub collector: Mutex<()>,
     pub run: Option<Mutex<RunLog>>,
-    /// A newer release of the client, when `ui` found one: shown on every page.
+    /// A newer release of the client, when `ui` or `run --ui` found one: shown on every page.
     pub newer: Mutex<Option<String>>,
     /// How an upload to an endpoint would sign in, for the company the header names: the machine's
     /// `QLOUDPULSE_TOKEN` and kept token. A unit test is never signed in unless it sets its own, so no test reads
