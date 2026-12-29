@@ -15,6 +15,11 @@ whose section has no date, or while Unreleased still has lines.
   collector is now run once more later in the same run, after the bill when it is read. What is read then is in the
   bundle in place of the error, and not in the manifest's `failures`. Refused calls are not made again, and the second
   try takes up nothing new after five minutes. [Every hour](../../docs/collect.md#every-hour).
+- **`run` says when a newer release is out.** Started at a terminal, `run` now asks GitHub for the newest release, at
+  most once a day, and says on stderr when one is out; with `--ui` the line is on every page too, as `ui` has it. It
+  asks again each day it stays up, and so does `ui`. A `run` without a terminal (cron, systemd, Kubernetes) or with
+  `--log-json` still never contacts GitHub, and `QLOUDPULSE_NO_UPDATE_CHECK=1` turns it off.
+  [Updates](../../docs/collect.md#updates).
 
 ## [0.5.1] - 2026-12-28
 

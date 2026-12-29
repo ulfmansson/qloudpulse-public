@@ -29,7 +29,7 @@ metadata:
   labels:
     app.kubernetes.io/name: qloudpulse-agent
     app.kubernetes.io/instance: qloudpulse-agent
-    app.kubernetes.io/version: "0.163.2"
+    app.kubernetes.io/version: "0.166.0"
     app.kubernetes.io/managed-by: kubectl
 ---
 apiVersion: v1
@@ -40,7 +40,7 @@ metadata:
   labels:
     app.kubernetes.io/name: qloudpulse-agent
     app.kubernetes.io/instance: qloudpulse-agent
-    app.kubernetes.io/version: "0.163.2"
+    app.kubernetes.io/version: "0.166.0"
     app.kubernetes.io/managed-by: kubectl
 data:
   config.yaml: |
@@ -63,6 +63,10 @@ data:
         collection_interval: 30s
         node_conditions_to_report: []
         allocatable_types_to_report: [cpu, memory]
+        # A sidecar is an init container with restartPolicy: Always. It runs as long as its pod does, and the node keeps
+        # what it requests free for it, so it is read as an ordinary container is. The Collector leaves it out unless
+        # asked. The other init containers end before the pod's work starts, and stay out.
+        collect_sidecar_container_metrics: true
         # Why a container waits or stopped, as one of the nine names the Collector knows. It is off in the Collector
         # unless asked for, and it is the reason's name alone: no figure is made of the message beside it.
         metrics:
@@ -354,7 +358,7 @@ metadata:
   labels:
     app.kubernetes.io/name: qloudpulse-agent
     app.kubernetes.io/instance: qloudpulse-agent
-    app.kubernetes.io/version: "0.163.2"
+    app.kubernetes.io/version: "0.166.0"
     app.kubernetes.io/managed-by: kubectl
 data:
   QLOUDPULSE_CLUSTER_NAME: "REPLACE-WITH-CLUSTER-NAME"
@@ -369,7 +373,7 @@ metadata:
   labels:
     app.kubernetes.io/name: qloudpulse-agent
     app.kubernetes.io/instance: qloudpulse-agent
-    app.kubernetes.io/version: "0.163.2"
+    app.kubernetes.io/version: "0.166.0"
     app.kubernetes.io/managed-by: kubectl
 rules:
   - apiGroups: [""]
@@ -402,7 +406,7 @@ metadata:
   labels:
     app.kubernetes.io/name: qloudpulse-agent
     app.kubernetes.io/instance: qloudpulse-agent
-    app.kubernetes.io/version: "0.163.2"
+    app.kubernetes.io/version: "0.166.0"
     app.kubernetes.io/managed-by: kubectl
 roleRef:
   apiGroup: rbac.authorization.k8s.io
@@ -421,7 +425,7 @@ metadata:
   labels:
     app.kubernetes.io/name: qloudpulse-agent
     app.kubernetes.io/instance: qloudpulse-agent
-    app.kubernetes.io/version: "0.163.2"
+    app.kubernetes.io/version: "0.166.0"
     app.kubernetes.io/managed-by: kubectl
 spec:
   # Always one: a second pod would read every kubelet again, and k8s_cluster must run once per cluster.
@@ -445,7 +449,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: collector
-          image: "otel/opentelemetry-collector-contrib:0.163.2@sha256:7f22d2a6748110ffb6a59bc0df448bccbf501cdb667d610ede4c61d3863d5849"
+          image: "otel/opentelemetry-collector-contrib:0.166.0@sha256:3e18fe04181de50bdd72e23ad4a4d6214b54351e63d496f1c58127cc4541ad7f"
           imagePullPolicy: IfNotPresent
           args:
             - --config=/conf/config.yaml

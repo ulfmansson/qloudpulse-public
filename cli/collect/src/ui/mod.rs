@@ -20,6 +20,7 @@ pub use state::{Options, RunLog, Shared};
 
 use crate::config::Config;
 use crate::log;
+use crate::newer;
 use crate::run::{Client, Phase, Turn, wait_until_due};
 use anyhow::Result;
 use jiff::Timestamp;
@@ -64,24 +65,24 @@ pub fn start(config_path: PathBuf, options: Options, run: Option<RunLog>) -> Res
 
 /// `qloudpulse-collect ui`: the UI alone, until [`crate::stop::STOP`] is asked. `newer`, when given, says whether a
 /// newer release is out; it runs beside the server, and what it says goes to stderr and to a line on every page.
-pub fn serve<F>(config_path: PathBuf, options: Options, newer: Option<F>) -> Result<()>
-where
-    F: FnOnce() -> Option<String> + Send + 'static,
-{
+pub fn serve(config_path: PathBuf, options: Options, newer: Option<newer::Check>) -> Result<()> {
     // The first config is written from the setup's pages, as `init` writes it.
     crate::paths::create_parent(&config_path)?;
     let shared = start(config_path, options, None)?;
     if let Some(check) = newer {
-        std::thread::spawn(move || {
-            if let Some(line) = check() {
-                eprintln!("qloudpulse-collect: {line}");
-                *lock(&shared.newer) = Some(line);
-            }
-        });
+        say_newer(check, shared);
     }
     crate::stop::STOP.wait();
     log::info("stopped", &[]);
     Ok(())
+}
+
+/// Has a newer release said on stderr and on every page of `shared`'s UI.
+fn say_newer(check: newer::Check, shared: Arc<Shared>) {
+    newer::watch(check, move |line| {
+        newer::on_stderr(line);
+        *lock(&shared.newer) = Some(line.to_string());
+    });
 }
 
 /// `run --ui`: the UI, and the loop of `run` beside it: a cycle at the start, then one at each aligned time
@@ -89,8 +90,13 @@ where
 /// otherwise). Each cycle after the first syncs the AWS setup with qloudpulse ([`crate::source_setup`]) and reads the
 /// config again, so what the rules editor saves applies from the next one; a config that no longer loads keeps the
 /// last good one running. After each cycle qloudpulse is told when the next one starts, the time the page shows as
-/// the next run ([`Client::tell_next_run`]).
-pub fn run_with_ui(config_path: PathBuf, every: Option<u32>, options: Options) -> Result<()> {
+/// the next run ([`Client::tell_next_run`]). `newer` is as for [`serve`].
+pub fn run_with_ui(
+    config_path: PathBuf,
+    every: Option<u32>,
+    options: Options,
+    newer: Option<newer::Check>,
+) -> Result<()> {
     let mut current = Client::open(&config_path, every)?;
     current.pseudonyms()?;
     let shared = start(
@@ -103,6 +109,9 @@ pub fn run_with_ui(config_path: PathBuf, every: Option<u32>, options: Options) -
             cycles: Default::default(),
         }),
     )?;
+    if let Some(check) = newer {
+        say_newer(check, shared.clone());
+    }
     let run = shared.run.as_ref().expect("run --ui keeps a run log");
     let stop = &crate::stop::STOP;
     let mut last = None;

@@ -6,12 +6,12 @@ version: 0.8.0
 # The Collector version the agent runs, and the digest of that version's image: of the multi-platform index of
 # otel/opentelemetry-collector-contrib:<appVersion>. The two change together, in one commit, and
 # scripts/image-digest.sh prints the digest (docs/agent.md, "Changing the chart").
-appVersion: "0.163.2"
+appVersion: "0.166.0"
 # The profiles DaemonSet (profiles.enabled, off by default) runs Grafana Alloy: its version and the digest of that
 # version's image, the multi-platform index of grafana/alloy:<version>, change together too.
 # scripts/alloy-image-digest.sh prints the digest (docs/agent.md, "Changing the chart").
 annotations:
-  qloudpulse.com/image-digest: sha256:7f22d2a6748110ffb6a59bc0df448bccbf501cdb667d610ede4c61d3863d5849
+  qloudpulse.com/image-digest: sha256:3e18fe04181de50bdd72e23ad4a4d6214b54351e63d496f1c58127cc4541ad7f
   qloudpulse.com/alloy-version: v1.22.1
   qloudpulse.com/alloy-image-digest: sha256:74a1164f67d9ca7aa08e2d83cbe757bfcc1347376f89b90ac41ab1b668881ee9
 home: https://github.com/ulfmansson/qloudpulse-public

@@ -37,13 +37,13 @@ Usage: cli/stack/release.sh [--targets "<target> ..."] [--out <dir>] [--skip-tes
   --bump        build nothing; raise the version for the next release. Claude Code (claude -p) reads what changed
                 since the newest release tag (the lines under Unreleased, the commits and the diff of cli/stack/) and
                 says whether it is breaking, a feature or a fix; the script works out the version from that by semver
-                (before 1.0 Cargo's rule: breaking raises the minor, anything else the patch), asks, and writes it into
-                Cargo.toml and Cargo.lock and moves Unreleased into the version's dated section of CHANGELOG.md. A
-                version raised and dated before but never released keeps its number unless the changes ask for more,
-                and its lines join the new ones. So do a spent version's, one whose tag was pushed but whose release
-                run ended without a release (gh says which): a tag is never moved, so the new version goes above every
-                tag. Nothing is committed. --publish does all this itself; --bump is for raising the version in a pull
-                request instead
+                (before 1.0 Cargo's rule: breaking raises the minor, anything else the patch), asks, and writes it
+                into Cargo.toml, Cargo.lock and cli/collect/Cargo.lock (collect builds this client in) and moves
+                Unreleased into the version's dated section of CHANGELOG.md. A version raised and dated before but
+                never released keeps its number unless the changes ask for more, and its lines join the new ones. So
+                do a spent version's, one whose tag was pushed but whose release run ended without a release (gh says
+                which): a tag is never moved, so the new version goes above every tag. Nothing is committed. --publish
+                does all this itself; --bump is for raising the version in a pull request instead
   --bump-as     the kind of change, breaking, feature or fix, instead of asking Claude (alone, it is --bump)
   --publish     build nothing; check origin/main may be released and push the tag qloudpulse-stack-<version>, which
                 starts the release workflow on GitHub. The workflow builds, attests and publishes. When the version
@@ -324,6 +324,9 @@ EOF
 
 # --bump: what a release is built from, and what Claude is told the client is.
 BUMP_PATHS=("$CLI")
+# qloudpulse-collect builds this crate in, by path, so its lock file names this version too: left behind, every
+# cargo command with --locked refuses it there, in CI and in collect's own release.
+COLLECT_LOCK="$ROOT/cli/collect/Cargo.lock"
 BUMP_ABOUT="qloudpulse-stack, a command-line client that customers install and run on their own machines and in CI:
 it prices an infrastructure change (a Pulumi preview) before it is applied, by sending the attributes that set each
 resource's price to qloudpulse, and prints a comment for the pull request."
@@ -508,8 +511,8 @@ bump_plan() { # works out the next version and writes nothing: sets LAST_TAG, LA
     esac
     PENDING=$VERSION
   fi
-  [ -z "$(git -C "$ROOT" status --porcelain -- "$CLI/Cargo.toml" "$CLI/Cargo.lock" "$CHANGELOG")" ] \
-    || fail "Cargo.toml, Cargo.lock or CHANGELOG.md in $CLI have changes; commit or undo them first, the new version is written into all three"
+  [ -z "$(git -C "$ROOT" status --porcelain -- "$CLI/Cargo.toml" "$CLI/Cargo.lock" "$COLLECT_LOCK" "$CHANGELOG")" ] \
+    || fail "Cargo.toml, Cargo.lock or CHANGELOG.md in $CLI, or $COLLECT_LOCK, have changes; commit or undo them first, the new version is written into all four"
   if [ "$(git -C "$ROOT" rev-list --count "$LAST_TAG..HEAD" -- "${BUMP_PATHS[@]}")" -eq 0 ]; then
     echo "Nothing the release is built from changed since $LAST_TAG: nothing to release."
     exit 0
@@ -578,7 +581,8 @@ bump_plan() { # works out the next version and writes nothing: sets LAST_TAG, LA
       "$PENDING" "$TAG" "$LAST" "$NEW"
 }
 
-bump_write() { # writes NEW into Cargo.toml and Cargo.lock, and the notes into CHANGELOG.md as NEW's dated section
+bump_write() { # writes NEW into Cargo.toml, Cargo.lock and collect's Cargo.lock, and the notes into CHANGELOG.md as
+  # NEW's dated section
   if [ "$NEW" != "$VERSION" ]; then
     awk -v old="$VERSION" -v new="$NEW" '
       !done && $0 == "version = \"" old "\"" { $0 = "version = \"" new "\""; done = 1 }
@@ -593,6 +597,13 @@ bump_write() { # writes NEW into Cargo.toml and Cargo.lock, and the notes into C
     ' "$CLI/Cargo.lock" >"$work/Cargo.lock"
     replace_file "$CLI/Cargo.lock" "$work/Cargo.lock"
   fi
+  # Whatever version collect's entry has, so one an earlier release left behind is put right as well.
+  awk -v name="$CRATE" -v new="$NEW" '
+    own { if ($0 ~ /^version = "/) $0 = "version = \"" new "\""; own = 0 }
+    $0 == "name = \"" name "\"" { own = 1 }
+    { print }
+  ' "$COLLECT_LOCK" >"$work/collect.lock"
+  replace_file "$COLLECT_LOCK" "$work/collect.lock"
   # Unreleased stays, empty; the new section follows it with the entries, and PENDING's old section goes.
   {
     awk '{ print } $0 == "## [Unreleased]" { exit }' "$CHANGELOG"
@@ -614,6 +625,8 @@ bump_write() { # writes NEW into Cargo.toml and Cargo.lock, and the notes into C
   grep -qxF "version = \"$NEW\"" "$CLI/Cargo.toml" || fail "Cargo.toml was not changed to $NEW"
   grep -A1 -xF "name = \"$CRATE\"" "$CLI/Cargo.lock" | grep -qxF "version = \"$NEW\"" \
     || fail "Cargo.lock was not changed to $NEW"
+  grep -A1 -xF "name = \"$CRATE\"" "$COLLECT_LOCK" | grep -qxF "version = \"$NEW\"" \
+    || fail "$COLLECT_LOCK was not changed to $NEW"
   VERSION=$NEW
   TAG=$PREFIX$NEW
   check_changelog
@@ -626,8 +639,8 @@ if [ $BUMP -eq 1 ]; then
   read -r answer || answer=""
   [ "$answer" = y ] || [ "$answer" = Y ] || fail "nothing changed"
   bump_write
-  printf '\n%s is %s in Cargo.toml, Cargo.lock and CHANGELOG.md; nothing is committed:\n\n' "$CRATE" "$NEW"
-  git -C "$ROOT" --no-pager diff --stat -- "$CLI/Cargo.toml" "$CLI/Cargo.lock" "$CHANGELOG"
+  printf '\n%s is %s in Cargo.toml, Cargo.lock, cli/collect/Cargo.lock and CHANGELOG.md; nothing is committed:\n\n' "$CRATE" "$NEW"
+  git -C "$ROOT" --no-pager diff --stat -- "$CLI/Cargo.toml" "$CLI/Cargo.lock" "$COLLECT_LOCK" "$CHANGELOG"
   printf '\nCommit it, merge it into main, and from an up-to-date main:\n  %s --publish\n' "$0"
   exit 0
 fi
@@ -697,7 +710,7 @@ the tag %s%s, so the release workflow builds and publishes it? [y/N] ' \
   if [ -n "$BUMPED" ]; then
     bump_write
     MAIN=$COMMIT
-    git -C "$ROOT" commit -q -m "$SUBJECT" -m "$KIND: $REASON" -- "$CLI/Cargo.toml" "$CLI/Cargo.lock" "$CHANGELOG"
+    git -C "$ROOT" commit -q -m "$SUBJECT" -m "$KIND: $REASON" -- "$CLI/Cargo.toml" "$CLI/Cargo.lock" "$COLLECT_LOCK" "$CHANGELOG"
     COMMIT=$(git -C "$ROOT" rev-parse HEAD)
   fi
   git -C "$ROOT" tag -a "$TAG" -m "qloudpulse client $VERSION" "$COMMIT"

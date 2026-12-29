@@ -19,10 +19,10 @@ is hidden or where bundles go. With pseudonymized account ids they are not synce
 runs next is still said, since that names no account.
 
 Besides AWS and that upload, the only host the default build contacts is `api.github.com` (and GitHub's release
-downloads for `update`), to learn of a newer release: from the commands a person runs at a terminal and from `ui`, at
-most once a day, never from `collect`, `pack`, `deliver`, `upload` or `run`, and never with
-`QLOUDPULSE_NO_UPDATE_CHECK=1`. `update` also runs `gh attestation verify` on what it downloaded, and installs
-nothing without it; `gh` then asks GitHub, and Sigstore's public trust root, on its own account
+downloads for `update`), to learn of a newer release: from the commands a person runs at a terminal, `run` among
+them, and from `ui`, at most once a day, never from `collect`, `pack`, `deliver` or `upload`, nor from a `run` without
+a terminal, and never with `QLOUDPULSE_NO_UPDATE_CHECK=1`. `update` also runs `gh attestation verify` on
+what it downloaded, and installs nothing without it; `gh` then asks GitHub, and Sigstore's public trust root, on its own account
 (`update --no-attest` leaves `gh` out, and updates on the checksum alone). The build without `upload` has no update check and no `update`.
 
 ## Decisions

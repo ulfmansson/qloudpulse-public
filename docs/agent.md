@@ -167,7 +167,7 @@ service account token with every request. Before it sends the token it checks th
 the cluster CA, the `ca.crt` every pod is given with its service account. This is what the OpenTelemetry Collector does
 for `auth_type: serviceAccount` when `insecure_skip_verify` is left at its default, `false`: see "Custom CA" and
 "Optional parameters" in the
-[Kubelet Stats Receiver's README](https://github.com/open-telemetry/opentelemetry-collector-contrib/blob/v0.163.0/receiver/kubeletstatsreceiver/README.md).
+[Kubelet Stats Receiver's README](https://github.com/open-telemetry/opentelemetry-collector-contrib/blob/v0.166.0/receiver/kubeletstatsreceiver/README.md).
 
 The check passes where kubelets ask the cluster for their serving certificate and the cluster signs it:
 
@@ -243,7 +243,7 @@ drop everything else.
 
 | Metric | From | Says |
 |---|---|---|
-| `k8s_container_cpu_request`, `k8s_container_memory_request_bytes` | Kubernetes API | What each container requested |
+| `k8s_container_cpu_request`, `k8s_container_memory_request_bytes` | Kubernetes API | What each container requested. From the first release after 0.8.0 on, [sidecars](#sidecars-and-other-init-containers) too |
 | `k8s_container_memory_limit_bytes` | Kubernetes API | The memory limit of each container that has one, from chart 0.5.0 on |
 | `k8s_pod_phase` | Kubernetes API | Whether each pod is running |
 | `k8s_node_allocatable_cpu`, `k8s_node_allocatable_memory_bytes` | Kubernetes API | What each node has to give |
@@ -257,12 +257,35 @@ drop everything else.
 
 Each carries the names of its cluster, namespace, pod, container, node and owning workload, those of them it has.
 Pod and namespace labels are sent only if you list them, on `k8s_pod_phase` alone. Image names and tags are sent only if
-`images` is on, on `k8s_container_ready` alone. What says Java or .NET is one label, `runtime_hint="java"` or `runtime_hint="dotnet"`.
+`images` is on, on `k8s_container_ready` alone. From the first release after 0.8.0 on, an image's name is as the pod spec has it,
+`nginx`, and not as the node's runtime writes it, `docker.io/library/nginx`. What says Java or .NET is one label,
+`runtime_hint="java"` or `runtime_hint="dotnet"`.
 The two node metrics also say [what each node is](#what-each-node-is). From 0.7.0 on, the
 agent's own pod says which version of the agent it is, as one label, `qloudpulse_agent_version`, on its own
 `k8s_pod_phase` alone: it is how qloudpulse can tell you that a newer release is out. No logs, events, messages, traces,
 environment variables or Secrets are sent. With `jvm.enabled` on, six more series come from your Java apps, and
 [What a JVM uses of its memory](#what-a-jvm-uses-of-its-memory) has their names.
+
+### Sidecars and other init containers
+
+A sidecar is an init container with `restartPolicy: Always`: a proxy, a log shipper, or the Docker daemon beside a CI job.
+It runs for as long as its pod does, and the node keeps what it requests free for it. From the first release after 0.8.0
+on, the agent sends the same about a sidecar as about an ordinary container, its requests among them. The one exception
+is [what its variables say of Java or .NET](#which-containers-look-like-java-or-net).
+
+- **Up to 0.8.0 its requests are not sent**, while what it uses is, since the kubelet gives that for the whole pod. So
+  a pod with a large sidecar is charged too little of its node's cost, and the difference shows as unused. After the
+  upgrade more of the node's cost goes to such pods and less is unused; what the node costs is the same. Hours already
+  stored do not change.
+- **Other init containers are not sent.** They end before the pod's work starts. Where one requests more than all the
+  containers that stay, Kubernetes keeps that much free on the node for as long as the pod is there, and the difference
+  still shows as unused. Nor are ephemeral containers sent, which `kubectl debug` adds and which cannot request anything.
+- **Nothing is counted twice.** Each container has a series of its own, by its name, and the agent sends no total
+  of requests or limits for a pod.
+- **A sidecar adds up to three series**: its CPU request, its memory request and its memory limit, those of them it has.
+  It adds one more if `images` is on or its image looks like Java or .NET. A broken sidecar adds up to three more, as
+  [any broken container does](#which-workloads-do-not-work-or-are-not-used).
+- **There is no setting for it**, and it needs no new permission.
 
 ### Which containers look like Java or .NET
 
@@ -291,6 +314,8 @@ only the containers that look like Java or .NET add any.
 - **It misses more .NET than Java.** Microsoft's images set `ASPNETCORE_HTTP_PORTS` and others inside the image, where
   the pod spec does not show them. So a service built on one of them, under a name of your own and with none of the nine
   variables in its pod spec, is not marked.
+- **Of a [sidecar](#sidecars-and-other-init-containers) only the image's name is looked at**, from the first release
+  after 0.8.0 on, and not its variables. Up to 0.8.0 neither is looked at.
 - **One pipeline reads the pod spec for it.** Every four minutes `k8s_objects/runtime_hint` lists the pods that have not
   finished, with their whole specs, in two halves two minutes apart. Its first step, `redaction/runtime_hint`, drops
   everything but the names of the pod, its containers and their variables, and masks each variable's name that is
@@ -338,9 +363,12 @@ sent.
 - **A healthy pod adds two series**, its traffic. A Deployment or a StatefulSet adds two, and a container that is broken
   up to three: its restarts, that it is not ready, and the reason. A container that has finished, such as a Job's, is not
   ready either, and says so until its pod is removed. A namespace adds one, and a CronJob one.
-- **What it does not see.** Only a pod's ordinary containers are looked at. While an init container fails, the others
-  say that they are not ready, with no reason. A container that is killed for memory and started again mostly says
-  `CrashLoopBackOff`, since `OOMKilled` holds only until Kubernetes makes it wait.
+- **What it does not see.** Only a pod's ordinary containers and, from the first release after 0.8.0 on, its
+  [sidecars](#sidecars-and-other-init-containers) are looked at. While another init container fails, the ordinary
+  containers, and the sidecars listed after it, say that they are not ready, with no reason. When a Job's work is done
+  Kubernetes stops its pod's sidecars, and one that exits with an error then says `Error` until the pod is removed. A
+  container that is killed for memory and started again mostly says `CrashLoopBackOff`, since `OOMKilled` holds only
+  until Kubernetes makes it wait.
 - **The traffic is of the pod's `eth0` alone**, which is every pod's first interface, and the interface's name is not
   sent. What goes over a second one, as Multus adds, is not counted. A pod on the node's own network (`hostNetwork`)
   reports the traffic of the whole node where the node's interface is named `eth0`, and none where it is not.
@@ -878,8 +906,14 @@ OPENJ9=1 PODS=5000 scripts/try-jvm-metrics.sh
    log is not something a config check can see.
 5. Run `scripts/try-workload-state.sh`. The Collector marks `k8s.container.status.reason` as experimental, so its name,
    its label or its list of reasons can change.
+   A setting of the Collector says which containers get figures, so the script also runs a pod with a sidecar.
 6. Run `scripts/try-jvm-metrics.sh`. The connector and several processors that `jvm.enabled` uses are alpha, and which of
    them writes an app's data to the log is again not something a config check can see.
+
+Collector 0.167.0 no longer accepts `metrics.include` in a filter, so the pod of `jvm.enabled` would not start on it.
+Before you move to 0.167.0 or newer, rewrite `filter/listed_metrics` in
+[`otlp-configmap.yaml`](../charts/qloudpulse-agent/templates/otlp-configmap.yaml). The comment on that filter says why it
+is not written as a condition.
 
 The Agent checks ask the registry on every pull request and once a week whether the tag still has the pinned digest:
 `scripts/image-digest.sh --check`.
