@@ -101,8 +101,9 @@ enum Command {
     /// Try the credentials and every role of the config, and print what fails with AWS's words.
     ///
     /// It signs in, lists the organization's accounts and assumes each account's role and the bill's own role, as
-    /// `run` does before it collects. It collects nothing, sends qloudpulse nothing and makes no call AWS charges for,
-    /// so it does not test whether the bill can be read, nor most permissions. Exits 1 when something failed.
+    /// `run` does before it collects. Then it lists the regions in each account and has Athena plan a query of the bill
+    /// (an EXPLAIN, which scans no data). It collects nothing, sends qloudpulse nothing, and does not test the roles'
+    /// other permissions, nor whether the export's files can be read. Exits 1 when something failed.
     Check,
     /// Read the accounts into a raw snapshot (local only, never delivered).
     Collect {
@@ -1026,11 +1027,18 @@ fn run(cli: Cli, config_from_env: bool) -> Result<()> {
                 if packed.is_ok() && !missing.is_empty() {
                     print_error(&anyhow::anyhow!("the bundle was packed without {}", missing.join("; ")));
                 }
+                let bill = match packed {
+                    Ok(_) => client.check_bill(jiff::Timestamp::now()),
+                    Err(_) => Ok(()),
+                };
+                if let Err(e) = &bill {
+                    print_error(e);
+                }
                 // Whatever starts this process again (cron, a systemd timer, a CronJob) is not known here.
                 client.tell_next_run(None);
                 // Under the error, as the last line.
                 client.tell_access();
-                if packed.is_err() || !missing.is_empty() {
+                if packed.is_err() || !missing.is_empty() || bill.is_err() {
                     std::process::exit(1);
                 }
             } else {

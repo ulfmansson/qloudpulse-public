@@ -15,6 +15,11 @@ whose section has no date, or while Unreleased still has lines.
   it by hand, **after** every collector that reads the file is updated, since an older one refuses the key. The local
   UI's **Paste a role to check it** now says which part of the file the id goes in: `[organization]`, `[cur]` or the
   account's `[[accounts]]` entry. [An external id](../../docs/collect.md#an-external-id).
+- **A collector that stopped is tried a second time.** When AWS failed, throttled or could not be reached for longer
+  than a call's retries take, about 15 seconds, that collector's data was missing from the hour's bundle. Each such
+  collector is now run once more later in the same run, after the bill when it is read. What is read then is in the
+  bundle in place of the error, and not in the manifest's `failures`. Refused calls are not made again, and the second
+  try takes up nothing new after five minutes. [Every hour](../../docs/collect.md#every-hour).
 - **A role in the config that cannot work is refused when the file loads.** `[[accounts]] id` must be a 12-digit account
   ID, `[[accounts]] role_arn` and `[cur] role_arn` the ARN of a role, and each role's account the one its entry names
   (`id`, `[cur] account`). The error names the field, the value and what to write. Before, such a file loaded, and each
@@ -30,6 +35,12 @@ whose section has no date, or while Unreleased still has lines.
   asks again each day it stays up, and so does `ui`. A `run` without a terminal (cron, systemd, Kubernetes) or with
   `--log-json` still never contacts GitHub, and `QLOUDPULSE_NO_UPDATE_CHECK=1` turns it off.
   [Updates](../../docs/collect.md#updates).
+- **`check` reads something through every role.** A role that can be assumed and has no policy used to pass. `check`,
+  and **Check access** in the local UI, now also ask for `ec2:DescribeRegions` in each account, and have Athena plan a
+  query of the bill (an `EXPLAIN`, which it does not charge for). What AWS refuses is a `PROBLEM` with the action
+  named, and `check` ends with status 1. `run --once` tries the bill the same way when its cycle does not read it: the
+  bundle is packed and delivered as before, and the command ends with status 1 when AWS refuses the bill.
+  [Check access before a run](../../docs/collect.md#check-access-before-a-run).
 
 ## [0.5.1] - 2026-12-28
 

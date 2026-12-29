@@ -226,7 +226,7 @@ fn pending_targets(client: &Client) -> Vec<String> {
         .collect()
 }
 
-/// "Check access": [`Client::check`] on a thread of its own. It only assumes roles and lists the accounts, so it does
+/// "Check access": [`Client::check`] on a thread of its own. It assumes the roles and makes one read through each, so it does
 /// not wait for a cycle or a sample that is reading AWS.
 pub(crate) fn start_check(shared: Arc<Shared>) {
     {

@@ -9,7 +9,7 @@ use anyhow::{Result, bail};
 use jiff::{SignedDuration, Timestamp};
 use serde_json::{Value, json};
 
-type Collector = fn(&Run, &Account, &str) -> Result<()>;
+pub type Collector = fn(&Run, &Account, &str) -> Result<()>;
 
 /// The collectors in the order qloudpulse runs them in a region.
 pub const COLLECTORS: &[(&str, Collector)] = &[

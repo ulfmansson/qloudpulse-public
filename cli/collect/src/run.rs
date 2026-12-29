@@ -1,7 +1,7 @@
 //! One cycle (collect, pack, deliver, prune) and the clock-aligned loop around it.
 
-use crate::access::{Access, Cause, Failure, Kind, Purpose, cause};
-use crate::aws::caller::Account;
+use crate::access::{Access, Cause, Failure, Kind, Purpose, REFUSED, cause};
+use crate::aws::caller::{Account, AwsError};
 use crate::aws::credentials::CredentialSource;
 use crate::aws::{Caller, Transport, UreqTransport};
 use crate::bundle;
@@ -166,6 +166,17 @@ impl Turn {
     }
 }
 
+/// What the reads of [`Client::check`] found, beside the failures.
+#[derive(Default)]
+struct Tried {
+    /// The accounts whose read failed.
+    unread: Vec<String>,
+    /// The bill's `EXPLAIN` got through.
+    bill: bool,
+    /// What failed for another reason than access, each with why.
+    unanswered: Vec<String>,
+}
+
 impl Client {
     /// The client for `config`, with the machine's credentials and network. `config_bytes`: the file it came from.
     pub fn new(config: Config, config_bytes: Vec<u8>) -> Result<Client> {
@@ -313,26 +324,34 @@ impl Client {
         access.failures.push(failure);
     }
 
-    /// What a cycle does before it collects, and nothing after: the credentials, the hub role and the organization's
-    /// accounts, each account's role, and the bill's own role. Only calls AWS does not charge for, and nothing is sent
-    /// to qloudpulse: a report of this would clear what a run found missing.
+    /// What a cycle does before it collects: the credentials, the hub role and the organization's accounts, each
+    /// account's role, and the bill's own role. Then one read through each of them, `ec2:DescribeRegions` in every
+    /// account and an `EXPLAIN` of the bill, since a role with no policy can be assumed too. Nothing is sent to
+    /// qloudpulse: a report of this would clear what a run found missing.
     pub fn check(&self) -> Check {
-        self.checked(&mut Access::default())
+        self.checked(&mut Access::default(), true)
+    }
+
+    /// [`Client::check`] without the reads: whether each role can be assumed, to try one before it is written to the
+    /// config ([`crate::aws_setup::settle`]).
+    pub fn check_roles(&self) -> Check {
+        self.checked(&mut Access::default(), false)
     }
 
     /// [`Client::check`], keeping what it saw of each role for the local UI's list.
     pub fn check_and_keep(&self) -> Check {
         let mut access = Access::default();
-        let check = self.checked(&mut access);
+        let check = self.checked(&mut access, true);
         crate::role_status::keep(self, &access, Timestamp::now());
         check
     }
 
-    fn checked(&self, access: &mut Access) -> Check {
+    fn checked(&self, access: &mut Access, reads: bool) -> Check {
         let caller = self.caller();
         access.quiet = true;
         let reached = self.reach(&caller, access);
         let mut bill = None;
+        let mut payer = None;
         if let Some(c) = &self.config.cur
             && !access.problems.iter().any(|p| p.kind == Kind::Credentials)
         {
@@ -341,14 +360,20 @@ impl Client {
                 Err(_) => (&[][..], None),
             };
             match self.payer(c, accounts, hub) {
-                Ok(payer) => {
-                    access.bill.clone_from(&c.role_arn);
-                    bill = Some(payer.id)
+                Ok(account) => {
+                    access.bill = Self::bill_role(c, accounts, access);
+                    bill = Some(account.id.clone());
+                    payer = Some((c, account));
                 }
                 Err(e) => self.no_payer(c, &e, access),
             }
         }
-        let (accounts, organization) = match reached {
+        let read = match &reached {
+            Ok(r) if reads => self.try_reads(caller, &r.accounts, payer, access),
+            Err(_) if reads => self.try_reads(caller, &[], payer, access),
+            _ => Tried::default(),
+        };
+        let (mut accounts, organization): (Vec<String>, _) = match reached {
             Ok(r) => (r.accounts.into_iter().map(|a| a.id).collect(), r.organization),
             Err(e) => {
                 if access.failures.is_empty() {
@@ -363,12 +388,91 @@ impl Client {
                 (vec![], None)
             }
         };
+        accounts.retain(|id| !read.unread.contains(id));
         Check {
             accounts,
             organization,
-            bill,
+            bill: bill.filter(|_| !reads || read.bill),
             cur: self.config.cur.is_some(),
             failures: access.failures.clone(),
+            unanswered: read.unanswered,
+        }
+    }
+
+    /// One read in each of `accounts`, and the bill's `EXPLAIN` through `payer`. A refusal is a failure in `access`;
+    /// anything else that fails may pass, and is only told.
+    fn try_reads(
+        &self,
+        caller: Caller,
+        accounts: &[Account],
+        payer: Option<(&crate::config::CurConfig, Account)>,
+        access: &mut Access,
+    ) -> Tried {
+        let mut tried = Tried::default();
+        for a in accounts {
+            let Err(e) = collect::enabled_regions(&caller, a, &self.config.home_region) else {
+                continue;
+            };
+            tried.unread.push(a.id.clone());
+            let refused = e
+                .downcast_ref::<AwsError>()
+                .is_some_and(|e| REFUSED.contains(&e.code.as_str()));
+            if refused {
+                let role = access.roles.get(&a.id).cloned();
+                access.failures.push(Failure {
+                    what: match role {
+                        Some(_) => "the account's role can be assumed, but AWS refused it ec2:DescribeRegions".into(),
+                        None => "AWS refused ec2:DescribeRegions to your own credentials".into(),
+                    },
+                    account: Some(a.id.clone()),
+                    role,
+                    error: format!("{e:#}"),
+                    refused: false,
+                });
+            } else {
+                tried.unanswered.push(format!("account {}: {e:#}", a.id));
+            }
+        }
+        let explained = payer.map(|(c, payer)| {
+            let settings = Self::cur_settings(c, Timestamp::now(), crate::startup::BILL_TIMEOUT);
+            (c, collect::cur::check(&caller, &payer, &settings))
+        });
+        access.explained = true;
+        access.refused_calls(&caller.into_records(), CallPlan::embedded());
+        let Some((c, explained)) = explained else { return tried };
+        let Err(e) = explained else {
+            tried.bill = true;
+            return tried;
+        };
+        let refused = access
+            .problems
+            .iter()
+            .find(|p| p.kind == Kind::Permission && p.purpose == Some(Purpose::Bill) && crate::startup::blocks(p));
+        let what = match refused.and_then(|p| p.action.as_deref()) {
+            Some(action) => format!("the bill cannot be read: AWS refused {action}"),
+            None if access.unnamed => "the bill cannot be read: AWS refused it".to_string(),
+            None => {
+                tried.unanswered.push(format!("the bill of {}: {e:#}", c.account));
+                return tried;
+            }
+        };
+        access.failures.push(Failure {
+            what,
+            account: Some(c.account.clone()),
+            role: access.bill.clone(),
+            error: format!("{e:#}"),
+            refused: false,
+        });
+        tried
+    }
+
+    /// The role the bill is read through ([`Client::payer`]); `None` with the client's own credentials.
+    fn bill_role(c: &crate::config::CurConfig, accounts: &[Account], access: &Access) -> Option<String> {
+        match &c.role_arn {
+            Some(role) => Some(role.clone()),
+            // Not among the accounts read: through the hub.
+            None if !accounts.iter().any(|a| a.id == c.account) => access.hub.clone(),
+            None => access.roles.get(&c.account).cloned(),
         }
     }
 
@@ -560,7 +664,7 @@ impl Client {
                 ("parallel", self.config.run.parallel.to_string()),
             ],
         );
-        let mut outcome = run.collect(&accounts, &regions);
+        let (mut outcome, mut stopped) = run.collect(&accounts, &regions);
         let mut bill_payer = None;
         if daily && let Some(c) = &self.config.cur {
             match self.payer(c, &accounts, hub.as_ref()) {
@@ -570,18 +674,16 @@ impl Client {
                     missing.bill = Bill::Missing(format!("the bill of {}: {e:#}", c.account));
                 }
                 Ok(payer) => {
-                    access.bill = match &c.role_arn {
-                        Some(role) => Some(role.clone()),
-                        // Not among the accounts read: through the hub.
-                        None if !accounts.iter().any(|a| a.id == payer.id) => access.hub.clone(),
-                        None => access.roles.get(&payer.id).cloned(),
-                    };
+                    access.bill = Self::bill_role(c, &accounts, access);
                     bill_payer = Some(payer.clone());
                     self.at(Phase::Reading("the bill"));
                     match self.read_bill(caller, c, &payer, now) {
                         Ok((cur, rows)) => {
                             outcome.cur = Some(cur);
                             missing.bill = Bill::Read;
+                            // After the bill, which gives what failed time to pass, and before the inventory, which
+                            // goes by the same answers.
+                            run.try_again(&accounts, &regions, &mut outcome, std::mem::take(&mut stopped));
                             self.at(Phase::Reading("the resources on the bill"));
                             let today = now.to_zoned_datetime(jiff::tz::TimeZone::UTC).date().to_string();
                             // Without a key nothing can be packed either: `pack` says so.
@@ -617,6 +719,8 @@ impl Client {
                 }
             }
         }
+        // Without a bill read, there was nothing to wait for.
+        run.try_again(&accounts, &regions, &mut outcome, stopped);
         if daily && self.config.carbon {
             self.at(Phase::Reading("the carbon estimate"));
             for account in &accounts {

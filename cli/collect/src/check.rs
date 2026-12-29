@@ -11,11 +11,14 @@ pub struct Check {
     pub accounts: Vec<String>,
     /// The organization, when its accounts could be listed.
     pub organization: Option<OrganizationOutcome>,
-    /// The payer account, when the role the bill is read through can be had.
+    /// The payer account, when the bill can be queried; of [`crate::run::Client::check_roles`], when the role it is
+    /// read through can be had.
     pub bill: Option<String>,
     /// The config reads the bill.
     pub cur: bool,
     pub failures: Vec<Failure>,
+    /// What was tried and failed for another reason than access, which may pass: no problem of the config's.
+    pub unanswered: Vec<String>,
 }
 
 impl Check {
@@ -80,13 +83,16 @@ impl Check {
             );
         }
         if let Some(payer) = &self.bill {
-            let _ = writeln!(out, "OK  the role for the bill, in {payer}, can be used");
+            let _ = writeln!(out, "OK  the bill, in {payer}, can be queried");
+        }
+        for what in &self.unanswered {
+            let _ = writeln!(out, "NOT CHECKED  {what}");
         }
         let _ = writeln!(
             out,
-            "Not tested: {}most permissions of the roles. A run shows those.",
+            "Not tested: the other permissions of the roles{}. A run shows those.",
             if self.cur {
-                "whether the bill can be read (AWS charges for the query), and "
+                ", and whether the export's files can be read"
             } else {
                 ""
             }
@@ -121,6 +127,7 @@ mod tests {
             organization: None,
             bill: None,
             cur: true,
+            unanswered: vec!["the bill of 111122223333: throttled".into()],
             failures: vec![
                 failure("the account's role could not be assumed", "444455556666", true),
                 failure("the account's role could not be assumed", "123456789012", true),
@@ -143,6 +150,16 @@ mod tests {
             "only where AWS refused: {text}"
         );
         assert!(text.contains("OK  1 account can be read: 111122223333"), "{text}");
-        assert!(text.contains("Not tested: whether the bill can be read"), "{text}");
+        assert!(
+            text.contains("NOT CHECKED  the bill of 111122223333: throttled"),
+            "{text}"
+        );
+        assert!(
+            text.ends_with(
+                "Not tested: the other permissions of the roles, and whether the export's files can be read. A run \
+                 shows those.\n"
+            ),
+            "{text}"
+        );
     }
 }

@@ -79,6 +79,8 @@ fn answer(stream: TcpStream, refuse: bool) {
         )
     } else if head.contains("listaccounts") {
         (200, r#"{"Accounts":[{"Id":"111122223333","State":"ACTIVE"}]}"#)
+    } else if head.contains("startqueryexecution") {
+        (400, r#"{"__type":"AccessDeniedException"}"#)
     } else {
         (400, r#"{"__type":"ValidationException"}"#)
     };
@@ -194,6 +196,36 @@ fn a_refused_role_ends_run_and_run_ui_with_status_1() {
     }
 }
 
+/// An hour that does not read the bill: the bundle is packed as ever, and the refusal said.
+#[test]
+fn run_once_ends_with_status_1_when_the_bill_is_refused() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let mut once = client(&root, &aws(false));
+    std::fs::remove_file(root.join("state/.last-packed")).unwrap();
+    let hour = jiff::Timestamp::now().to_zoned_datetime(jiff::tz::TimeZone::UTC).hour();
+    let config = root.join("qloudpulse-collect.toml");
+    let text = std::fs::read_to_string(&config).unwrap();
+    let more = format!(
+        "[cur]\naccount = \"111122223333\"\n[run]\ndaily_hour = {}\n",
+        (hour + 12) % 24
+    );
+    std::fs::write(&config, text + &more).unwrap();
+    let Output { status, stdout, stderr } = once.args(["run", "--once"]).output().unwrap();
+    let stderr = String::from_utf8_lossy(&stderr);
+    assert_eq!(status.code(), Some(1), "{stderr}");
+    let bundle = String::from_utf8_lossy(&stdout);
+    assert!(Path::new(bundle.trim()).is_file(), "{bundle} {stderr}");
+    assert!(
+        stderr.contains(&format!("AWS refused athena:StartQueryExecution to {HUB}")),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("error: the bundle was packed, but AWS refuses"),
+        "{stderr}"
+    );
+}
+
 #[test]
 fn with_the_access_the_loop_starts() {
     let tmp = tempfile::tempdir().unwrap();
@@ -252,7 +284,11 @@ fn a_role_is_assumed_again_with_the_credentials_of_that_moment() {
         .unwrap();
     let said = String::from_utf8_lossy(&stdout) + String::from_utf8_lossy(&stderr);
     assert_eq!(status.code(), Some(0), "{said}");
-    assert_eq!(*signed.lock().unwrap(), ["first", "second", "lasting"], "{said}");
+    assert_eq!(
+        *signed.lock().unwrap(),
+        ["first", "second", "lasting", "lasting"],
+        "{said}"
+    );
 }
 
 #[cfg(feature = "upload")]

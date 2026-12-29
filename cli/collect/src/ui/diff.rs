@@ -51,7 +51,7 @@ pub fn pretty(body: &str) -> String {
 fn pretty_xml(body: &str) -> Option<String> {
     let mut reader = Reader::from_str(body);
     reader.config_mut().trim_text(true);
-    let mut writer = Writer::new_with_indent(Vec::new(), b' ', 2);
+    let mut writer = Writer::new_with_indent(Vec::new(), ' ', 2);
     loop {
         match reader.read_event() {
             Ok(Event::Eof) => break,

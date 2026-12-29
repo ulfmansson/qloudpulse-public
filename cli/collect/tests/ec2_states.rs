@@ -222,7 +222,9 @@ fn collect(aws: &FakeEc2, spot_history: bool) -> (Vec<String>, Vec<Record>) {
         id: ACCOUNT.into(),
         credentials: Credentials::new("AKID", "secret", None, None, "test").into(),
     };
-    let outcome = run.collect(&[account], &REGIONS.map(str::to_string));
+    let (accounts, regions) = ([account], REGIONS.map(str::to_string));
+    let (mut outcome, stopped) = run.collect(&accounts, &regions);
+    run.try_again(&accounts, &regions, &mut outcome, stopped);
     let dir = tempfile::tempdir().unwrap();
     let meta = SnapshotMeta {
         tool_version: "test".into(),
