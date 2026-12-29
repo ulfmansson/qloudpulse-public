@@ -153,6 +153,31 @@ pub fn is_role_arn(arn: &str) -> bool {
         && parts[5].strip_prefix("role/").is_some_and(|n| !n.is_empty())
 }
 
+/// Why `role`, the value of `field`, cannot be the ARN of a role in `account`, which `entry` names: `None` when it is
+/// one. The text says what to write, for a bare name the ARN it would make.
+fn role_arn_error(field: &str, role: &str, account: &str, entry: &str) -> Option<String> {
+    match crate::access::role_account(role) {
+        Some(its) if its == account => None,
+        Some(its) => Some(format!(
+            "{field} {role:?} is a role in account {its}, but {entry} is {account:?}: name a role in account \
+             {account}, or correct the account"
+        )),
+        None => {
+            // What was meant: the name in something ARN-like, or the bare name, when it is one.
+            let name = role.split_once(":role/").map_or(role, |(_, name)| name).trim();
+            let name = if member_role_error(name).is_none() {
+                name
+            } else {
+                "<name>"
+            };
+            Some(format!(
+                "{field} {role:?} is not a role's ARN: write \"arn:aws:iam::{account}:role/{name}\", with the role's \
+                 path before its name if it has one"
+            ))
+        }
+    }
+}
+
 pub fn is_account_id(id: &str) -> bool {
     id.len() == 12 && id.bytes().all(|b| b.is_ascii_digit())
 }
@@ -619,9 +644,24 @@ impl Config {
             }
         }
         if let Some(c) = &self.cur
-            && (c.periods_back == 0 || c.periods_back > 3 || c.account.len() != 12)
+            && (c.periods_back == 0 || c.periods_back > 3 || !is_account_id(&c.account))
         {
             bail!("[cur] needs a 12-digit account and periods_back from 1 to 3");
+        }
+        for a in &self.accounts {
+            if !is_account_id(&a.id) {
+                bail!("[[accounts]] id {:?} is not a 12-digit account ID", a.id);
+            }
+            let entry = "the entry's id";
+            if let Some(e) = role_arn_error("[[accounts]] role_arn", &a.role_arn, &a.id, entry) {
+                bail!("{e}");
+            }
+        }
+        if let Some(c) = &self.cur
+            && let Some(role) = &c.role_arn
+            && let Some(e) = role_arn_error("[cur] role_arn", role, &c.account, "[cur] account")
+        {
+            bail!("{e}");
         }
         if let Some(o) = &self.organization {
             if !is_role_arn(&o.role_arn) {
@@ -1051,6 +1091,114 @@ mod tests {
         assert_eq!((org.role_arn.as_str(), org.exclude.len()), (arn, 1));
         assert!(org.member_role.is_none());
         assert!(with_organization(&starter(), "111122223333", None).is_err());
+    }
+
+    #[test]
+    fn every_role_in_the_file_is_checked() {
+        let error = |text: &str| parse(&format!("source_id = \"a\"\n{text}")).unwrap_err().to_string();
+        let account = |id: &str, role: &str| error(&format!("[[accounts]]\nid = \"{id}\"\nrole_arn = \"{role}\"\n"));
+        let bill = |role: &str| error(&format!("[cur]\naccount = \"444455556666\"\nrole_arn = \"{role}\"\n"));
+        let says = |e: String, parts: &[&str]| {
+            for part in parts {
+                assert!(e.contains(part), "{part:?} is not in {e:?}");
+            }
+        };
+
+        for id in ["1111", "11112222333a", "prod"] {
+            let e = account(id, "arn:aws:iam::111122223333:role/r");
+            says(e, &["[[accounts]] id", &format!("{id:?}"), "12-digit"]);
+        }
+        // A bare name, with a path too: the ARN it would make.
+        says(
+            account("111122223333", "devops/reader"),
+            &[
+                "[[accounts]] role_arn \"devops/reader\"",
+                "\"arn:aws:iam::111122223333:role/devops/reader\"",
+            ],
+        );
+        says(
+            bill("reader"),
+            &["[cur] role_arn \"reader\"", "\"arn:aws:iam::444455556666:role/reader\""],
+        );
+        // An ARN of something else, or one that is mistyped.
+        for bad in [
+            "",
+            "arn:aws:iam::111122223333:user/jane",
+            "arn:aws:iam::111122223333:role/",
+            "arn:aws:iam::1111:role/r",
+            "arn:aws:iam::111122223333:role/r ",
+            "arn:aws:sts::111122223333:assumed-role/r/session",
+        ] {
+            let form = "arn:aws:iam::111122223333:role/";
+            says(account("111122223333", bad), &["[[accounts]] role_arn", form]);
+            says(bill(bad), &["[cur] role_arn", "arn:aws:iam::444455556666:role/"]);
+        }
+        // A role in another account: a copy of the wrong line.
+        let other = "arn:aws:iam::123456789012:role/r";
+        says(
+            account("111122223333", other),
+            &[
+                "[[accounts]] role_arn",
+                other,
+                "in account 123456789012",
+                "\"111122223333\"",
+            ],
+        );
+        says(
+            bill(other),
+            &[
+                "[cur] role_arn",
+                other,
+                "in account 123456789012",
+                "[cur] account",
+                "444455556666",
+            ],
+        );
+        assert!(error("[cur]\naccount = \"11112222333a\"\n").contains("12-digit"));
+    }
+
+    #[test]
+    fn the_file_qloudpulses_page_writes_loads() {
+        // As `collectConfig` writes one: an organization, an account with a role of its own, and the bill.
+        let config = parse(
+            r#"source_id = "main"
+
+# Every account of your AWS Organization, listed each run through this role of yours in its management account.
+[organization]
+role_arn = "arn:aws:iam::111122223333:role/devops/reader"
+# Read in each account through this role of yours, assumed with your collector's own credentials.
+member_role = "devops/reader"
+# These accounts are not read.
+exclude = ["123456789012"]
+
+# Read through another role than the organization's.
+[[accounts]]
+id = "444455556666"
+role_arn = "arn:aws:iam::444455556666:role/audit"
+
+# The bill, from the collector that runs in your management account only.
+[cur]
+account = "111122223333"
+# Read through this role, assumed with your collector's own credentials.
+role_arn = "arn:aws:iam::111122223333:role/qloudpulse-collect-bill"
+scope_tag_keys = ["Team"]
+
+[identifiers]
+account_ids = "keep"
+resource_ids = "keep"
+"#,
+        )
+        .unwrap();
+        assert_eq!(config.accounts.len(), 1);
+        // Another partition's roles are roles too.
+        for partition in ["aws-cn", "aws-us-gov"] {
+            let role = format!("arn:{partition}:iam::111122223333:role/r");
+            parse(&format!(
+                "source_id = \"a\"\n[[accounts]]\nid = \"111122223333\"\nrole_arn = \"{role}\"\n\
+                 [cur]\naccount = \"111122223333\"\nrole_arn = \"{role}\"\n"
+            ))
+            .unwrap();
+        }
     }
 
     #[test]
