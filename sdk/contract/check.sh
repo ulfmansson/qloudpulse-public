@@ -7,6 +7,9 @@
 #   CONTRACT_CHECK=required sdk/contract/check.sh   compare; offline is a failure (CI)
 #   sdk/contract/check.sh --update   replace the copy with the hosted contract, then regenerate each library
 #
+# A timeout or a passing error of the API (408, 429, 500, 502, 503, 504) is tried again, CONTRACT_RETRIES times (4), one
+# second later and then twice as long each time; no new try starts after a minute. A contract that differs is not.
+#
 # CONTRACT_URL names another place to read it from (a self-hosted install, or a file:// URL in tests). Needs curl and
 # python3.
 set -eu
@@ -28,7 +31,7 @@ trap 'rm -rf "$work"' EXIT
 # curl's own exit code tells a contract we could not reach (no network, no DNS, a timeout, a proxy that refused the
 # tunnel) from an answer that is not the contract (an HTTP error from the API, which --fail turns into 22).
 set +e
-connect=$(curl -sS --fail --proto '=https,file' --tlsv1.2 --max-time 30 -w '%{http_connect}' -o "$work/hosted.json" "$url" 2>"$work/curl.err")
+connect=$(curl -sS --fail --proto '=https,file' --tlsv1.2 --max-time 30 --retry "${CONTRACT_RETRIES:-4}" --retry-max-time 60 -w '%{http_connect}' -o "$work/hosted.json" "$url" 2>"$work/curl.err")
 rc=$?
 set -e
 case "$connect" in 000 | 200 | "") ;; *) rc=7 ;; esac # the proxy, not the API, said no
