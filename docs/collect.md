@@ -708,15 +708,20 @@ qloudpulse-collect check
 ```
 
 `check` does what a cycle does before it collects: it reads the credentials, assumes the organization's hub role and
-lists its accounts, assumes each account's role, and assumes the bill's own role (`[cur] role_arn`). It prints each
-problem once, with the role, the accounts that have it and AWS's words, then the accounts that can be read, and exits
-with 1 when something failed. The local UI has it as **Check all roles** under **AWS accounts**, and as **Check
+lists its accounts, assumes each account's role, and assumes the bill's own role (`[cur] role_arn`). A role with no
+policy can be assumed too, so it then makes one read through each: `ec2:DescribeRegions` in every account, and with
+`[cur]` the `EXPLAIN` of the bill that `run` makes [when it starts](#checked-at-the-start). It prints each problem once,
+with the role, the accounts that have it, the action AWS refused and AWS's words, then what can be read, and exits
+with 1 when something failed. A read that fails for another reason, such as throttling or a table that is not there, is
+`NOT CHECKED` and no problem. The local UI has it as **Check all roles** under **AWS accounts**, and as **Check
 access** under **Run history**.
 
 - **It sends qloudpulse nothing**, also with `[deliver.qloudpulse]`. A report replaces the source's last one, and
   `check` does not test every permission, so its report would clear problems a run had found.
-- **It costs nothing at AWS.** It starts no Athena query, which AWS charges for, so it does not test whether the bill
-  can be read, nor most permissions. `run` tries the bill [when it starts](#checked-at-the-start); a run shows the rest.
+- **It scans no data.** Athena
+  [does not charge for an `EXPLAIN`](https://docs.aws.amazon.com/athena/latest/ug/athena-explain-statement.html). It
+  reads the table's definition from AWS Glue, which can charge for requests above its free tier.
+- **It does not test the roles' other permissions**, nor whether the export's own files can be read. A run shows those.
 
 ### Checked at the start
 
@@ -750,7 +755,8 @@ What to change: https://app.qloudpulse.com/account/offline?company=acme&source=m
   The bill is tried once a day, so the strip keeps saying that it was not read until a daily run reads it.
 - **`run --once` is not checked first**: it is a cycle of its own each time, and should send what it can read. It ends
   with status 1 when the cycle failed, and also when the bundle was packed and delivered without the organization's
-  listing, the management account or the bill, which it names. Keep a CronJob from running it again for that
+  listing, the management account or the bill, which it names. A cycle that does not read the bill is followed by the
+  bill's `EXPLAIN`, and when AWS refuses that, the command names what to allow and ends with status 1 as well. Keep a CronJob from running it again for that
   (`backoffLimit: 0`): each try reads everything anew, and the bill too when the pod has no volume. qloudpulse's
   Collection page shows it as a single run with no next run of its own: what starts it again is not known to it.
 

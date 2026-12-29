@@ -1041,7 +1041,7 @@ fn start(s: Arc<Shared>, keys: Vec<Setting>, work: impl FnOnce(&Shared) -> Resul
 fn save(s: &Shared, base: &str, want: &AwsSetup, local: Option<&Local>) -> Result<Saved> {
     let roles = config(s)?.map(|c| Roles::load(&c)).unwrap_or_default();
     let name = |id: &str| named(&roles, id);
-    let check = |c| Ok(Client::new(c, vec![])?.check());
+    let check = |c| Ok(Client::new(c, vec![])?.check_roles());
     let mut saved = setup_form::save(&s.config_path, base, want, local, &check, &name)?;
     written(s, &mut saved);
     Ok(saved)
@@ -1052,7 +1052,7 @@ fn read_account(s: &Shared, base: &str, id: &str, own: Option<&str>) -> Result<S
     let config = config(s)?.context("there is no config file")?;
     let roles = Roles::load(&config);
     let name = |id: &str| named(&roles, id);
-    let check = |c| Ok(Client::new(c, vec![])?.check());
+    let check = |c| Ok(Client::new(c, vec![])?.check_roles());
     // The organization's other accounts, as far as they are known: only this one is tried.
     let mut others = roles.read_by(&config);
     others.extend(roles.left_out(&config).into_keys());

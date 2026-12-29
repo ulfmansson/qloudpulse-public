@@ -269,7 +269,9 @@ pub fn sync(path: &Path) -> Outcome {
         return Outcome::Off;
     }
     let transport = UreqTransport::with_timeout(Duration::from_secs(10));
-    let outcome = sync_with(&transport, path, &|config| Ok(Client::new(config, vec![])?.check()));
+    let outcome = sync_with(&transport, path, &|config| {
+        Ok(Client::new(config, vec![])?.check_roles())
+    });
     *LAST.lock().unwrap_or_else(|e| e.into_inner()) = Some((Timestamp::now(), outcome.clone()));
     outcome
 }
