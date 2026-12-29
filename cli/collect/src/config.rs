@@ -96,6 +96,11 @@ pub struct OrganizationConfig {
     /// the hub reads the management account and assumes `qloudpulse-collect` in every other.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub member_role: Option<String>,
+    /// The external id sent with every role of the organization: the one read in each account, and the hub. One id
+    /// for both, since one role may be both, and AWS ignores an id that a role's trust policy does not ask for, as
+    /// the stack's do not.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub external_id: Option<String>,
     /// Accounts of the organization not to read.
     #[serde(default)]
     pub exclude: Vec<String>,
@@ -117,6 +122,14 @@ impl OrganizationConfig {
         let partition = self.role_arn.split(':').nth(1).unwrap_or("aws");
         format!("arn:{partition}:iam::{id}:role/{}", self.member_role_name())
     }
+}
+
+/// Whether `id` can be an ExternalId, as `sts:AssumeRole` takes one.
+fn is_external_id(id: &str) -> bool {
+    (2..=1224).contains(&id.len())
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"_+=,.@:/-".contains(&b))
 }
 
 /// Why `role` is not an IAM role's name, optionally after its path (`devops/reader`): `None` when it is one. The
@@ -676,6 +689,9 @@ impl Config {
             if let Some(e) = o.member_role.as_deref().and_then(member_role_error) {
                 bail!("{e}");
             }
+            if let Some(id) = o.external_id.as_deref().filter(|id| !is_external_id(id)) {
+                bail!("[organization] external_id {id:?} is not one AWS takes: 2-1224 of A-Z a-z 0-9 _+=,.@:/-");
+            }
         }
         if let Some(e) = &self.environment {
             crate::derive::Deriver::new(e).context("an [environment] rule pattern")?;
@@ -849,6 +865,8 @@ home_region = "eu-west-1"
 #                     # its path, if any: "devops/reader"), instead of the stack set's. Each account, the management
 #                     # account too, is then read through it, assumed with these credentials; the hub only lists the
 #                     # accounts (the template's MemberRole parameter makes that hub alone).
+# external_id = "..."   # optional: when the trust policy of a role of your own asks for one. Sent with that role in
+#                     # each account, and with the role that lists the accounts.
 # exclude = []        # accounts not to read, e.g. ["444455556666"]
 
 key_file = "qloudpulse-collect.key"      # created by `init`; back it up: losing it changes every pseudonym
@@ -1261,12 +1279,26 @@ resource_ids = "keep"
             .is_err()
         );
 
+        // An external id of its own, which nothing writes but a person.
+        let with_id = |id: &str| {
+            parse(&format!(
+                "source_id = \"a\"\n[organization]\nrole_arn = \"{hub}\"\nexternal_id = \"{id}\"\n"
+            ))
+        };
+        let id = with_id("acme:collect/1").unwrap().organization.unwrap().external_id;
+        assert_eq!(id.as_deref(), Some("acme:collect/1"));
+        for bad in ["", "x", "two words", &"x".repeat(1225)] {
+            let e = with_id(bad).unwrap_err().to_string();
+            assert!(e.contains("[organization] external_id"), "{bad:?}: {e}");
+        }
+
         // init --organization --member-role writes it; again without --member-role keeps it.
         let written = with_organization(&starter(), hub, Some("devops/reader")).unwrap();
         assert_eq!(
             parse(&written).unwrap().organization.unwrap().member_role.as_deref(),
             Some("devops/reader")
         );
+        assert!(parse(&written).unwrap().organization.unwrap().external_id.is_none());
         let again = with_organization(&written, hub, None).unwrap();
         assert_eq!(
             parse(&again).unwrap().organization.unwrap().member_role.as_deref(),

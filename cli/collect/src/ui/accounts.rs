@@ -204,6 +204,37 @@ impl Needs {
     }
 }
 
+/// The external id the config gives with a pasted role, and where the file takes one for it.
+#[derive(Debug, PartialEq, Eq)]
+struct ExternalId {
+    id: Option<String>,
+    section: &'static str,
+}
+
+impl ExternalId {
+    /// For `role`, an ARN, pasted for `purpose`. `organization`: the config reads one, or will by the answers given.
+    fn of(purpose: For, config: Option<&Config>, organization: bool, role: &str) -> ExternalId {
+        match purpose {
+            For::Bill => ExternalId {
+                id: config.and_then(|c| c.cur.as_ref()?.external_id.clone()),
+                section: "[cur]",
+            },
+            For::Listing | For::Default if organization => ExternalId {
+                id: config.and_then(|c| c.organization.as_ref()?.external_id.clone()),
+                section: "[organization]",
+            },
+            _ => {
+                let account = crate::access::role_account(role);
+                let own = account.and_then(|id| config?.account(&id));
+                ExternalId {
+                    id: own.and_then(|a| a.external_id.clone()),
+                    section: "the account's [[accounts]] entry",
+                }
+            }
+        }
+    }
+}
+
 /// The box that checks a role a person pastes.
 pub struct Paste {
     pub command: String,
@@ -231,13 +262,20 @@ impl Paste {
     }
 
     /// Compares what was pasted with what the client calls. Here: nothing of it is sent, logged or kept.
-    fn check(&mut self, s: &Shared, config: Option<&Config>, external_id: Option<&str>, needs: &dyn Fn(&str) -> Needs) {
+    fn check(
+        &mut self,
+        s: &Shared,
+        config: Option<&Config>,
+        external_id: &dyn Fn(&str) -> ExternalId,
+        needs: &dyn Fn(&str) -> Needs,
+    ) {
         if self.pasted.trim().is_empty() {
             self.error = "Paste the role first.".into();
             return;
         }
         let role = role_paste::pasted_role(&self.pasted).unwrap_or_default();
         let needs = needs(&role);
+        let external_id = external_id(&role);
         if self.runner.is_empty() {
             self.runner = find_runner(s, config).unwrap_or_default();
         }
@@ -254,7 +292,8 @@ impl Paste {
         };
         let asked = Asked {
             runs_as: &runs_as,
-            external_id,
+            external_id: external_id.id.as_deref(),
+            external_id_in: external_id.section,
             by_lister: needs.lister.is_some(),
             assumes: needs.assumes.as_deref(),
         };
@@ -870,16 +909,9 @@ fn change(s: &Arc<Shared>, fields: &Fields) -> Result<Response> {
         };
         let payer = config.cur.as_ref().filter(|c| c.role_arn.is_none());
         let payer = payer.map(|c| c.account.as_str());
-        let external_id = match setting {
-            Some(Setting::BillRole) => config.cur.as_ref().and_then(|c| c.external_id.clone()),
-            Some(Setting::Account(id)) => {
-                let own = config.accounts.iter().find(|a| a.id == id);
-                own.and_then(|a| a.external_id.clone())
-            }
-            _ => None,
-        };
+        let external_id = |role: &str| ExternalId::of(purpose, Some(&config), organization.is_some(), role);
         let mut paste = Paste::new(s, &role, fields);
-        paste.check(s, Some(&config), external_id.as_deref(), &|role| {
+        paste.check(s, Some(&config), &external_id, &|role| {
             Needs::of(purpose, organization.as_ref(), payer, role)
         });
         return again(String::new(), Some(paste));
@@ -1156,11 +1188,13 @@ fn steps(s: &Arc<Shared>, fields: &Fields) -> Result<Response> {
         let organization = hub.filter(|_| form.scope == "org").map(|role_arn| OrganizationConfig {
             role_arn,
             member_role: (form.role == "own").then(|| form.default_name().into()),
+            external_id: None,
             exclude: vec![],
         });
         let own_bill = now.get(&Setting::BillRole).is_some() && now.get(&Setting::PayerAccount) == Some(&form.payer);
         let payer = (!own_bill).then_some(form.payer.as_str());
-        paste.check(s, config.as_ref(), None, &|role| {
+        let external_id = |role: &str| ExternalId::of(For::Default, config.as_ref(), form.scope == "org", role);
+        paste.check(s, config.as_ref(), &external_id, &|role| {
             Needs::of(For::Default, organization.as_ref(), payer, role)
         });
         return setup_page(s, config.as_ref(), form, 4, vec![], Some(paste));
@@ -1410,6 +1444,7 @@ mod tests {
         OrganizationConfig {
             role_arn: role(A, listing),
             member_role: member_role.map(String::from),
+            external_id: None,
             exclude: vec![],
         }
     }
@@ -1430,6 +1465,31 @@ mod tests {
         let needs = Needs::of(For::Listing, Some(&o), None, &role(A, "lister"));
         assert!(needs.for_use.account && needs.for_use.lists);
         assert_eq!(needs.assumes.as_deref(), Some(others));
+    }
+
+    #[test]
+    fn an_external_id_goes_where_the_role_is_named() {
+        let text = format!(
+            "source_id = \"a\"\n[organization]\nrole_arn = \"{}\"\nmember_role = \"reader\"\nexternal_id = \"x-org\"\n\
+             [[accounts]]\nid = \"{B}\"\nrole_arn = \"{}\"\nexternal_id = \"x-own\"\n\
+             [cur]\naccount = \"{A}\"\nrole_arn = \"{}\"\nexternal_id = \"x-bill\"\n",
+            role(A, "lister"),
+            role(B, "audit"),
+            role(A, "bill")
+        );
+        let config: Config = toml::from_str(&text).unwrap();
+        let of = |purpose, organization, id, name| {
+            let e = ExternalId::of(purpose, Some(&config), organization, &role(id, name));
+            (e.id.unwrap_or_default(), e.section)
+        };
+        let entry = "the account's [[accounts]] entry";
+        assert_eq!(of(For::Bill, true, A, "bill"), ("x-bill".into(), "[cur]"));
+        assert_eq!(of(For::Listing, true, A, "lister"), ("x-org".into(), "[organization]"));
+        assert_eq!(of(For::Default, true, A, "reader"), ("x-org".into(), "[organization]"));
+        assert_eq!(of(For::Own, true, B, "audit"), ("x-own".into(), entry));
+        // Without an organization the default role is each entry's.
+        assert_eq!(of(For::Default, false, B, "audit"), ("x-own".into(), entry));
+        assert_eq!(of(For::Default, false, A, "reader"), (String::new(), entry));
     }
 
     #[test]

@@ -872,9 +872,10 @@ impl Client {
             }
             let role = org.member_role_arn(id);
             let assumed = if own_role {
-                self.credentials.assume(&role, None)
+                self.credentials.assume(&role, org.external_id.as_deref())
             } else {
-                self.credentials.assume_from(&hub.credentials, &role)
+                self.credentials
+                    .assume_from(&hub.credentials, &role, org.external_id.as_deref())
             };
             match assumed {
                 Ok(credentials) => {
@@ -934,7 +935,7 @@ impl Client {
             id: org.management_account().to_string(),
             credentials: self
                 .credentials
-                .assume(&org.role_arn, None)
+                .assume(&org.role_arn, org.external_id.as_deref())
                 .context("assuming the organization's hub role")?,
         };
         access.hub = Some(org.role_arn.clone());

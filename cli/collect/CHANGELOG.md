@@ -10,6 +10,11 @@ whose section has no date, or while Unreleased still has lines.
 
 ## [Unreleased]
 
+- **`[organization]` takes an `external_id`.** It is sent with the role read in each account and with the role that lists
+  the accounts, for a company whose own role has a trust policy that asks for one. No command and no page writes it: add
+  it by hand, **after** every collector that reads the file is updated, since an older one refuses the key. The local
+  UI's **Paste a role to check it** now says which part of the file the id goes in: `[organization]`, `[cur]` or the
+  account's `[[accounts]]` entry. [An external id](../../docs/collect.md#an-external-id).
 - **A collector that stopped is tried a second time.** When AWS failed, throttled or could not be reached for longer
   than a call's retries take, about 15 seconds, that collector's data was missing from the hour's bundle. Each such
   collector is now run once more later in the same run, after the bill when it is read. What is read then is in the

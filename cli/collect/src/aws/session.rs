@@ -379,7 +379,7 @@ mod tests {
         let sts = Sts::new();
         let source = sts.source();
         let hub = source.assume(HUB, None).unwrap();
-        let members = [MEMBER, OTHER].map(|m| source.assume_from(&hub, m).unwrap());
+        let members = [MEMBER, OTHER].map(|m| source.assume_from(&hub, m, None).unwrap());
         let first = sts.key(&hub, 0).unwrap();
         assert_eq!(sts.asked()[1..], [MEMBER, OTHER].map(|m| format!("{first} {m} -")));
 
@@ -402,7 +402,7 @@ mod tests {
         let sts = Sts::new();
         let source = sts.source();
         let hub = source.assume(HUB, None).unwrap();
-        let member = source.assume_from(&hub, MEMBER).unwrap();
+        let member = source.assume_from(&hub, MEMBER, None).unwrap();
         let first = sts.key(&member, 0).unwrap();
 
         *sts.0.own.lock().unwrap() = Some("UnauthorizedException: Session token not found or invalid");

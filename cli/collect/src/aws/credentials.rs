@@ -84,8 +84,8 @@ impl CredentialSource {
     /// Credentials for `role_arn`, assumed with `from`: a member account's role, from the organization's hub role.
     /// AWS ends a chained session after an hour at most, whatever the role allows, and a daily cycle can take longer:
     /// the [`Session`] assumes the role again in time, from the hub's session, which is renewed first when it has to be.
-    pub fn assume_from(&self, from: &Session, role_arn: &str) -> Result<Session> {
-        Session::role(self.roles.clone(), Some(from.clone()), role_arn, None)
+    pub fn assume_from(&self, from: &Session, role_arn: &str, external_id: Option<&str>) -> Result<Session> {
+        Session::role(self.roles.clone(), Some(from.clone()), role_arn, external_id)
     }
 }
 
