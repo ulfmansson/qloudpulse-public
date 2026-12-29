@@ -440,7 +440,7 @@ enum Verdict {
 }
 
 /// `text`, the config at `path`, with what `want` changes in it, each new role tried first. `check` is
-/// [`crate::run::Client::check`] for a config: it assumes roles as a cycle does, and collects nothing.
+/// [`crate::run::Client::check_roles`] for a config: it assumes roles as a cycle does, and collects nothing.
 ///
 /// A role that cannot be used leaves the old one in place. `member_role` is refused only when it works in none of the
 /// accounts. What belongs together stays together: the organization with its roles, the payer with the bill's role, the
@@ -576,6 +576,7 @@ fn verdicts(
             organization: None,
             bill: None,
             cur: false,
+            unanswered: vec![],
             failures: vec![crate::access::Failure {
                 what: format!("{e:#}"),
                 account: None,
@@ -985,7 +986,7 @@ pub(crate) mod tests {
             let mut client = Client::new(config, vec![])?;
             client.credentials = CredentialSource::from_roles(Box::new(self.clone()));
             client.transport = Box::new(self.clone());
-            Ok(client.check())
+            Ok(client.check_roles())
         }
         pub(crate) fn tried(&self) -> Vec<String> {
             self.tried.lock().unwrap().clone()

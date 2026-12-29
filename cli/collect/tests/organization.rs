@@ -464,13 +464,14 @@ fn an_account_in_accounts_is_read_through_its_own_role_beside_the_hub_too() {
     );
 }
 
-/// Fails the test on any call but the listing.
+/// Fails the test on any call but the listing and the one read in each account.
 struct OnlyLists(FakeAws);
 
 impl Transport for OnlyLists {
     fn send(&self, request: &HttpRequest) -> Result<HttpResponse> {
         let lists = request.headers.iter().any(|(_, v)| v.ends_with(".ListAccounts"));
-        assert!(lists, "check called {} {}", request.method, request.url);
+        let regions = String::from_utf8_lossy(&request.body).contains("Action=DescribeRegions");
+        assert!(lists || regions, "check called {} {}", request.method, request.url);
         self.0.send(request)
     }
 }
