@@ -63,11 +63,16 @@ pod is not certain. Any pod in the cluster can send to that port, and no earlier
 JVM uses of its memory", says how to turn it on from an older chart, how a program sends, what a pod that means harm could
 do, and what each series is called.
 
-This release sends the same about a sidecar, an init container with \`restartPolicy: Always\`, as about an ordinary
+From 0.9.0 on it sends the same about a sidecar, an init container with \`restartPolicy: Always\`, as about an ordinary
 container: what it requests, its memory limit, and whether it works. Up to 0.8.0 a sidecar's requests are not sent, though
 its use is, so a pod with a large one is charged too little and the difference shows as unused. After the upgrade cost
 moves from unused to such pods. Other init containers are not sent. docs/agent.md, "Sidecars and other init containers", has the details.
-With \`images=true\` an image's name is now as the pod spec has it, \`nginx\` and not \`docker.io/library/nginx\`.
+
+From 0.9.0 on the Collector is 0.166.0, and was 0.163.2 before. When the address it sends to does not answer for a few
+seconds, it now tries again where it used to drop what it held. With \`images=true\` an image's name is as the pod spec
+has it, \`nginx\`, and not \`docker.io/library/nginx\`, or only \`sha256\` for an image pinned by digest. The marking of
+Java and .NET reads the same name, so it can now mark containers whose image is pinned by digest, which it could miss
+before. The names of the metrics are the same.
 
 With \`profiles.enabled=true\` (off by default, and never in the plain YAML) it also runs Grafana Alloy $alloy_version
 on every node, for Cost by code, pulled by digest:

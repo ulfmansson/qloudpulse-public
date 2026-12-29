@@ -50,7 +50,8 @@ chart's default for any you leave out. From 0.5.0 on the agent marks the
 that look like .NET too; `--set runtimeHint=false` turns both off.
 From 0.6.0 on it also sends, by default, what says
 [which workloads do not work or are not used](#which-workloads-do-not-work-or-are-not-used);
-`--set workloadState=false` turns that off.
+`--set workloadState=false` turns that off. From 0.9.0 on it sends what [sidecars](#sidecars-and-other-init-containers)
+request too, and with `images` on, an image's name [as the pod spec has it](#what-it-sends).
 
 ## Install with plain YAML
 
@@ -166,7 +167,7 @@ The agent reads each pod's CPU and memory use from the kubelet on its node, over
 service account token with every request. Before it sends the token it checks the kubelet's serving certificate against
 the cluster CA, the `ca.crt` every pod is given with its service account. This is what the OpenTelemetry Collector does
 for `auth_type: serviceAccount` when `insecure_skip_verify` is left at its default, `false`: see "Custom CA" and
-"Optional parameters" in the
+"Configuration Options Reference" in the
 [Kubelet Stats Receiver's README](https://github.com/open-telemetry/opentelemetry-collector-contrib/blob/v0.166.0/receiver/kubeletstatsreceiver/README.md).
 
 The check passes where kubelets ask the cluster for their serving certificate and the cluster signs it:
@@ -243,7 +244,7 @@ drop everything else.
 
 | Metric | From | Says |
 |---|---|---|
-| `k8s_container_cpu_request`, `k8s_container_memory_request_bytes` | Kubernetes API | What each container requested. From the first release after 0.8.0 on, [sidecars](#sidecars-and-other-init-containers) too |
+| `k8s_container_cpu_request`, `k8s_container_memory_request_bytes` | Kubernetes API | What each container requested. From chart 0.9.0 on, [sidecars](#sidecars-and-other-init-containers) too |
 | `k8s_container_memory_limit_bytes` | Kubernetes API | The memory limit of each container that has one, from chart 0.5.0 on |
 | `k8s_pod_phase` | Kubernetes API | Whether each pod is running |
 | `k8s_node_allocatable_cpu`, `k8s_node_allocatable_memory_bytes` | Kubernetes API | What each node has to give |
@@ -257,9 +258,9 @@ drop everything else.
 
 Each carries the names of its cluster, namespace, pod, container, node and owning workload, those of them it has.
 Pod and namespace labels are sent only if you list them, on `k8s_pod_phase` alone. Image names and tags are sent only if
-`images` is on, on `k8s_container_ready` alone. From the first release after 0.8.0 on, an image's name is as the pod spec has it,
-`nginx`, and not as the node's runtime writes it, `docker.io/library/nginx`. What says Java or .NET is one label,
-`runtime_hint="java"` or `runtime_hint="dotnet"`.
+`images` is on, on `k8s_container_ready` alone. From chart 0.9.0 on, an image's name is as the pod spec has it, `nginx`,
+and not as the node's runtime writes it, `docker.io/library/nginx`, or only `sha256` for an image pinned by digest. What
+says Java or .NET is one label, `runtime_hint="java"` or `runtime_hint="dotnet"`.
 The two node metrics also say [what each node is](#what-each-node-is). From 0.7.0 on, the
 agent's own pod says which version of the agent it is, as one label, `qloudpulse_agent_version`, on its own
 `k8s_pod_phase` alone: it is how qloudpulse can tell you that a newer release is out. No logs, events, messages, traces,
@@ -269,7 +270,7 @@ environment variables or Secrets are sent. With `jvm.enabled` on, six more serie
 ### Sidecars and other init containers
 
 A sidecar is an init container with `restartPolicy: Always`: a proxy, a log shipper, or the Docker daemon beside a CI job.
-It runs for as long as its pod does, and the node keeps what it requests free for it. From the first release after 0.8.0
+It runs for as long as its pod does, and the node keeps what it requests free for it. From chart 0.9.0
 on, the agent sends the same about a sidecar as about an ordinary container, its requests among them. The one exception
 is [what its variables say of Java or .NET](#which-containers-look-like-java-or-net).
 
@@ -314,8 +315,8 @@ only the containers that look like Java or .NET add any.
 - **It misses more .NET than Java.** Microsoft's images set `ASPNETCORE_HTTP_PORTS` and others inside the image, where
   the pod spec does not show them. So a service built on one of them, under a name of your own and with none of the nine
   variables in its pod spec, is not marked.
-- **Of a [sidecar](#sidecars-and-other-init-containers) only the image's name is looked at**, from the first release
-  after 0.8.0 on, and not its variables. Up to 0.8.0 neither is looked at.
+- **Of a [sidecar](#sidecars-and-other-init-containers) only the image's name is looked at**, from chart 0.9.0
+  on, and not its variables. Up to 0.8.0 neither is looked at.
 - **One pipeline reads the pod spec for it.** Every four minutes `k8s_objects/runtime_hint` lists the pods that have not
   finished, with their whole specs, in two halves two minutes apart. Its first step, `redaction/runtime_hint`, drops
   everything but the names of the pod, its containers and their variables, and masks each variable's name that is
@@ -363,7 +364,7 @@ sent.
 - **A healthy pod adds two series**, its traffic. A Deployment or a StatefulSet adds two, and a container that is broken
   up to three: its restarts, that it is not ready, and the reason. A container that has finished, such as a Job's, is not
   ready either, and says so until its pod is removed. A namespace adds one, and a CronJob one.
-- **What it does not see.** Only a pod's ordinary containers and, from the first release after 0.8.0 on, its
+- **What it does not see.** Only a pod's ordinary containers and, from chart 0.9.0 on, its
   [sidecars](#sidecars-and-other-init-containers) are looked at. While another init container fails, the ordinary
   containers, and the sidecars listed after it, say that they are not ready, with no reason. When a Job's work is done
   Kubernetes stops its pod's sidecars, and one that exits with an error then says `Error` until the pod is removed. A
