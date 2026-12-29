@@ -10,6 +10,8 @@ whose section has no date, or while Unreleased still has lines.
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-29
+
 - **Try your config with this version before you update a collector that runs unattended.** Two things that passed in
   0.5.1 can now stop. A config with a role that cannot work is refused, so `run` does not start. `check` ends with
   status 1 when a role can be assumed but AWS refuses what it is for, and so does `run --once` when AWS refuses the
