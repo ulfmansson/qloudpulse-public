@@ -560,7 +560,7 @@ impl Client {
                 ("parallel", self.config.run.parallel.to_string()),
             ],
         );
-        let mut outcome = run.collect(&accounts, &regions);
+        let (mut outcome, mut stopped) = run.collect(&accounts, &regions);
         let mut bill_payer = None;
         if daily && let Some(c) = &self.config.cur {
             match self.payer(c, &accounts, hub.as_ref()) {
@@ -582,6 +582,9 @@ impl Client {
                         Ok((cur, rows)) => {
                             outcome.cur = Some(cur);
                             missing.bill = Bill::Read;
+                            // After the bill, which gives what failed time to pass, and before the inventory, which
+                            // goes by the same answers.
+                            run.try_again(&accounts, &regions, &mut outcome, std::mem::take(&mut stopped));
                             self.at(Phase::Reading("the resources on the bill"));
                             let today = now.to_zoned_datetime(jiff::tz::TimeZone::UTC).date().to_string();
                             // Without a key nothing can be packed either: `pack` says so.
@@ -617,6 +620,8 @@ impl Client {
                 }
             }
         }
+        // Without a bill read, there was nothing to wait for.
+        run.try_again(&accounts, &regions, &mut outcome, stopped);
         if daily && self.config.carbon {
             self.at(Phase::Reading("the carbon estimate"));
             for account in &accounts {

@@ -566,6 +566,12 @@ qloudpulse shows when `run` runs next, and a `run --once` as a single run with n
   renewed: once they end, no role can be assumed again.
 - **It keeps its AWS setup the same as on the web**, before each cycle:
   [One AWS setup, here and on the web](#one-aws-setup-here-and-on-the-web).
+- **What stopped is tried a second time.** Each call AWS throttles, fails (a 5xx) or does not answer is retried for
+  about 15 seconds. When that is not enough, the log says `collector stopped`, the run goes on, and that collector is run
+  once more in that account and region: after the bill on the cycle that reads it, else after everything else. Calls
+  already answered are not made again, and refused ones are not retried. What is read then is not a failure: the log
+  says `collector read on the second try`, and `stopped collectors tried again` how many were read. After five minutes
+  no further account and region is taken up, so a network that stays down does not hold a run for long.
 - **What could not be read is in the manifest's `failures`**, in the log and in Run history. The daily inventory goes on
   past a call that fails, and gives one line for each account and error with how many calls it stopped, such as
   `111122223333 infra: 220 calls failed: ExpiredToken`. A resource that is gone and a setting that does not exist are

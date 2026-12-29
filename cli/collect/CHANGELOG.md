@@ -10,6 +10,11 @@ whose section has no date, or while Unreleased still has lines.
 
 ## [Unreleased]
 
+- **A collector that stopped is tried a second time.** When AWS failed, throttled or could not be reached for longer
+  than a call's retries take, about 15 seconds, that collector's data was missing from the hour's bundle. Each such
+  collector is now run once more later in the same run, after the bill when it is read. What is read then is in the
+  bundle in place of the error, and not in the manifest's `failures`. Refused calls are not made again, and the second
+  try takes up nothing new after five minutes. [Every hour](../../docs/collect.md#every-hour).
 - **A role in the config that cannot work is refused when the file loads.** `[[accounts]] id` must be a 12-digit account
   ID, `[[accounts]] role_arn` and `[cur] role_arn` the ARN of a role, and each role's account the one its entry names
   (`id`, `[cur] account`). The error names the field, the value and what to write. Before, such a file loaded, and each
