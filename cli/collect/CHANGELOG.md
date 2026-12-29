@@ -35,6 +35,12 @@ whose section has no date, or while Unreleased still has lines.
   asks again each day it stays up, and so does `ui`. A `run` without a terminal (cron, systemd, Kubernetes) or with
   `--log-json` still never contacts GitHub, and `QLOUDPULSE_NO_UPDATE_CHECK=1` turns it off.
   [Updates](../../docs/collect.md#updates).
+- **One list of what reading the bill takes.** `policy` left out the S3 reads, and the check of a pasted role let a
+  role through that may not list the export's bucket. With `[cur]` set, `policy` now prints all of it, with a name to
+  replace for each of the two buckets, and the check in the local UI asks for the same, so it can ask for a read more
+  than before (`glue:GetPartitions`, `s3:ListBucket`, `s3:GetBucketLocation`). The organization's template can give
+  the hub these too: set `BillBucket` when the management account is the payer. Left empty, the roles are as before.
+  [The bill](../../docs/collect.md#the-bill).
 - **`check` reads something through every role.** A role that can be assumed and has no policy used to pass. `check`,
   and **Check access** in the local UI, now also ask for `ec2:DescribeRegions` in each account, and have Athena plan a
   query of the bill (an `EXPLAIN`, which it does not charge for). What AWS refuses is a `PROBLEM` with the action

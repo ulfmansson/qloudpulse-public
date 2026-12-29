@@ -8,6 +8,7 @@
 use crate::access::role_account;
 use crate::callplan::CallPlan;
 use crate::config::Config;
+use crate::policy::on_bill_buckets;
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
@@ -136,13 +137,13 @@ pub fn reads(config: Option<&Config>, for_use: Use) -> Vec<String> {
     }
     if bill {
         // Athena reads the table's definition, the export's files and its own results as the caller.
-        out.extend(["glue:GetDatabase", "glue:GetTable", "s3:GetObject", "s3:PutObject"].map(String::from));
+        out.extend(crate::policy::bill_actions());
     }
     out.into_iter().collect()
 }
 
 /// What only works on the bill's own tables and buckets: a role may, and should, allow it there alone.
-const SOME_RESOURCES: &[&str] = &["glue:", "athena:", "s3:GetObject", "s3:PutObject"];
+const SOME_RESOURCES: &[&str] = &["glue:", "athena:"];
 
 /// A few that change or delete, to notice a role that is not read-only.
 const WRITES: &[&str] = &[
@@ -437,7 +438,7 @@ fn allowed(statements: &[Value], needed: &[String], report: &mut Report) {
         if about("Deny").next().is_some() {
             maybe_denied.push(action.as_str());
         }
-        let some = SOME_RESOURCES.iter().any(|p| action.starts_with(p));
+        let some = SOME_RESOURCES.iter().any(|p| action.starts_with(p)) || on_bill_buckets(action);
         if about("Allow").any(|s| !conditional(s) && (everywhere(s) || some)) {
             fine += 1;
         } else if about("Allow").next().is_some() {
@@ -456,9 +457,7 @@ fn allowed(statements: &[Value], needed: &[String], report: &mut Report) {
             format!("Add {n} read{}", if n == 1 { "" } else { "s" }),
             missing.join(", "),
         );
-        let (own, rest): (Vec<&str>, Vec<&str>) = missing
-            .iter()
-            .partition(|a| a.starts_with("s3:GetObject") || a.starts_with("s3:PutObject"));
+        let (own, rest): (Vec<&str>, Vec<&str>) = missing.iter().partition(|a| on_bill_buckets(a));
         if !rest.is_empty() {
             report.proposals.push(Proposal {
                 title: "Add this as a new policy on the role",
@@ -472,7 +471,8 @@ fn allowed(statements: &[Value], needed: &[String], report: &mut Report) {
             report.add(
                 Level::Look,
                 format!("Allow {} on the bill's own buckets only", own.join(" and ")),
-                "Read on the export's bucket, and read and write where the Athena workgroup keeps its results.",
+                "Read and list the export's bucket; read, list and write where the Athena workgroup keeps its results. \
+                 `qloudpulse-collect policy` prints both statements.",
             );
         }
     }
@@ -566,6 +566,39 @@ mod tests {
         assert!(r.proposals.is_empty());
         assert_eq!(r.role.as_deref(), Some("arn:aws:iam::444455556666:role/reader"));
         assert!(r.findings.iter().all(|f| f.level == Level::Ok), "{r:?}");
+    }
+
+    #[test]
+    fn the_policy_printed_for_a_bill_needs_no_change() {
+        let config: Config = toml::from_str("source_id = \"main\"\n[cur]\naccount = \"444455556666\"\n").unwrap();
+        let both = Use {
+            account: true,
+            bill: true,
+            lists: false,
+        };
+        let needed = reads(Some(&config), both);
+        let mut own = crate::policy::policy(Some(&config));
+        let of = |p: &Value| {
+            check(
+                &(role(trusts(RUNNER)) + &json!({"PolicyVersion": {"Document": p}}).to_string()),
+                &asked(),
+                &needed,
+            )
+            .unwrap()
+        };
+        assert_eq!(of(&own).changes(), 0, "{:?}", of(&own));
+        // Without the list of the export's bucket it was let through before.
+        let export = own["Statement"].as_array_mut().unwrap().iter_mut();
+        for s in export.filter(|s| s["Sid"].as_str().unwrap().starts_with("QloudpulseCollectBill")) {
+            s["Action"].as_array_mut().unwrap().retain(|a| a != "s3:ListBucket");
+        }
+        let r = of(&own);
+        assert_eq!(levels(&r, "Add 1 read"), [Level::Change]);
+        assert_eq!(
+            levels(&r, "Allow s3:ListBucket on the bill's own buckets only"),
+            [Level::Look]
+        );
+        assert!(r.proposals.is_empty(), "never on every bucket");
     }
 
     #[test]

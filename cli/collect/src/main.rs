@@ -1097,6 +1097,14 @@ fn run(cli: Cli, config_from_env: bool) -> Result<()> {
             let config = load_if_there(&config_path)?;
             let policy = qloudpulse_collect::policy::policy(config.as_ref());
             println!("{}", serde_json::to_string_pretty(&policy)?);
+            if config.is_some_and(|c| c.cur.is_some()) {
+                use qloudpulse_collect::policy::{EXPORT_BUCKET, RESULTS_BUCKET};
+                eprintln!(
+                    "qloudpulse-collect: the config does not name the bill's buckets. Put your export's bucket in the \
+                     place of {EXPORT_BUCKET}, and the one the Athena workgroup keeps its results in in the place of \
+                     {RESULTS_BUCKET}."
+                );
+            }
         }
         Command::CallPlan => {
             println!("{}", serde_json::to_string_pretty(CallPlan::embedded())?);
