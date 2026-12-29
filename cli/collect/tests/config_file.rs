@@ -135,6 +135,54 @@ fn upload_refuses_too_rather_than_send_without_the_config() {
     assert!(stderr(&out).contains("used only when you name it"), "{}", stderr(&out));
 }
 
+/// A default config that names a role by its bare name, with `more` above it.
+fn with_a_wrong_role(m: &Machine, more: &str) {
+    let config = m.default_config();
+    std::fs::create_dir_all(config.parent().unwrap()).unwrap();
+    let text = format!("source_id = \"main\"\n{more}[[accounts]]\nid = \"111122223333\"\nrole_arn = \"reader\"\n");
+    std::fs::write(config, text).unwrap();
+}
+
+#[test]
+fn a_role_that_cannot_work_stops_every_command_that_reads_the_config() {
+    let m = Machine::new();
+    with_a_wrong_role(&m, "");
+    // `policy` and `analyze` work without a config, and not with one that does not load.
+    for args in [
+        &["check"][..],
+        &["run", "--once"],
+        &["run"],
+        &["init"],
+        &["policy"],
+        &["analyze", "some-bundle.tgz"],
+    ] {
+        let out = m.run(args);
+        let said = stderr(&out);
+        assert_eq!(out.status.code(), Some(1), "{args:?}: {said}");
+        assert!(said.contains("[[accounts]] role_arn \"reader\""), "{args:?}: {said}");
+        assert!(
+            said.contains("arn:aws:iam::111122223333:role/reader"),
+            "{args:?}: {said}"
+        );
+        assert!(
+            out.stdout.is_empty() || args == ["init"],
+            "{args:?} printed {:?}",
+            out.stdout
+        );
+    }
+}
+
+#[cfg(feature = "upload")]
+#[test]
+fn upload_sends_nothing_past_a_config_that_does_not_load() {
+    let m = Machine::new();
+    with_a_wrong_role(&m, "[encrypt]\npublic_key_file = \"key.jwk\"\n");
+    // Going on without the config would send the readable bundle, and to qloudpulse.com whatever the endpoint is.
+    let out = m.run(&["upload", "some-bundle.tgz"]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(stderr(&out).contains("[[accounts]] role_arn"), "{}", stderr(&out));
+}
+
 #[test]
 fn the_same_file_loads_when_named_by_flag_or_variable() {
     let m = Machine::new();
