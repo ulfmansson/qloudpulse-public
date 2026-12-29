@@ -499,6 +499,15 @@ fn load(path: &Path) -> Result<(Config, Vec<u8>)> {
     })
 }
 
+/// The config at `path`, or `None` when there is no file, for a command that works without one. A file that does not
+/// load is an error: going on without it would print or send something else than the file asks for.
+fn load_if_there(path: &Path) -> Result<Option<Config>> {
+    match path.exists() {
+        true => load(path).map(|(config, _)| Some(config)),
+        false => Ok(None),
+    }
+}
+
 /// Before `run` starts: the AWS setup synced with qloudpulse ([`qloudpulse_collect::source_setup`]). One built before
 /// the sync, or a config that is not synced, is instead asked whether it feeds what `[[accounts]]` reads, with the
 /// offer to change it when a person is at the terminal ([`qloudpulse_collect::source_accounts`]). Neither stops the
@@ -797,7 +806,7 @@ fn run(cli: Cli, config_from_env: bool) -> Result<()> {
             no_values,
             draft_rules,
         } => {
-            let config = load(&config_path).ok().map(|(c, _)| c);
+            let config = load_if_there(&config_path)?;
             let path = match path {
                 Some(p) => p,
                 None => newest_snapshot(
@@ -882,7 +891,7 @@ fn run(cli: Cli, config_from_env: bool) -> Result<()> {
         }
         #[cfg(feature = "upload")]
         Command::Upload { bundles, endpoint } => {
-            let loaded = load(&config_path).ok().map(|(c, _)| c);
+            let loaded = load_if_there(&config_path)?;
             let encrypted = loaded.as_ref().is_some_and(|c| c.encrypt.is_some());
             let configured = loaded.as_ref().and_then(|c| c.deliver.qloudpulse.clone());
             let mut target = configured.unwrap_or(qloudpulse_collect::config::QloudpulseTarget::at(
@@ -1077,7 +1086,7 @@ fn run(cli: Cli, config_from_env: bool) -> Result<()> {
             }
         }
         Command::Policy => {
-            let config = load(&config_path).ok().map(|(c, _)| c);
+            let config = load_if_there(&config_path)?;
             let policy = qloudpulse_collect::policy::policy(config.as_ref());
             println!("{}", serde_json::to_string_pretty(&policy)?);
         }

@@ -15,6 +15,16 @@ whose section has no date, or while Unreleased still has lines.
   collector is now run once more later in the same run, after the bill when it is read. What is read then is in the
   bundle in place of the error, and not in the manifest's `failures`. Refused calls are not made again, and the second
   try takes up nothing new after five minutes. [Every hour](../../docs/collect.md#every-hour).
+- **A role in the config that cannot work is refused when the file loads.** `[[accounts]] id` must be a 12-digit account
+  ID, `[[accounts]] role_arn` and `[cur] role_arn` the ARN of a role, and each role's account the one its entry names
+  (`id`, `[cur] account`). The error names the field, the value and what to write. Before, such a file loaded, and each
+  cycle went on without the account or the bill. **A file with such a line no longer starts**: run
+  `qloudpulse-collect check` with the new version before you update a collector that runs unattended. A collector that is
+  running keeps the settings it has when its file changes to one like that, and logs the error at each cycle.
+  [What the file must say of a role](../../docs/collect.md#what-the-file-must-say-of-a-role).
+- **`policy`, `analyze` and `upload` stop at a config that does not load.** They went on as if there were none, so
+  `policy` left out the bill, and `upload` did not know of `[encrypt]` or of another `endpoint`. Without a config file
+  they work as before.
 - **`run` says when a newer release is out.** Started at a terminal, `run` now asks GitHub for the newest release, at
   most once a day, and says on stderr when one is out; with `--ui` the line is on every page too, as `ui` has it. It
   asks again each day it stays up, and so does `ui`. A `run` without a terminal (cron, systemd, Kubernetes) or with
