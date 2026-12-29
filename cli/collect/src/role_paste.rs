@@ -30,6 +30,8 @@ pub struct Asked<'a> {
     pub runs_as: &'a str,
     /// The external id the config gives with the role.
     pub external_id: Option<&'a str>,
+    /// Where the config takes an external id for it: `[cur]`, say.
+    pub external_id_in: &'a str,
     /// `runs_as` is the role that lists the organization's accounts, which assumes this one for the client.
     pub by_lister: bool,
     /// The roles this one has to assume, as a policy's resource.
@@ -347,15 +349,20 @@ fn trusted(trust: &Value, asked: &Asked, report: &mut Report) {
         let external = mine.iter().any(|s| only_external_id(s).is_some());
         report.add(
             if external { Level::Change } else { Level::Look },
-            if external {
+            if external && asked.external_id.is_some() {
+                "The role asks for another external id than the config has".to_string()
+            } else if external {
                 "The role asks for an external id".to_string()
             } else {
                 format!("The role trusts {name} under a condition")
             },
             if external {
-                "Put that id in the config file, as external_id beside the role."
+                format!(
+                    "Put that id in the config file, as external_id in {}.",
+                    asked.external_id_in
+                )
             } else {
-                "Whether it is met can't be told here. Check the condition."
+                "Whether it is met can't be told here. Check the condition.".to_string()
             },
         );
         return;
@@ -513,6 +520,7 @@ mod tests {
         Asked {
             runs_as: RUNNER,
             external_id: None,
+            external_id_in: "[cur]",
             by_lister: false,
             assumes: None,
         }
@@ -595,7 +603,32 @@ mod tests {
             external_id: Some("x-1"),
             ..asked()
         };
-        assert_eq!(of(id, &knows), Level::Ok);
+        assert_eq!(of(id.clone(), &knows), Level::Ok);
+        // Where it goes is said for the role that was asked about.
+        for external_id_in in ["[cur]", "[organization]"] {
+            let r = check(
+                &role(id.clone()),
+                &Asked {
+                    external_id_in,
+                    ..asked()
+                },
+                &[],
+            )
+            .unwrap();
+            assert!(
+                r.findings[0]
+                    .detail
+                    .ends_with(&format!("as external_id in {external_id_in}.")),
+                "{r:?}"
+            );
+            assert_eq!(r.findings[0].text, "The role asks for an external id");
+        }
+        let other = Asked {
+            external_id: Some("x-2"),
+            ..asked()
+        };
+        let r = check(&role(id), &other, &[]).unwrap();
+        assert_eq!(levels(&r, "another external id"), [Level::Change]);
         let org = with(json!({"StringEquals": {"aws:PrincipalOrgID": "o-1"}}));
         let r = check(&role(org), &asked(), &[]).unwrap();
         assert_eq!(r.findings[0].level, Level::Look);

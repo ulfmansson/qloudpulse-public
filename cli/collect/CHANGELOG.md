@@ -10,6 +10,11 @@ whose section has no date, or while Unreleased still has lines.
 
 ## [Unreleased]
 
+- **`[organization]` takes an `external_id`.** It is sent with the role read in each account and with the role that lists
+  the accounts, for a company whose own role has a trust policy that asks for one. No command and no page writes it: add
+  it by hand, **after** every collector that reads the file is updated, since an older one refuses the key. The local
+  UI's **Paste a role to check it** now says which part of the file the id goes in: `[organization]`, `[cur]` or the
+  account's `[[accounts]]` entry. [An external id](../../docs/collect.md#an-external-id).
 - **`run` says when a newer release is out.** Started at a terminal, `run` now asks GitHub for the newest release, at
   most once a day, and says on stderr when one is out; with `--ui` the line is on every page too, as `ui` has it. It
   asks again each day it stays up, and so does `ui`. A `run` without a terminal (cron, systemd, Kubernetes) or with

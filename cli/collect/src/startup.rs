@@ -192,7 +192,7 @@ impl Check<'_> {
             if org.member_role.is_some() {
                 // Without a listing only the management account is known to be in the organization.
                 (management || listed == Some(true)).then(|| {
-                    let credentials = client.credentials.assume(&role, None);
+                    let credentials = client.credentials.assume(&role, org.external_id.as_deref());
                     (role, credentials, true)
                 })
             } else {
@@ -201,7 +201,10 @@ impl Check<'_> {
                         Some((org.role_arn.clone(), Ok(hub.credentials.clone()), true))
                     } else {
                         (listed == Some(true)).then(|| {
-                            let credentials = client.credentials.assume_from(&hub.credentials, &role);
+                            let credentials =
+                                client
+                                    .credentials
+                                    .assume_from(&hub.credentials, &role, org.external_id.as_deref());
                             (role, credentials, false)
                         })
                     }
@@ -349,6 +352,8 @@ mod tests {
         /// Why a query fails.
         query: Option<&'static str>,
         roles: Vec<String>,
+        /// The external id sent with each of them.
+        external_ids: Vec<Option<String>>,
         calls: Vec<String>,
         sql: Vec<String>,
         /// What qloudpulse answers a bundle, when not 201, and the bundles it was sent.
@@ -376,9 +381,10 @@ mod tests {
                 None => Ok(Credentials::new("own", "s", None, None, "fake")),
             }
         }
-        fn assume(&self, _: Option<&Credentials>, role: &str, _: Option<&str>) -> Result<Credentials> {
+        fn assume(&self, _: Option<&Credentials>, role: &str, external_id: Option<&str>) -> Result<Credentials> {
             let mut state = self.0.lock().unwrap();
             state.roles.push(role.to_string());
+            state.external_ids.push(external_id.map(String::from));
             if state.unreachable.contains(&role) {
                 bail!("dispatch failure");
             }
@@ -795,6 +801,21 @@ mod tests {
         // With nothing left to read the cycle fails, which the loop logs and goes on from.
         world.set(|s| s.refused = vec![HUB, MEMBER_READER]);
         assert!(client.turn(at("2026-11-27T03:05:00Z")).is_err());
+    }
+
+    #[test]
+    fn the_organizations_external_id_is_sent_at_the_start_too() {
+        let hub_reads = format!("[organization]\nrole_arn = \"{HUB}\"\n");
+        // The management account's bill; then a member's, whose role the hub assumes.
+        let member = format!("[cur]\naccount = \"{MEMBER}\"\n");
+        for (organization, cur, roles) in [(ORGANIZATION, CUR, 2), (&hub_reads, CUR, 1), (&hub_reads, &member, 2)] {
+            let dir = tempfile::tempdir().unwrap();
+            let world = World::default();
+            let config = format!("{organization}external_id = \"x-org\"\n{cur}");
+            client(dir.path(), &world, &config).check_access(at(HOUR)).unwrap();
+            let sent = world.0.lock().unwrap().external_ids.clone();
+            assert_eq!(sent, vec![Some("x-org".to_string()); roles], "{config}");
+        }
     }
 
     const HOUR: &str = "2026-11-26T17:40:00Z";

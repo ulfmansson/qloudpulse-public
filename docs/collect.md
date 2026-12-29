@@ -285,6 +285,22 @@ is read; the hub alone cannot.
 The management account is the one whose role has to be there: `run` [does not start](#checked-at-the-start) when it is
 refused, while any other account is skipped.
 
+### An external id
+
+The client runs as an identity of your own, so its roles need no external id. When the trust policy of a role you have
+already asks for one (`sts:ExternalId`), name it where the role is named:
+
+| Role | Where `external_id` goes |
+|---|---|
+| The role read in every account, and the one that lists the accounts | `[organization]` |
+| The role of one account | its `[[accounts]]` entry |
+| The bill's own role | `[cur]` |
+
+The two roles of `[organization]` get the same id. One role can be both, and AWS ignores an id that a trust policy does
+not ask for, so the template's roles work with it too. Two roles that ask for different ids cannot both be used there:
+give one of them the other's. The key is for you to add: `init`, the template, the local UI and the web never write it.
+A client older than the key refuses the file, so update every client that reads it first.
+
 ### More than one source on a machine
 
 Each config is one source: one `source_id`, one pseudonym key, one view token. `init` gives a new config its own of

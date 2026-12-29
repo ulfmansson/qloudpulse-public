@@ -69,12 +69,19 @@ const OVERRIDE: &str = "arn:aws:iam::123456789012:role/something-else";
 const MEMBER_REFUSED: &str = "arn:aws:iam::123456789012:role/refused";
 const MANAGEMENT_REFUSED: &str = "arn:aws:iam::111122223333:role/refused";
 
+/// A role asked for and the external id sent with it.
+type Sent = (String, Option<String>);
+
 /// STS as the stack makes it: the runner assumes the hub, the hub assumes each member's role, except [`OTHER`]'s.
 /// With `member_role`, as the company has it: the runner assumes that role in each account but [`OTHER`], and the
 /// hub assumes nothing. The runner may always assume [`OVERRIDE`], and never [`MEMBER_REFUSED`] or
 /// [`MANAGEMENT_REFUSED`]. Each set of credentials has its account as its
 /// access key, so the transport can tell who signed.
 struct FakeSts {
+    /// The external id the trust policy of every role of the organization asks for.
+    external_id: Option<&'static str>,
+    /// Each role asked for, with the external id sent.
+    sent: Arc<Mutex<Vec<Sent>>>,
     assumed: Arc<Mutex<Vec<(String, String)>>>,
     member_role: Option<&'static str>,
 }
@@ -84,11 +91,16 @@ impl Roles for FakeSts {
         bail!("with [organization] alone, the chain's own account is not read")
     }
 
-    fn assume(&self, from: Option<&Credentials>, role_arn: &str, _: Option<&str>) -> Result<Credentials> {
+    fn assume(&self, from: Option<&Credentials>, role_arn: &str, external_id: Option<&str>) -> Result<Credentials> {
         let by = from
             .map(|c| c.access_key_id().to_string())
             .unwrap_or_else(|| "runner".into());
         self.assumed.lock().unwrap().push((by.clone(), role_arn.to_string()));
+        let sent = (role_arn.to_string(), external_id.map(String::from));
+        self.sent.lock().unwrap().push(sent);
+        if role_arn != OVERRIDE && self.external_id.is_some() && self.external_id != external_id {
+            bail!("AccessDenied: {role_arn} asks for an external id");
+        }
         let account = role_arn.split(':').nth(4).unwrap().to_string();
         let own = self
             .member_role
@@ -199,6 +211,8 @@ fn client(
         config,
         config_bytes: text.clone().into_bytes(),
         credentials: CredentialSource::from_roles(Box::new(FakeSts {
+            external_id: None,
+            sent: Default::default(),
             assumed,
             member_role: scenario.member_role,
         })),
@@ -556,6 +570,62 @@ fn check_sends_nothing_and_one_account_read_is_a_role_that_works() {
         assert!(step.ends_with(r#""step":"role_works"}"#), "{step}");
     }
     assert!(told.try_recv().is_err(), "and nothing else");
+}
+
+/// The trust policies of the organization's roles ask for an external id, with and without a `member_role`.
+#[test]
+fn the_organizations_external_id_goes_with_its_roles_alone() {
+    for base in [ROLES, OWN_ROLE] {
+        let scenario = Scenario {
+            accounts: &[(MEMBER, OVERRIDE)],
+            other: "SUSPENDED",
+            ..base
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let run = |in_config: Option<&str>, asked: Option<&'static str>, scenario: Scenario| {
+            let (mut client, _) = client(dir.path(), "keep", scenario, Default::default());
+            client.config.organization.as_mut().unwrap().external_id = in_config.map(String::from);
+            let sent = Arc::new(Mutex::new(Vec::new()));
+            client.credentials = CredentialSource::from_roles(Box::new(FakeSts {
+                external_id: asked,
+                sent: sent.clone(),
+                assumed: Default::default(),
+                member_role: scenario.member_role,
+            }));
+            let accounts = client.check().accounts;
+            let sent = sent.lock().unwrap().clone();
+            (accounts, sent)
+        };
+        let of = |role: &str, id: Option<&str>| (role.to_string(), id.map(String::from));
+        let role = scenario.member_role.unwrap_or("qloudpulse-collect");
+        let member = |account: &str| format!("arn:aws:iam::{account}:role/{role}");
+
+        let (accounts, sent) = run(Some("x-org"), Some("x-org"), scenario);
+        assert_eq!(accounts, [MEMBER, MANAGEMENT]);
+        let mut expected = vec![of(OVERRIDE, None), of(HUB, Some("x-org"))];
+        if scenario.member_role.is_some() {
+            expected.push(of(&member(MANAGEMENT), Some("x-org")));
+        }
+        assert_eq!(
+            sent, expected,
+            "not with an [[accounts]] role, which has a key of its own"
+        );
+        // A member without an entry, assumed by the client itself or from the hub.
+        let alone = Scenario {
+            accounts: &[],
+            ..scenario
+        };
+        let (accounts, sent) = run(Some("x-org"), Some("x-org"), alone);
+        assert_eq!(accounts, [MANAGEMENT, MEMBER]);
+        assert!(sent.contains(&of(&member(MEMBER), Some("x-org"))), "{sent:?}");
+
+        // Without the key none is sent, and roles that ask for one are refused.
+        let (accounts, sent) = run(None, None, alone);
+        assert_eq!(accounts, [MANAGEMENT, MEMBER]);
+        assert!(sent.iter().all(|(_, id)| id.is_none()), "{sent:?}");
+        let (accounts, _) = run(None, Some("x-org"), scenario);
+        assert_eq!(accounts, [MEMBER], "only the one with a role of its own");
+    }
 }
 
 #[test]
