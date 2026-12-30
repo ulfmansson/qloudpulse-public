@@ -148,10 +148,12 @@ pub fn day(d: Date) -> String {
     format!("{} {}", d.day(), month(d))
 }
 
-/// `1-19 Dec 2026`; `28 Nov-4 Dec 2026`; `28 Dec 2026-3 Jan 2027`. Without the year when `year` is false.
+/// `19 Dec 2026` for one day; `1-19 Dec 2026`; `28 Nov-4 Dec 2026`; `28 Dec 2026-3 Jan 2027`. Without the year when `year` is false.
 pub fn period(from: Date, to: Date, year: bool) -> String {
     let y = |d: Date| if year { format!(" {}", d.year()) } else { String::new() };
-    if from.year() != to.year() {
+    if from == to {
+        format!("{}{}", day(to), y(to))
+    } else if from.year() != to.year() {
         format!("{}{}-{}{}", day(from), y(from), day(to), y(to))
     } else if from.month() != to.month() {
         format!("{}-{}{}", day(from), day(to), y(to))
