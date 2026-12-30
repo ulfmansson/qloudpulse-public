@@ -230,9 +230,10 @@ pub fn cost(c: &CostNow, o: &Opts) -> Vec<Line> {
     }
     if c.forecast.is_none() {
         out.push(Line::text(format!(
-            "qloudpulse's API has no forecast and no causes of a change yet: {} --demo shows them.",
+            "qloudpulse's API has no forecast yet: {} --demo shows one.",
             o.bin
         )));
+        out.push(Line::new().ink2("See what changed: ").ink(format!("{} why", o.bin)));
     } else {
         out.push(Line::new().ink2("See why: ").ink(format!("{} why", o.bin)));
     }
@@ -248,7 +249,7 @@ pub fn changes(c: &Changes, o: &Opts, all: bool) -> Vec<Line> {
     let per = if days == 7 {
         "a week".to_string()
     } else {
-        format!("in {days} days")
+        format!("in {days} day{}", if days == 1 { "" } else { "s" })
     };
     let mut out = vec![
         title(
@@ -280,11 +281,18 @@ pub fn changes(c: &Changes, o: &Opts, all: bool) -> Vec<Line> {
                 .ink(format!("   {}", cause.what))
                 .head(i),
         );
-        let mut since = vec![match cause.trend {
-            Trend::Step => format!("Since {}", o.clock.started(&cause.started)),
-            Trend::Rising => format!("Rising since {}", o.clock.started(&cause.started)),
-            Trend::Steady => format!("Steady rise since {}", o.clock.started(&cause.started)),
-        }];
+        let mut since: Vec<String> = cause.provider.iter().map(|p| Provider::name(p)).collect();
+        if let (Some(b), Some(a)) = (cause.before, cause.after) {
+            since.push(format!("{} → {}", m.amount(b), m.amount(a)));
+        }
+        if let Some(started) = &cause.started {
+            let word = match cause.trend {
+                Some(Trend::Rising) => "Rising since",
+                Some(Trend::Steady) => "Steady rise since",
+                Some(Trend::Step) | None => "Since",
+            };
+            since.push(format!("{word} {}", o.clock.started(started)));
+        }
         since.extend(cause.event.iter().cloned());
         since.extend(cause.owner.iter().cloned());
         out.push(Line::new().ink(" ".repeat(17)).ink2(since.join(" · ")).detail(i));
@@ -304,7 +312,11 @@ pub fn changes(c: &Changes, o: &Opts, all: bool) -> Vec<Line> {
             Line::new()
                 .ink(" ".repeat(4))
                 .bold(right(&m.signed(sum), 10))
-                .ink(format!("   {} smaller changes: ", rest.len()))
+                .ink(format!(
+                    "   {} smaller change{}: ",
+                    rest.len(),
+                    if rest.len() == 1 { "" } else { "s" }
+                ))
                 .ink(format!("{} why --all", o.bin)),
         );
     }
@@ -313,22 +325,36 @@ pub fn changes(c: &Changes, o: &Opts, all: bool) -> Vec<Line> {
     let period = if days == 7 {
         "this week".to_string()
     } else {
-        format!("in these {days} days")
+        format!("in {days} day{}", if days == 1 { "" } else { "s" })
     };
-    let mut sentence = if total >= 0.0 {
+    let mut sentence = if c.before == 0.0 && c.after == 0.0 && c.causes.is_empty() {
+        "The bill has no cost in either period.".to_string()
+    } else if total.abs() < 0.005 {
+        format!("Cost did not change {period}.")
+    } else if total > 0.0 {
         format!("Cost rose {} {period}.", m.amount(total))
     } else {
         format!("Cost fell {} {period}.", m.amount(-total))
     };
-    if total > 0.0
+    // Only the bill is known: name what moved furthest the way the total did, and say what is missing.
+    let bill_only = c.causes.iter().all(|x| x.started.is_none());
+    if bill_only {
+        if total.abs() >= 0.005
+            && let Some(top) = c.causes.iter().find(|x| x.amount * total > 0.0)
+        {
+            let word = if total > 0.0 { "rise" } else { "fall" };
+            sentence.push_str(&format!(" The largest {word} is {}.", top.what));
+        }
+    } else if total > 0.0
         && let Some(top) = c.causes.first()
+        && let Some(started) = &top.started
     {
         let what = top.short.as_deref().unwrap_or(&top.what);
         sentence.push_str(&format!(
             " {} of it is {what}",
             format::fraction_words(top.amount, total)
         ));
-        match (top.started.parse::<jiff::Timestamp>(), &top.event) {
+        match (started.parse::<jiff::Timestamp>(), &top.event) {
             (Ok(ts), Some(ev)) => {
                 let z = ts.to_zoned_datetime(o.clock.tz.clone());
                 sentence.push_str(&format!(
@@ -337,10 +363,25 @@ pub fn changes(c: &Changes, o: &Opts, all: bool) -> Vec<Line> {
                     format::day(z.date())
                 ));
             }
-            _ => sentence.push_str(&format!(", since {}.", o.clock.started(&top.started))),
+            _ => sentence.push_str(&format!(", since {}.", o.clock.started(started))),
         }
     }
     out.push(Line::text(sentence));
+    if !c.other_currencies.is_empty() {
+        out.push(Line::text(format!(
+            "The bill also has amounts in {}, left out here: qloudpulse never converts currencies.",
+            names(&c.other_currencies)
+        )));
+    }
+    if bill_only {
+        out.push(Line::text(
+            "This is from the bill, which says what moved, not why: qloudpulse's API",
+        ));
+        out.push(Line::text(format!(
+            "has no causes, owners or savings yet. {} --demo shows them.",
+            o.bin
+        )));
+    }
     out
 }
 
@@ -829,6 +870,45 @@ mod tests {
     }
 
     #[test]
+    fn changes_from_the_bill_say_what_moved_and_not_why() {
+        let mut c = demo::changes();
+        c.other_currencies = vec!["EUR".into()];
+        for x in &mut c.causes {
+            (x.trend, x.started, x.event, x.owner, x.action) = (None, None, None, None, None);
+        }
+        c.causes[0] = Cause {
+            amount: -50.0,
+            what: "AmazonS3, us-east-1".into(),
+            provider: Some("aws".into()),
+            before: Some(50.0),
+            after: Some(0.0),
+            ..c.causes[0].clone()
+        };
+        let t = text(&changes(&c, &Opts::default(), false));
+        assert!(
+            t.contains("-$50.00   AmazonS3, us-east-1\n                 AWS · $50.00 → $0.00\n"),
+            "{t}"
+        );
+        assert!(
+            t.contains("Cost rose $1,412.80 this week. The largest rise is NAT gateway data, us-west-2."),
+            "{t}"
+        );
+        assert!(t.contains("amounts in EUR, left out here"));
+        assert!(t.contains("what moved, not why"));
+        assert!(!t.to_lowercase().contains("since"), "{t}");
+
+        c.causes.truncate(4);
+        (c.from, c.baseline_from) = (c.to, c.baseline_to);
+        let t = text(&changes(&c, &Opts::default(), false));
+        assert!(t.starts_with("What changed · 18 Dec against 11 Dec 2026, UTC"), "{t}");
+        assert!(t.contains(" in 1 day, ") && t.contains("   1 smaller change: "), "{t}");
+
+        (c.before, c.after) = (0.0, 0.0);
+        c.causes.clear();
+        assert!(text(&changes(&c, &Opts::default(), false)).contains("The bill has no cost in either period."));
+    }
+
+    #[test]
     fn connections_put_the_failed_first() {
         let c = demo::connections();
         assert!(c.has_failed());
@@ -929,7 +1009,7 @@ mod tests {
         assert!(!t.contains("forecast for"));
         assert!(t.contains("! Connection failed: qloudpulse-term connections"));
         assert!(t.contains("amounts in EUR and SEK, left out here"));
-        assert!(t.contains("no forecast and no causes of a change yet: qloudpulse-term --demo shows them."));
+        assert!(t.contains("no forecast yet: qloudpulse-term --demo shows one."));
         assert!(!t.contains("See why"));
     }
 

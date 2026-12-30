@@ -180,7 +180,11 @@ pub struct Changes {
     pub before: f64,
     #[serde(with = "decimal")]
     pub after: f64,
-    /// Ranked, the largest first. The screen shows three and sums the rest, unless `--all`.
+    /// Currencies the bill also has, left out of every figure here.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub other_currencies: Vec<String>,
+    /// Ranked, the largest first. The screen shows three and sums the rest, unless `--all`. From `/v1/costs` each is a
+    /// service that moved, without what caused it.
     #[serde(default)]
     pub causes: Vec<Cause>,
 }
@@ -195,9 +199,18 @@ pub struct Cause {
     /// The cause in a few words, for the sentence: `6 more EC2 nodes`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub short: Option<String>,
-    pub trend: Trend,
-    /// When it started: a time (`2026-12-16T09:12:00Z`) or a day (`2026-12-14`).
-    pub started: String,
+    /// The provider's key, and its cost in the period before and in this one: from the bill.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
+    #[serde(default, with = "decimal::opt", skip_serializing_if = "Option::is_none")]
+    pub before: Option<f64>,
+    #[serde(default, with = "decimal::opt", skip_serializing_if = "Option::is_none")]
+    pub after: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trend: Option<Trend>,
+    /// When it started: a time (`2026-12-16T09:12:00Z`) or a day (`2026-12-14`). None when only the bill is known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started: Option<String>,
     /// The change event behind it, such as `deploy of api v4.12`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub event: Option<String>,

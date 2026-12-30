@@ -1,7 +1,8 @@
 # qloudpulse-term
 
-> Status: an experiment from D-94 ("qloudpulse in a terminal"). Cost now and Connections read qloudpulse's generic
-> public `/v1` API. What changed and why, and the forecast, are not in `/v1` yet: `--demo` and `--from` show them.
+> Status: an experiment from D-94 ("qloudpulse in a terminal"). Cost now, What changed and Connections read
+> qloudpulse's generic public `/v1` API. Why a cost changed, and the forecast, are not in `/v1` yet: `--demo` and
+> `--from` show them.
 
 ## Install
 
@@ -45,8 +46,8 @@ qloudpulse-term connections || echo "a connection failed"
 qloudpulse-term diff plan.json --format markdown | gh pr comment --body-file -
 ```
 
-- `--json` prints the screen's answer, and nothing else: `connections` as `/v1/connections` sends it, `cost` as worked
-  out from `/v1/costs`. `connections watch --json` prints one JSON line each time the connection's answer changes.
+- `--json` prints the screen's answer, and nothing else: `connections` as `/v1/connections` sends it, `cost` and `why` as
+  worked out from `/v1/costs`. `connections watch --json` prints one JSON line each time the connection's answer changes.
 - `--plain`, or any pipe, writes no escape codes and no box or block characters; each chart's sentence takes its place.
 - Exit codes: 0 when all is well, 1 for an error, 2 when a connection has failed (`cost` and `connections`).
 - `--tz Europe/Stockholm` (or `local`) changes the times from UTC; `--width 80|120` fixes the width.
@@ -69,13 +70,16 @@ The client reads qloudpulse's generic public API, and does the arithmetic for ea
   figures stop at the last day every provider's bill holds. The bill's main currency is shown; amounts in other
   currencies are named and left out, as qloudpulse never converts. A provider whose connection is failing in
   `/v1/connections` is marked, joined on the catalogue key `provider` that both answers carry.
+- **What changed** is `GET /v1/costs` by day, `ProviderName`, `ServiceName` and `RegionId`, over the `--since` period up
+  to the last day every provider's bill holds and the period before it. Each service that moved is listed, the
+  furthest first, with its cost before and after. `--since` is whole days (`24h`, `7d`, `2w`), 180 at most.
 - **Connections** is `GET /v1/connections` as it comes.
 - **Watch mode** reads `GET /v1/connections/{provider}/{ref}` every `--every` seconds (5 at least) and adds a line
   for each step done, and for what it now waits for. It ends when the answer says `done` (exit 0), or when the
   connection fails (exit 2). `--account` (or `--ref`) is the connection's `ref`: an AWS account id, a cluster's name or
   a connection's id, as `connections --json` lists them.
-- **What changed and why** and the **forecast** are not in `/v1` yet: `why` says so, and Cost now from the API leaves
-  the forecast out and says so.
+- **Why** a cost changed (its cause, start, owner and what acting on it saves) and the **forecast** are not in `/v1`
+  yet: the screens leave them out and say so.
 
 - **Key.** A qloudpulse API key (`qpk_...`) in `QLOUDPULSE_API_KEY`, whose data scope says what it may read, as for
   the other `/v1` reads. A `qpev_` token (an event source's, or the one `qloudpulse-stack login` keeps) prices changes

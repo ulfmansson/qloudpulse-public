@@ -5,6 +5,16 @@ and versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- What changed (`why`, and screen 2 of the full-screen view) reads qloudpulse's API instead of ending in an error: each
+  service that moved over the period against the one before, ranked, worked out from `/v1/costs`. `/v1` still has no
+  causes, owners or savings, and the screen says so. `--since` is in whole days, 180 at most.
+
+### Fixed
+
+- A bill with more than 10,000 rows in a read is read in parts. Cost now left out its newest days without saying so.
+
 ## [0.1.0] - 2026-12-26
 
 ### Added

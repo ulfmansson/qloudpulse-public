@@ -1,10 +1,13 @@
-//! Cost now, worked out from qloudpulse's generic `GET /v1/costs`: the bill in FOCUS names, a row per day, group and
+//! Cost now and What changed, worked out from qloudpulse's generic `GET /v1/costs`: the bill in FOCUS names, a row per day, group and
 //! currency. `/v1` leaves the arithmetic to the client: month to date, last month's same days, each provider's share,
 //! the top services and the week's change. It has no forecast yet, so Cost now from the API has none.
 //!
 //! Two reads: by day and `ProviderName` from the first of last month, and by day, `ServiceName` and `RegionId` over this
 //! month and the two weeks before the last full day. Figures are `EffectiveCost` (after discounts and commitments) in
 //! the bill's main currency; other currencies are named and left out, since qloudpulse never converts.
+//!
+//! What changed reads by day, `ProviderName`, `ServiceName` and `RegionId` over the period and the one before it, and
+//! ranks the services by how far they moved. The bill does not say why, so there is no cause, owner or saving.
 
 use std::collections::BTreeMap;
 
@@ -301,6 +304,89 @@ pub fn cost_now(by_provider: &Costs, by_service: &Costs, connections: Option<&Co
     }
 }
 
+/// Where the read for What changed starts: the period of `days` up to `through`, and the one before it.
+pub fn changes_from(through: Date, days: i64) -> Date {
+    back(through, 2 * days - 1)
+}
+
+/// What changed in the `days` up to `through`, against as many days before: each service that moved, the furthest
+/// first.
+pub fn changes(bill: &Costs, through: Date, days: i64) -> Changes {
+    let (from, baseline_from) = (back(through, days - 1), changes_from(through, days));
+    let rows: Vec<(Date, &CostRow)> = bill
+        .rows
+        .iter()
+        .filter_map(|r| day(r).map(|d| (d, r)))
+        .filter(|(d, _)| *d >= baseline_from && *d <= through)
+        .collect();
+
+    let mut per_currency: BTreeMap<&str, f64> = BTreeMap::new();
+    for (_, r) in &rows {
+        *per_currency.entry(&r.billing_currency).or_default() += r.effective_cost;
+    }
+    let currency = per_currency
+        .iter()
+        .max_by(|a, b| a.1.total_cmp(b.1))
+        .map(|(c, _)| c.to_string())
+        .unwrap_or_else(|| "USD".into());
+
+    // Per provider, service and region: the period before, and this one.
+    let mut moved: BTreeMap<(String, Svc<'_>), (f64, f64)> = BTreeMap::new();
+    let (mut before, mut after) = (0.0, 0.0);
+    for (d, r) in rows.iter().filter(|(_, r)| r.billing_currency == currency) {
+        let provider = provider_key(r.provider.as_deref(), r.provider_name.as_deref());
+        let svc = (r.service_name.as_deref(), r.region_id.as_deref());
+        let e = moved.entry((provider, svc)).or_default();
+        if *d >= from {
+            e.1 += r.effective_cost;
+            after += r.effective_cost;
+        } else {
+            e.0 += r.effective_cost;
+            before += r.effective_cost;
+        }
+    }
+    let mut causes: Vec<Cause> = moved
+        .into_iter()
+        .filter(|(_, (b, a))| (a - b).abs() >= 0.005)
+        .map(|((provider, (service, region)), (b, a))| {
+            let service = service.filter(|s| !s.is_empty()).unwrap_or("Other services");
+            Cause {
+                amount: a - b,
+                what: match region.filter(|r| !r.is_empty()) {
+                    Some(r) => format!("{service}, {r}"),
+                    None => service.to_string(),
+                },
+                short: None,
+                provider: Some(provider),
+                before: Some(b),
+                after: Some(a),
+                trend: None,
+                started: None,
+                event: None,
+                owner: None,
+                action: None,
+            }
+        })
+        .collect();
+    causes.sort_by(|a, b| b.amount.abs().total_cmp(&a.amount.abs()));
+
+    Changes {
+        other_currencies: per_currency
+            .keys()
+            .filter(|c| **c != currency)
+            .map(|c| c.to_string())
+            .collect(),
+        currency,
+        from,
+        to: through,
+        baseline_from,
+        baseline_to: back(from, 1),
+        before,
+        after,
+        causes,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -432,7 +518,44 @@ mod tests {
     }
 
     #[test]
+    fn what_changed_is_ranked_by_how_far_each_service_moved() {
+        let aws = (Some("AWS"), Some("aws"));
+        let ec2 = Some(("AmazonEC2", "eu-north-1"));
+        let s3 = Some(("AmazonS3", "us-east-1"));
+        let bill = costs(
+            vec![
+                row("2026-12-02", aws.0, aws.1, ec2, "999", "USD"), // before both periods
+                row("2026-12-03", aws.0, aws.1, ec2, "80", "USD"),
+                row("2026-12-04", aws.0, aws.1, s3, "50", "USD"),
+                row("2026-12-09", Some("Hetzner"), None, Some(("Servers", "")), "7", "USD"),
+                row("2026-12-10", aws.0, aws.1, ec2, "60", "USD"),
+                row("2026-12-16", aws.0, aws.1, ec2, "60", "USD"),
+                row("2026-12-16", Some("Hetzner"), None, Some(("Servers", "")), "7", "USD"),
+                row("2026-12-16", aws.0, aws.1, None, "5", "EUR"),
+                row("2026-12-17", aws.0, aws.1, ec2, "999", "USD"), // not every bill holds this day
+            ],
+            &[],
+        );
+        let c = changes(&bill, date(2026, 12, 16), 7);
+        assert_eq!((c.from, c.to), (date(2026, 12, 10), date(2026, 12, 16)));
+        assert_eq!((c.baseline_from, c.baseline_to), (date(2026, 12, 3), date(2026, 12, 9)));
+        assert_eq!((c.before, c.after), (137.0, 127.0));
+        assert_eq!(c.other_currencies, ["EUR"]);
+        // S3 fell further than EC2 rose; Hetzner did not move.
+        let moved: Vec<(&str, f64)> = c.causes.iter().map(|x| (x.what.as_str(), x.amount)).collect();
+        assert_eq!(moved, [("AmazonS3, us-east-1", -50.0), ("AmazonEC2, eu-north-1", 40.0)]);
+        assert_eq!(c.causes[1].provider.as_deref(), Some("aws"));
+        assert_eq!((c.causes[1].before, c.causes[1].after), (Some(80.0), Some(120.0)));
+
+        let day = changes(&bill, date(2026, 12, 16), 1);
+        assert_eq!((day.from, day.baseline_from), (date(2026, 12, 16), date(2026, 12, 15)));
+    }
+
+    #[test]
     fn an_empty_bill_is_no_error() {
+        let none = changes(&costs(vec![], &[]), date(2026, 12, 16), 7);
+        assert!(none.causes.is_empty() && none.before == 0.0 && none.after == 0.0);
+
         let today = date(2026, 12, 1);
         let c = cost_now(&costs(vec![], &[]), &costs(vec![], &[]), None, today);
         assert_eq!(c.month_to_date, 0.0);

@@ -1,14 +1,16 @@
 //! Where a screen's answer comes from: qloudpulse's API, a file saved from it, or the made-up demo data.
 //!
 //! The screens read qloudpulse's generic public `/v1` API on `api.qloudpulse.com` with an API key (`qpk_...`): Cost
-//! now is worked out from `/v1/costs` (see [`crate::costs`]), Connections is `/v1/connections`, and watch mode reads
-//! `/v1/connections/{provider}/{ref}`. `/v1` has no forecast and no ranked causes yet, so What changed comes only from
-//! `--from FILE` (an answer saved as JSON) or `--demo` (the mock-ups' own data).
+//! now and What changed are worked out from `/v1/costs` (see [`crate::costs`]), Connections is `/v1/connections`, and
+//! watch mode reads `/v1/connections/{provider}/{ref}`. `/v1` has no forecast and no causes yet, so those come only
+//! from `--from FILE` (an answer saved as JSON) or `--demo` (the mock-ups' own data).
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use anyhow::{Context as _, Result, bail};
+use jiff::ToSpan as _;
+use jiff::civil::Date;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
@@ -179,26 +181,43 @@ impl Source {
         }
     }
 
+    /// The bill by day from `from` up to but not with `to`. An answer cut short lacks its newest days, so its window is
+    /// read again in halves rather than shown as less cost.
+    fn bill(&self, from: Date, to: Date, group: &str, what: &str) -> Result<costs::Costs> {
+        let q = [
+            ("from", from.to_string()),
+            ("to", to.to_string()),
+            ("grain", "day".to_string()),
+            ("groupBy", group.to_string()),
+            ("limit", "10000".to_string()),
+        ];
+        let all: costs::Costs = parse(self.get(paths::COSTS, &q, what)?, what)?.value;
+        if !all.truncated {
+            return Ok(all);
+        }
+        let days = (to - from).get_days();
+        if days < 2 {
+            bail!("{from} alone has more rows than qloudpulse gives in one answer for {what}");
+        }
+        let middle = from.checked_add((days / 2).days())?;
+        let mut first = self.bill(from, middle, group, what)?;
+        let second = self.bill(middle, to, group, what)?;
+        first.to = second.to;
+        first.rows.extend(second.rows);
+        first.complete = all.complete;
+        Ok(first)
+    }
+
     pub fn cost(&self) -> Result<Answer<CostNow>> {
         match self {
             Source::Demo => Ok(from_value(demo::cost())),
             Source::File(p) => parse(Self::file(p, "cost", "cost")?, "cost"),
             Source::Api { .. } => {
-                let today = jiff::Timestamp::now().to_zoned_datetime(jiff::tz::TimeZone::UTC).date();
-                let read = |from: jiff::civil::Date, group: &str| -> Result<costs::Costs> {
-                    let to = today.tomorrow().unwrap_or(today);
-                    let q = [
-                        ("from", from.to_string()),
-                        ("to", to.to_string()),
-                        ("grain", "day".to_string()),
-                        ("groupBy", group.to_string()),
-                        ("limit", "10000".to_string()),
-                    ];
-                    Ok(parse(self.get(paths::COSTS, &q, "cost")?, "cost")?.value)
-                };
-                let by_provider = read(costs::last_month(today), "ProviderName")?;
+                let today = today();
+                let to = today.tomorrow().unwrap_or(today);
+                let by_provider = self.bill(costs::last_month(today), to, "ProviderName", "cost")?;
                 let through = costs::through(&by_provider, today);
-                let by_service = read(costs::services_from(today, through), "ServiceName,RegionId")?;
+                let by_service = self.bill(costs::services_from(today, through), to, "ServiceName,RegionId", "cost")?;
                 // Connections only mark a failed provider: a qloudpulse that keeps none still shows its cost.
                 let conns = self.connections().ok().map(|a| a.value);
                 Ok(from_value(costs::cost_now(
@@ -216,10 +235,22 @@ impl Source {
         match self {
             Source::Demo => Ok(from_value(demo::changes())),
             Source::File(p) => parse(Self::file(p, "changes", "what changed")?, "what changed"),
-            Source::Api { .. } => bail!(
-                "what changed and why, over {since}, is not in qloudpulse's API yet: /v1 has the bill (/v1/costs), \
-                 not its causes. Add --demo to see the screen, or --from FILE"
-            ),
+            Source::Api { .. } => {
+                let days = days(since)?;
+                let what = "what changed";
+                let today = today();
+                let to = today.tomorrow().unwrap_or(today);
+                // The same last full day as Cost now, so the two screens speak of the same week.
+                let by_provider = self.bill(costs::last_month(today), to, "ProviderName", what)?;
+                let through = costs::through(&by_provider, today).min(today);
+                let bill = self.bill(
+                    costs::changes_from(through, days),
+                    through.tomorrow().unwrap_or(through),
+                    "ProviderName,ServiceName,RegionId",
+                    what,
+                )?;
+                Ok(from_value(costs::changes(&bill, through, days)))
+            }
         }
     }
 
@@ -262,7 +293,31 @@ impl Source {
     }
 }
 
-/// `7d`, `2w`, `24h`: a period the API understands.
+fn today() -> Date {
+    jiff::Timestamp::now().to_zoned_datetime(jiff::tz::TimeZone::UTC).date()
+}
+
+/// The most days What changed compares: twice as many are read, and `/v1/costs` reads 13 months at most.
+const MOST_DAYS: i64 = 180;
+
+/// A period in whole days, as the bill holds them: `7d`, `2w`, `24h`.
+fn days(since: &str) -> Result<i64> {
+    check_since(since)?;
+    let (n, unit) = since.split_at(since.len() - 1);
+    let n: i64 = n.parse()?;
+    let days = match unit {
+        "h" if n % 24 != 0 => bail!("the bill is by day: --since takes whole days, such as 24h or 7d"),
+        "h" => n / 24,
+        "w" => n * 7,
+        _ => n,
+    };
+    if days > MOST_DAYS {
+        bail!("--since takes {MOST_DAYS} days at most");
+    }
+    Ok(days)
+}
+
+/// `7d`, `2w`, `24h`: a number and a unit.
 pub fn check_since(since: &str) -> Result<()> {
     let (n, unit) = since.split_at(since.len().saturating_sub(1));
     if n.parse::<u32>().is_ok_and(|n| n > 0) && matches!(unit, "h" | "d" | "w") {
@@ -381,5 +436,10 @@ mod tests {
         assert!(check_since("2w").is_ok());
         assert!(check_since("0d").is_err());
         assert!(check_since("week").is_err());
+        assert_eq!(days("7d").unwrap(), 7);
+        assert_eq!(days("2w").unwrap(), 14);
+        assert_eq!(days("24h").unwrap(), 1);
+        assert!(days("36h").unwrap_err().to_string().contains("whole days"));
+        assert!(days("30w").is_err());
     }
 }
