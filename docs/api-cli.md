@@ -11,11 +11,11 @@ Each release has a static binary for Linux (x86_64 and arm64), binaries for macO
 their SHA-256 sums, signed build provenance, and an install script that picks the one for your machine:
 
 ```bash
-curl -fsSL https://github.com/ulfmansson/qloudpulse-public/releases/download/qloudpulse-api-cli-<version>/install.sh | sh
+curl -fsSL https://github.com/ulfmansson/qloudpulse-public/releases/download/qloudpulse-api-cli-0.1.0/install.sh | sh
 ```
 
 ```powershell
-irm https://github.com/ulfmansson/qloudpulse-public/releases/download/qloudpulse-api-cli-<version>/install.ps1 | iex
+irm https://github.com/ulfmansson/qloudpulse-public/releases/download/qloudpulse-api-cli-0.1.0/install.ps1 | iex
 ```
 
 The scripts work as `qloudpulse-stack`'s do ([docs/stack.md](stack.md#install) has every option): they install
