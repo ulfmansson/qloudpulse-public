@@ -10,6 +10,12 @@ whose section has no date, or while Unreleased still has lines.
 
 ## [Unreleased]
 
+### Security
+
+- `zbus` 5.19.2 (was 5.19.1) and `zvariant` 5.15.2 (was 5.15.1), for RUSTSEC-2026-0740 and RUSTSEC-2026-0741 (one
+  message can cut a program off from D-Bus, use up its memory or make it panic). They come in through `keyring`, for
+  the Secret Service on Linux, where `login` stores the token. How a token is stored and read does not change.
+
 ## [0.6.1] - 2026-12-28
 
 ### Changed

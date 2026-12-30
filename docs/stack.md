@@ -38,11 +38,11 @@ confirms who built the archive (see below). Without `gh`, choose to install on t
 download is whole but not who built it, and say so in the command, with the release's version:
 
 ```bash
-curl -fsSL https://github.com/ulfmansson/qloudpulse-public/releases/download/qloudpulse-stack-<version>/install.sh | sh -s -- --no-attest
+curl -fsSL https://github.com/ulfmansson/qloudpulse-public/releases/download/qloudpulse-stack-0.6.1/install.sh | sh -s -- --no-attest
 ```
 
 ```powershell
-$env:QLOUDPULSE_ATTEST = '0'; irm https://github.com/ulfmansson/qloudpulse-public/releases/download/qloudpulse-stack-<version>/install.ps1 | iex
+$env:QLOUDPULSE_ATTEST = '0'; irm https://github.com/ulfmansson/qloudpulse-public/releases/download/qloudpulse-stack-0.6.1/install.ps1 | iex
 ```
 
 The scripts of `qloudpulse-stack` 0.5.0 and earlier have the rule before it: they check provenance where `gh` can,
