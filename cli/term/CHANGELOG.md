@@ -5,6 +5,8 @@ and versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-30
+
 ### Added
 
 - What changed (`why`, and screen 2 of the full-screen view) reads qloudpulse's API instead of ending in an error: each
