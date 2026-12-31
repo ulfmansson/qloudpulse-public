@@ -10,6 +10,14 @@ whose section has no date, or while Unreleased still has lines.
 
 ## [Unreleased]
 
+- **Coming from 0.5.1 or earlier, try your config with this version before you update a collector that runs
+  unattended.** Since 0.6.0, two things that passed before can stop. A config with a role that cannot work is refused, so
+  `run` does not start. `check` ends with status 1 when a role can be assumed but AWS refuses what it is for, and so does
+  `run --once` when AWS refuses the bill, after it has packed and delivered the bundle. Put this version in a folder of
+  its own (`install.sh --dir <folder>`, `install.ps1 -Dir <folder>`) and run its `qloudpulse-collect check` with the
+  collector's config and AWS credentials. An error about the config names the line and what to write; a `PROBLEM` names
+  the action to allow. Update when it ends with status 0. A config whose roles are right needs no change.
+
 ### Security
 
 - `zbus` 5.19.2 (was 5.19.1) and `zvariant` 5.15.2 (was 5.15.1), for RUSTSEC-2026-0740 and RUSTSEC-2026-0741 (one
@@ -18,35 +26,6 @@ whose section has no date, or while Unreleased still has lines.
 
 ## [0.6.0] - 2026-12-29
 
-- **Try your config with this version before you update a collector that runs unattended.** Two things that passed in
-  0.5.1 can now stop. A config with a role that cannot work is refused, so `run` does not start. `check` ends with
-  status 1 when a role can be assumed but AWS refuses what it is for, and so does `run --once` when AWS refuses the
-  bill, after it has packed and delivered the bundle. Put this version in a folder of its own (`install.sh --dir
-  <folder>`, `install.ps1 -Dir <folder>`) and run its `qloudpulse-collect check` with the collector's config and AWS
-  credentials.
-  An error about the config names the line and what to write; a `PROBLEM` names the action to allow. Update when it ends
-  with status 0. A config whose roles are right needs no change.
-- **A role in the config that cannot work is refused when the file loads.** `[[accounts]] id` must be a 12-digit account
-  ID, `[[accounts]] role_arn` and `[cur] role_arn` the ARN of a role, and each role's account the one its entry names
-  (`id`, `[cur] account`). The error names the field, the value and what to write. Before, such a file loaded, and each
-  cycle went on without the account or the bill. A collector that is running keeps the settings it has when its file
-  changes to one like that, and logs the error at each cycle.
-  [What the file must say of a role](../../docs/collect.md#what-the-file-must-say-of-a-role).
-- **`check` reads something through every role.** A role that can be assumed and has no policy used to pass. `check`,
-  and **Check access** in the local UI, now also ask for `ec2:DescribeRegions` in each account, and have Athena plan a
-  query of the bill (an `EXPLAIN`, which it does not charge for). What AWS refuses is a `PROBLEM` with the action
-  named, and `check` ends with status 1. `run --once` tries the bill the same way when its cycle does not read it: the
-  bundle is packed and delivered as before, and the command ends with status 1 when AWS refuses the bill.
-  [Check access before a run](../../docs/collect.md#check-access-before-a-run).
-- **`policy`, `analyze` and `upload` stop at a config that does not load.** They went on as if there were none, so
-  `policy` left out the bill, and `upload` did not know of `[encrypt]` or of another `endpoint`. Without a config file
-  they work as before.
-- **One list of what reading the bill takes.** `policy` left out the S3 reads, and the check of a pasted role let a
-  role through that may not list the export's bucket. With `[cur]` set, `policy` now prints all of it, with a name to
-  replace for each of the two buckets, and the check in the local UI asks for the same, so it can ask for a read more
-  than before (`glue:GetPartitions`, `s3:ListBucket`, `s3:GetBucketLocation`). The organization's template can give
-  the hub these too: set `BillBucket` when the management account is the payer. Left empty, the roles are as before.
-  [The bill](../../docs/collect.md#the-bill).
 - **`[organization]` takes an `external_id`.** It is sent with the role read in each account and with the role that lists
   the accounts, for a company whose own role has a trust policy that asks for one. No command and no page writes it: add
   it by hand, **after** every collector that reads the file is updated, since an older one refuses the key. The local
@@ -57,11 +36,33 @@ whose section has no date, or while Unreleased still has lines.
   collector is now run once more later in the same run, after the bill when it is read. What is read then is in the
   bundle in place of the error, and not in the manifest's `failures`. Refused calls are not made again, and the second
   try takes up nothing new after five minutes. [Every hour](../../docs/collect.md#every-hour).
+- **A role in the config that cannot work is refused when the file loads.** `[[accounts]] id` must be a 12-digit account
+  ID, `[[accounts]] role_arn` and `[cur] role_arn` the ARN of a role, and each role's account the one its entry names
+  (`id`, `[cur] account`). The error names the field, the value and what to write. Before, such a file loaded, and each
+  cycle went on without the account or the bill. **A file with such a line no longer starts**: run
+  `qloudpulse-collect check` with the new version before you update a collector that runs unattended. A collector that is
+  running keeps the settings it has when its file changes to one like that, and logs the error at each cycle.
+  [What the file must say of a role](../../docs/collect.md#what-the-file-must-say-of-a-role).
+- **`policy`, `analyze` and `upload` stop at a config that does not load.** They went on as if there were none, so
+  `policy` left out the bill, and `upload` did not know of `[encrypt]` or of another `endpoint`. Without a config file
+  they work as before.
 - **`run` says when a newer release is out.** Started at a terminal, `run` now asks GitHub for the newest release, at
   most once a day, and says on stderr when one is out; with `--ui` the line is on every page too, as `ui` has it. It
   asks again each day it stays up, and so does `ui`. A `run` without a terminal (cron, systemd, Kubernetes) or with
   `--log-json` still never contacts GitHub, and `QLOUDPULSE_NO_UPDATE_CHECK=1` turns it off.
   [Updates](../../docs/collect.md#updates).
+- **One list of what reading the bill takes.** `policy` left out the S3 reads, and the check of a pasted role let a
+  role through that may not list the export's bucket. With `[cur]` set, `policy` now prints all of it, with a name to
+  replace for each of the two buckets, and the check in the local UI asks for the same, so it can ask for a read more
+  than before (`glue:GetPartitions`, `s3:ListBucket`, `s3:GetBucketLocation`). The organization's template can give
+  the hub these too: set `BillBucket` when the management account is the payer. Left empty, the roles are as before.
+  [The bill](../../docs/collect.md#the-bill).
+- **`check` reads something through every role.** A role that can be assumed and has no policy used to pass. `check`,
+  and **Check access** in the local UI, now also ask for `ec2:DescribeRegions` in each account, and have Athena plan a
+  query of the bill (an `EXPLAIN`, which it does not charge for). What AWS refuses is a `PROBLEM` with the action
+  named, and `check` ends with status 1. `run --once` tries the bill the same way when its cycle does not read it: the
+  bundle is packed and delivered as before, and the command ends with status 1 when AWS refuses the bill.
+  [Check access before a run](../../docs/collect.md#check-access-before-a-run).
 
 ## [0.5.1] - 2026-12-28
 
