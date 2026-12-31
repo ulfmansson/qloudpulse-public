@@ -318,7 +318,7 @@ mod tests {
         let records: Vec<crate::record::Record> = records
             .iter()
             .map(|(service, operation, refused)| {
-                let body = "User: x is not authorized to perform: cloudformation:GetResource on resource: r";
+                let body = "User: x is not authorized to perform: sqs:GetQueueAttributes on resource: r";
                 serde_json::from_value(serde_json::json!({
                     "collector": "aws-infra-collect", "account": A, "region": "eu-west-1", "service": service,
                     "operation": operation, "page": 1,
@@ -353,14 +353,14 @@ mod tests {
         let members = [A.to_string()];
         let mut roles = Roles::default();
         roles.add(&c, &run(&[GET_REFUSED], true, false), Some(&members), at(10));
-        assert_eq!(missing(&roles, &c), ["cloudformation:GetResource"]);
+        assert_eq!(missing(&roles, &c), ["sqs:GetQueueAttributes"]);
         // An hour that did not make the call, and a check, say nothing of it.
         roles.add(&c, &run(&[OTHER], true, false), Some(&members), at(20));
         roles.add(&c, &run(&[], false, false), None, at(30));
-        assert_eq!(missing(&roles, &c), ["cloudformation:GetResource"]);
+        assert_eq!(missing(&roles, &c), ["sqs:GetQueueAttributes"]);
         // Still refused: once.
         roles.add(&c, &run(&[GET_REFUSED], true, false), Some(&members), at(40));
-        assert_eq!(missing(&roles, &c), ["cloudformation:GetResource"]);
+        assert_eq!(missing(&roles, &c), ["sqs:GetQueueAttributes"]);
         // The role allows it now.
         roles.add(&c, &run(&[GET], true, false), Some(&members), at(50));
         let seen = roles.account(&c, A).unwrap();
@@ -381,9 +381,9 @@ mod tests {
         as_0_4_1_kept_it(&mut roles);
         roles.add(&c, &run(&[GET], true, false), Some(&members), at(20));
         roles.add(&c, &run(&[GET], false, true), Some(&members), at(30));
-        assert_eq!(missing(&roles, &c), ["cloudformation:GetResource"], "nothing to go by");
+        assert_eq!(missing(&roles, &c), ["sqs:GetQueueAttributes"], "nothing to go by");
         roles.add(&c, &run(&[GET_REFUSED], true, true), Some(&members), at(40));
-        assert_eq!(missing(&roles, &c), ["cloudformation:GetResource"], "refused again");
+        assert_eq!(missing(&roles, &c), ["sqs:GetQueueAttributes"], "refused again");
         as_0_4_1_kept_it(&mut roles);
         roles.add(&c, &run(&[OTHER], true, true), Some(&members), at(50));
         assert!(missing(&roles, &c).is_empty());
@@ -398,10 +398,10 @@ mod tests {
         roles.add(&c, &run(&[GET_REFUSED], true, true), Some(&members), at(10));
         // A daily run too, when it did not come to the call, as without the bill.
         roles.add(&c, &run(&[OTHER], true, true), Some(&members), at(9 + week));
-        assert_eq!(missing(&roles, &c), ["cloudformation:GetResource"]);
+        assert_eq!(missing(&roles, &c), ["sqs:GetQueueAttributes"]);
         // The UI's check reads nothing, so it is not what ends the week.
         roles.add(&c, &run(&[], false, false), None, at(10 + week));
-        assert_eq!(missing(&roles, &c), ["cloudformation:GetResource"]);
+        assert_eq!(missing(&roles, &c), ["sqs:GetQueueAttributes"]);
         roles.add(&c, &run(&[OTHER], true, false), Some(&members), at(11 + week));
         assert!(missing(&roles, &c).is_empty());
 
@@ -410,7 +410,7 @@ mod tests {
         roles.accounts.get_mut(A).unwrap().found.clear();
         roles.add(&c, &run(&[OTHER], true, true), Some(&members), at(30));
         roles.add(&c, &run(&[OTHER], true, true), Some(&members), at(29 + week));
-        assert_eq!(missing(&roles, &c), ["cloudformation:GetResource"]);
+        assert_eq!(missing(&roles, &c), ["sqs:GetQueueAttributes"]);
         roles.add(&c, &run(&[OTHER], true, true), Some(&members), at(30 + week));
         assert!(missing(&roles, &c).is_empty());
     }
