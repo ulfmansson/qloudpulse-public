@@ -2380,7 +2380,7 @@ dependencies = [
 
 [[package]]
 name = "qloudpulse-stack"
-version = "0.6.1"
+version = "0.6.2"
 dependencies = [
  "anyhow",
  "clap",

@@ -10,6 +10,8 @@ whose section has no date, or while Unreleased still has lines.
 
 ## [Unreleased]
 
+## [0.6.2] - 2026-12-31
+
 ### Security
 
 - `zbus` 5.19.2 (was 5.19.1) and `zvariant` 5.15.2 (was 5.15.1), for RUSTSEC-2026-0740 and RUSTSEC-2026-0741 (one
