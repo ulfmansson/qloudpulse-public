@@ -17,6 +17,7 @@ pub struct SnapshotMeta {
     pub outcome: Outcome,
 }
 
+#[derive(Clone)]
 pub struct Snapshot {
     pub dir: PathBuf,
     pub meta: SnapshotMeta,

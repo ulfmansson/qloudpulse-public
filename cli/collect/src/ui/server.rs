@@ -1466,7 +1466,7 @@ mod tests {
         };
         let config = crate::config::Config::load(&s.config_path).unwrap().0;
         let pseudonyms = crate::pseudonym::Pseudonymizer::new(vec![3; 32], false);
-        let packed = crate::bundle::pack(&config, b"", &pseudonyms, &snapshot, false).unwrap();
+        let packed = crate::bundle::pack(&config, b"", &pseudonyms, snapshot, false).unwrap();
         let name = packed.file_name().unwrap().to_str().unwrap();
         std::fs::write(
             bundles.join(".delivered.json"),

@@ -153,20 +153,22 @@ pub fn on_disk(bundle: &Path) -> PathBuf {
     }
 }
 
-/// Redacts the snapshot by `config` and writes the bundle into `config.output_dir`.
+/// Redacts the snapshot by `config` and writes the bundle into `config.output_dir`. The snapshot is taken, not
+/// copied: with a large bill its records are most of what the process holds.
 /// Stops before writing when the scan finds a blocking kind, unless `allow_findings`.
 pub fn pack(
     config: &Config,
     config_bytes: &[u8],
     pseudonyms: &Pseudonymizer,
-    snapshot: &Snapshot,
+    snapshot: Snapshot,
     allow_findings: bool,
 ) -> Result<PathBuf> {
-    let mut records: Vec<Record> = dedupe(snapshot.records.clone())
+    let Snapshot { meta, records, .. } = snapshot;
+    let mut records: Vec<Record> = dedupe(records)
         .into_iter()
         .filter(|r| r.collector != "client")
         .collect();
-    let mut outcome = snapshot.meta.outcome.clone();
+    let mut outcome = meta.outcome;
     crate::bill_names::standardize(config.cur.as_ref(), &mut records, &mut outcome);
     let mut stats = Redactor::new(config, pseudonyms).records(&mut records);
     let id_stats = Identifiers {
@@ -195,22 +197,22 @@ pub fn pack(
     for r in &records {
         by_collector.entry(r.collector.clone()).or_default().push(r);
     }
+    // Each file is written out twice, here for its size and sum, which come first in the bundle, and then into it: the
+    // text of all the records together is never held.
     let mut files = Vec::new();
-    let mut contents = Vec::new();
     for (collector, rs) in &by_collector {
-        let mut text = String::new();
+        let (mut sum, mut bytes) = (Sha256::new(), 0);
         for r in rs {
-            text.push_str(&serde_json::to_string(r)?);
-            text.push('\n');
+            let line = line(r)?;
+            sum.update(&line);
+            bytes += line.len() as u64;
         }
-        let path = format!("calls/{collector}.ndjson");
         files.push(FileEntry {
-            path: path.clone(),
-            sha256: hex::encode(Sha256::digest(text.as_bytes())),
-            bytes: text.len() as u64,
+            path: format!("calls/{collector}.ndjson"),
+            sha256: hex::encode(sum.finalize()),
+            bytes,
             records: rs.len(),
         });
-        contents.push((path, text.into_bytes()));
     }
 
     let plan = CallPlan::embedded();
@@ -229,8 +231,8 @@ pub fn pack(
         call_plan_version: plan.version.clone(),
         call_plan_seed: plan.seed,
         source_id: config.source_id.clone(),
-        window: snapshot.meta.window,
-        collected_at: snapshot.meta.collected_at,
+        window: meta.window,
+        collected_at: meta.collected_at,
         accounts,
         regions,
         failures,
@@ -247,17 +249,14 @@ pub fn pack(
         feature_impact: config.feature_impact(),
         scan,
     };
-    contents.insert(0, (MANIFEST.to_string(), serde_json::to_vec_pretty(&manifest)?));
 
     crate::paths::create_data_dir(&config.output_dir)?;
     if config.keep_pseudonym_map {
         // The map goes to work_dir, which a `pack` of a snapshot from elsewhere may not have made yet.
         crate::paths::create_data_dir(&config.work_dir)?;
     }
-    let path = config
-        .output_dir
-        .join(file_name(&config.source_id, &snapshot.meta.window));
-    let tgz = tgz(&contents, snapshot.meta.window.end.as_second() as u64)?;
+    let path = config.output_dir.join(file_name(&config.source_id, &meta.window));
+    let tgz = tgz(&manifest, by_collector.values(), meta.window.end.as_second() as u64)?;
     match &config.encrypt {
         // Encrypted in memory: the plaintext is never on disk, unless the config asks to keep it.
         Some(e) => {
@@ -288,18 +287,65 @@ pub fn pack(
     Ok(path)
 }
 
-/// The bundle's bytes: a gzipped tar, the same for the same contents.
-fn tgz(contents: &[(String, Vec<u8>)], mtime: u64) -> Result<Vec<u8>> {
+/// A record as a file of the bundle has it.
+fn line(record: &Record) -> serde_json::Result<Vec<u8>> {
+    let mut line = serde_json::to_vec(record)?;
+    line.push(b'\n');
+    Ok(line)
+}
+
+/// Records as a file of the bundle, each line made as it is read.
+struct Ndjson<'a> {
+    records: std::slice::Iter<'a, &'a Record>,
+    line: Vec<u8>,
+    /// How much of `line` has been read.
+    read: usize,
+}
+
+impl<'a> Ndjson<'a> {
+    fn new(records: &'a [&'a Record]) -> Ndjson<'a> {
+        Ndjson {
+            records: records.iter(),
+            line: Vec::new(),
+            read: 0,
+        }
+    }
+}
+
+impl Read for Ndjson<'_> {
+    fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+        while self.read == self.line.len() {
+            let Some(record) = self.records.next() else {
+                return Ok(0);
+            };
+            self.line = line(record)?;
+            self.read = 0;
+        }
+        let n = out.len().min(self.line.len() - self.read);
+        out[..n].copy_from_slice(&self.line[self.read..self.read + n]);
+        self.read += n;
+        Ok(n)
+    }
+}
+
+/// The bundle's bytes: a gzipped tar, the same for the same contents. The manifest, then the records of each of the
+/// files it lists, in its order.
+fn tgz<'a>(manifest: &Manifest, records: impl Iterator<Item = &'a Vec<&'a Record>>, mtime: u64) -> Result<Vec<u8>> {
     let gz = GzEncoder::new(Vec::new(), Compression::default());
     let mut tar = tar::Builder::new(gz);
     tar.mode(tar::HeaderMode::Deterministic);
-    for (name, bytes) in contents {
+    let mut add = |name: &str, size: u64, content: &mut dyn Read| {
         let mut header = tar::Header::new_ustar();
-        header.set_size(bytes.len() as u64);
+        header.set_size(size);
         header.set_mode(0o644);
         header.set_mtime(mtime);
         header.set_cksum();
-        tar.append_data(&mut header, name, bytes.as_slice())?;
+        tar.append_data(&mut header, name, content)
+    };
+    let text = serde_json::to_vec_pretty(manifest)?;
+    add(MANIFEST, text.len() as u64, &mut text.as_slice())?;
+    for (file, records) in manifest.files.iter().zip(records) {
+        add(&file.path, file.bytes, &mut Ndjson::new(records))?;
     }
     Ok(tar.into_inner()?.finish()?)
 }
@@ -442,7 +488,7 @@ mod tests {
         let (config, text) = encrypting(dir.path(), &secret, "");
         let snapshot = snapshot_of_one_record(dir.path());
         let pseudonyms = Pseudonymizer::new(vec![9; 32], false);
-        let path = pack(&config, text.as_bytes(), &pseudonyms, &snapshot, false).unwrap();
+        let path = pack(&config, text.as_bytes(), &pseudonyms, snapshot.clone(), false).unwrap();
 
         assert!(path.ends_with("qloudpulse-main-20261121T0600Z.tgz"), "named as ever");
         assert_eq!(
@@ -490,7 +536,7 @@ mod tests {
             &config,
             text.as_bytes(),
             &Pseudonymizer::new(vec![9; 32], false),
-            &snapshot,
+            snapshot.clone(),
             false,
         )
         .unwrap();
@@ -524,7 +570,7 @@ mod tests {
         let (config, text) = encrypting(dir.path(), &secret, "keep_plaintext = true\n");
         let snapshot = snapshot_of_one_record(dir.path());
         let pseudonyms = Pseudonymizer::new(vec![9; 32], false);
-        let path = pack(&config, text.as_bytes(), &pseudonyms, &snapshot, false).unwrap();
+        let path = pack(&config, text.as_bytes(), &pseudonyms, snapshot.clone(), false).unwrap();
         let jwe = crate::encrypt::jwe_path(&path);
         assert_eq!(
             files_in(&dir.path().join("out")),
@@ -549,7 +595,7 @@ mod tests {
 
         // The same window packed again without it: that plaintext would no longer be what the new copy holds.
         let (config, text) = encrypting(dir.path(), &secret, "");
-        pack(&config, text.as_bytes(), &pseudonyms, &snapshot, false).unwrap();
+        pack(&config, text.as_bytes(), &pseudonyms, snapshot.clone(), false).unwrap();
         assert_eq!(
             files_in(&dir.path().join("out")),
             ["qloudpulse-main-20261121T0600Z.tgz.jwe"]
@@ -564,7 +610,7 @@ mod tests {
         std::fs::remove_file(dir.path().join("qp.jwk")).unwrap();
         let snapshot = snapshot_of_one_record(dir.path());
         let pseudonyms = Pseudonymizer::new(vec![9; 32], false);
-        assert!(pack(&config, text.as_bytes(), &pseudonyms, &snapshot, false).is_err());
+        assert!(pack(&config, text.as_bytes(), &pseudonyms, snapshot.clone(), false).is_err());
         assert!(files_in(&dir.path().join("out")).is_empty(), "not even the plaintext");
     }
 
@@ -595,7 +641,7 @@ mod tests {
         };
         let tagged = "<R><tagSet><item><key>Owner</key><value>alice@corp.example</value></item></tagSet></R>";
         let snapshot = Snapshot::write(dir.path().join("raw"), meta, vec![record("aws-cost-collect", tagged)]).unwrap();
-        let err = pack(&config, text.as_bytes(), &pseudonyms, &snapshot, false)
+        let err = pack(&config, text.as_bytes(), &pseudonyms, snapshot.clone(), false)
             .unwrap_err()
             .to_string();
         assert!(
@@ -603,7 +649,7 @@ mod tests {
             "{err}"
         );
         assert!(!dir.path().join("out").exists(), "nothing written");
-        let path = pack(&config, text.as_bytes(), &pseudonyms, &snapshot, true).unwrap();
+        let path = pack(&config, text.as_bytes(), &pseudonyms, snapshot.clone(), true).unwrap();
         assert_eq!(
             open(&path).unwrap().manifest.scan.kinds["email"].count,
             1,
@@ -644,7 +690,7 @@ mod tests {
         ];
         let snapshot = Snapshot::write(dir.path().join("raw"), meta, records).unwrap();
 
-        let first = pack(&config, text.as_bytes(), &pseudonyms, &snapshot, false).unwrap();
+        let first = pack(&config, text.as_bytes(), &pseudonyms, snapshot.clone(), false).unwrap();
         let first_bytes = std::fs::read(&first).unwrap();
         // A bundle that was already there, readable by others, is the owner's alone once packed again.
         #[cfg(unix)]
@@ -653,7 +699,7 @@ mod tests {
             assert_eq!(crate::private::mode(&first), 0o600);
             std::fs::set_permissions(&first, std::fs::Permissions::from_mode(0o644)).unwrap();
         }
-        let again = pack(&config, text.as_bytes(), &pseudonyms, &snapshot, false).unwrap();
+        let again = pack(&config, text.as_bytes(), &pseudonyms, snapshot.clone(), false).unwrap();
         assert_eq!(first_bytes, std::fs::read(&again).unwrap(), "same input, same bytes");
         #[cfg(unix)]
         assert_eq!(crate::private::mode(&again), 0o600);
@@ -699,7 +745,7 @@ mod tests {
         };
         let tagged = "<R><tagSet><item><key>Owner</key><value>alice</value></item></tagSet></R>";
         let snapshot = Snapshot::write(dir.path().join("raw"), meta, vec![record("aws-cost-collect", tagged)]).unwrap();
-        let path = pack(&config, text.as_bytes(), &pseudonyms, &snapshot, false).unwrap();
+        let path = pack(&config, text.as_bytes(), &pseudonyms, snapshot.clone(), false).unwrap();
         let bytes = std::fs::read(&path).unwrap();
         let opened = open(&path).unwrap();
         assert_eq!(opened.manifest.view_key_id, Some(token.key_id()));
