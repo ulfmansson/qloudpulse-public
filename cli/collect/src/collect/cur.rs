@@ -13,6 +13,8 @@ use anyhow::{Result, bail};
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use std::collections::HashSet;
+use std::sync::Arc;
 use std::time::Duration;
 
 pub const COLLECTOR: &str = "aws-cur-collect";
@@ -338,8 +340,15 @@ fn request_token() -> String {
 pub const QUERY_TIMEOUT: Duration = Duration::from_secs(600);
 
 /// Runs one query as `runAthenaQuery` does: start, poll with a growing wait, then every page of results.
-/// Polls are recorded as the last answer only, so a replay answers every poll with the final state.
-pub fn run_query(caller: &Caller, account: &Account, s: &CurSettings, sql: &str) -> Result<Vec<Body>> {
+/// Polls are recorded as the last answer only, so a replay answers every poll with the final state. Each page goes to
+/// `visit` and is let go: a large bill has hundreds, and all of them parsed took some 20 KB a row.
+pub fn run_query(
+    caller: &Caller,
+    account: &Account,
+    s: &CurSettings,
+    sql: &str,
+    visit: &mut dyn FnMut(&Body),
+) -> Result<()> {
     let start = json!({
         "QueryString": sql,
         "ClientRequestToken": request_token(),
@@ -400,13 +409,14 @@ pub fn run_query(caller: &Caller, account: &Account, s: &CurSettings, sql: &str)
             }
         }
     }
-    caller.call(
+    caller.call_each(
         COLLECTOR,
         account,
         &s.region,
         "athena",
         "GetQueryResults",
         json!({"QueryExecutionId": id, "MaxResults": 1000}),
+        visit,
     )
 }
 
@@ -421,43 +431,48 @@ pub fn check(caller: &Caller, account: &Account, s: &CurSettings) -> Result<()> 
         s.table,
         periods_in(&s.periods)
     );
-    run_query(caller, account, s, &sql).map(drop)
+    run_query(caller, account, s, &sql, &mut |_| ())
 }
 
 /// One row of the bill query, as the infra collector reads `aws_cost.cur_daily`. Local only: it plans the infra
-/// calls and is never written anywhere.
+/// calls and is never written anywhere. The rows of one bill share each text they have in common.
 #[derive(Debug, Clone, PartialEq)]
 pub struct BillRow {
-    pub day: String,
-    pub account_id: String,
-    pub line_item_type: String,
-    pub product_code: String,
-    pub resource_id: String,
-    pub region: String,
+    pub day: Arc<str>,
+    pub account_id: Arc<str>,
+    pub line_item_type: Arc<str>,
+    pub product_code: Arc<str>,
+    pub resource_id: Arc<str>,
+    pub region: Arc<str>,
     /// Amortized, as `amortizedCost` values a usage line.
     pub cost: f64,
 }
 
-/// The rows of the bill query's result pages.
-pub fn bill_rows(pages: &[Body]) -> Vec<BillRow> {
-    let mut columns: Vec<String> = Vec::new();
-    let mut out = Vec::new();
-    for page in pages.iter().filter_map(Body::json) {
+/// Reads the rows of the bill query's result pages, one page after the other.
+#[derive(Default)]
+pub struct BillRows {
+    /// The column names, which only some pages may repeat.
+    columns: Vec<String>,
+    texts: HashSet<Arc<str>>,
+    rows: Vec<BillRow>,
+}
+
+impl BillRows {
+    pub fn page(&mut self, page: &Body) {
+        let Some(page) = page.json() else { return };
         if let Some(info) = page["ResultSet"]["ResultSetMetadata"]["ColumnInfo"].as_array() {
-            columns = info
+            self.columns = info
                 .iter()
                 .map(|c| c["Name"].as_str().unwrap_or_default().to_string())
                 .collect();
         }
-        let Some(rows) = page["ResultSet"]["Rows"].as_array() else {
-            continue;
-        };
-        for row in rows {
+        let columns = &self.columns;
+        for row in page["ResultSet"]["Rows"].as_array().into_iter().flatten() {
             let cells: Vec<Option<&str>> = row["Data"]
                 .as_array()
                 .map(|d| d.iter().map(|c| c["VarCharValue"].as_str()).collect())
                 .unwrap_or_default();
-            if cells.len() == columns.len() && cells.iter().zip(&columns).all(|(c, n)| *c == Some(n.as_str())) {
+            if cells.len() == columns.len() && cells.iter().zip(columns).all(|(c, n)| *c == Some(n.as_str())) {
                 continue;
             }
             let get = |name: &str| {
@@ -466,33 +481,45 @@ pub fn bill_rows(pages: &[Body]) -> Vec<BillRow> {
                     .position(|c| c == name)
                     .and_then(|i| cells.get(i).copied().flatten())
                     .unwrap_or("")
-                    .to_string()
             };
             let num = |name: &str| get(name).parse::<f64>().unwrap_or(0.0);
-            let line_item_type = get("line_item_type");
-            let cost = match line_item_type.as_str() {
+            let cost = match get("line_item_type") {
                 "DiscountedUsage" => num("reservation_effective_cost"),
                 "SavingsPlanCoveredUsage" => num("savings_plan_effective_cost"),
                 _ => num("unblended_cost"),
             };
-            out.push(BillRow {
-                day: get("day"),
-                account_id: get("account_id"),
-                line_item_type,
-                product_code: get("product_code"),
-                resource_id: get("resource_id"),
-                region: get("region"),
+            let mut text = |name: &str| shared(&mut self.texts, get(name));
+            self.rows.push(BillRow {
+                day: text("day"),
+                account_id: text("account_id"),
+                line_item_type: text("line_item_type"),
+                product_code: text("product_code"),
+                resource_id: text("resource_id"),
+                region: text("region"),
                 cost,
             });
         }
     }
-    out
+
+    pub fn into_rows(self) -> Vec<BillRow> {
+        self.rows
+    }
+}
+
+/// `text` as the one copy of it in `texts`.
+fn shared(texts: &mut HashSet<Arc<str>>, text: &str) -> Arc<str> {
+    if let Some(known) = texts.get(text) {
+        return known.clone();
+    }
+    let new: Arc<str> = text.into();
+    texts.insert(new.clone());
+    new
 }
 
 /// The first and the last day the bill's rows carry, as `YYYY-MM-DD`: how far the export reaches, for the log. A
 /// row without a usage date counts as the first of its month, as the query writes it. None for a bill with no rows.
 pub fn day_range(rows: &[BillRow]) -> Option<(&str, &str)> {
-    let mut days = rows.iter().map(|r| r.day.as_str()).filter(|d| !d.is_empty());
+    let mut days = rows.iter().map(|r| &*r.day).filter(|d| !d.is_empty());
     let first = days.next()?;
     Some(days.fold((first, first), |(lo, hi), d| (lo.min(d), hi.max(d))))
 }
@@ -503,8 +530,9 @@ pub fn collect(caller: &Caller, account: &Account, s: &CurSettings) -> Result<(C
     let (mut tagged, mut counted) = (true, true);
     let rows = loop {
         let sql = cur_query(&s.database, &s.table, &s.periods, tagged, &s.scope_tag_keys, counted);
-        match run_query(caller, account, s, &sql) {
-            Ok(pages) => break bill_rows(&pages),
+        let mut rows = BillRows::default();
+        match run_query(caller, account, s, &sql, &mut |page| rows.page(page)) {
+            Ok(()) => break rows.into_rows(),
             Err(e) => match e.downcast_ref::<QueryFailed>() {
                 Some(QueryFailed(reason)) if tagged && missing_column(reason, "resource_tags") => tagged = false,
                 Some(QueryFailed(reason)) if counted && missing_column(reason, "bill_invoice_id") => counted = false,
@@ -512,9 +540,11 @@ pub fn collect(caller: &Caller, account: &Account, s: &CurSettings) -> Result<(C
             },
         }
     };
-    let commitments = run_query(caller, account, s, &commitment_query(&s.database, &s.table, &s.periods)).is_ok();
+    // Recorded for the bundle; nothing here reads them.
+    let recorded = |sql: String| run_query(caller, account, s, &sql, &mut |_| ());
+    let commitments = recorded(commitment_query(&s.database, &s.table, &s.periods)).is_ok();
     if commitments {
-        run_query(caller, account, s, &coverage_query(&s.database, &s.table, &s.periods))?;
+        recorded(coverage_query(&s.database, &s.table, &s.periods))?;
     }
     let outcome = CurOutcome {
         account: account.id.clone(),
@@ -539,12 +569,12 @@ mod tests {
     #[test]
     fn the_day_range_is_the_first_and_the_last_day_of_the_rows() {
         let row = |day: &str| BillRow {
-            day: day.to_string(),
-            account_id: "123456789012".to_string(),
-            line_item_type: "Usage".to_string(),
-            product_code: "AmazonEC2".to_string(),
-            resource_id: String::new(),
-            region: "eu-north-1".to_string(),
+            day: day.into(),
+            account_id: "123456789012".into(),
+            line_item_type: "Usage".into(),
+            product_code: "AmazonEC2".into(),
+            resource_id: "".into(),
+            region: "eu-north-1".into(),
             cost: 1.0,
         };
         assert_eq!(day_range(&[]), None);
@@ -558,6 +588,32 @@ mod tests {
             row("2026-11-30"),
         ];
         assert_eq!(day_range(&rows), Some(("2026-11-01", "2026-12-23")));
+    }
+
+    #[test]
+    fn rows_are_read_page_by_page_and_share_their_texts() {
+        let row = |cells: [&str; 3]| json!({"Data": cells.map(|c| json!({"VarCharValue": c}))});
+        let names = ["day", "resource_id", "unblended_cost"];
+        let mut rows = BillRows::default();
+        rows.page(&Body::Json(json!({"ResultSet": {
+            "ResultSetMetadata": {"ColumnInfo": names.map(|n| json!({"Name": n}))},
+            "Rows": [row(names), row(["2026-12-01", "i-1", "1.5"])],
+        }})));
+        // A later page may leave the columns out, and a null cell is empty.
+        rows.page(&Body::Json(json!({"ResultSet": {"Rows": [
+            row(["2026-12-01", "i-2", "2"]),
+            {"Data": [{"VarCharValue": "2026-12-02"}, {}, {}]},
+        ]}})));
+        rows.page(&Body::Empty);
+        let rows = rows.into_rows();
+        let read: Vec<_> = rows.iter().map(|r| (&*r.day, &*r.resource_id, r.cost)).collect();
+        let expected = [
+            ("2026-12-01", "i-1", 1.5),
+            ("2026-12-01", "i-2", 2.0),
+            ("2026-12-02", "", 0.0),
+        ];
+        assert_eq!(read, expected);
+        assert!(Arc::ptr_eq(&rows[0].day, &rows[1].day), "one copy of the day");
     }
 
     #[test]
@@ -753,7 +809,7 @@ mod tests {
         let snapshot = crate::snapshot::Snapshot::write(dir.path().join("raw"), meta, raw.clone()).unwrap();
         let pseudonyms = crate::pseudonym::Pseudonymizer::new(vec![7; 32], false);
         // Not with --allow-findings: the scan reads what is packed, and finds nothing in it.
-        let path = crate::bundle::pack(&config, text.as_bytes(), &pseudonyms, &snapshot, false).unwrap();
+        let path = crate::bundle::pack(&config, text.as_bytes(), &pseudonyms, snapshot, false).unwrap();
         // `verify`: every file against the manifest.
         let packed = crate::bundle::open(&path).unwrap().records;
         Packed {

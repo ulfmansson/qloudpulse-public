@@ -96,7 +96,15 @@ pub struct Options {
     /// Host names it answers to besides addresses and `localhost`: an Ingress or a Service in front of it. Each is
     /// named by whoever starts the UI, so no page can add one.
     pub allow_hosts: Vec<String>,
+    /// The token whoever starts the UI chose ([`Options::with_token`]); `None` makes a new one at each start.
+    token: Option<String>,
 }
+
+/// Sets the UI's token when `--ui-token` does not.
+pub const UI_TOKEN_ENV: &str = "QLOUDPULSE_COLLECT_UI_TOKEN";
+
+/// The fewest characters a chosen token may have: nothing slows down someone who guesses.
+const UI_TOKEN_MIN: usize = 32;
 
 impl Options {
     pub fn new(bind: SocketAddr, allow_hosts: Vec<String>) -> anyhow::Result<Options> {
@@ -120,7 +128,34 @@ impl Options {
         Ok(Options {
             bind,
             allow_hosts: hosts,
+            token: None,
         })
+    }
+
+    /// With the token from `--ui-token`, else from [`UI_TOKEN_ENV`]; an empty variable is as good as none.
+    pub fn with_token(self, arg: Option<String>) -> anyhow::Result<Options> {
+        self.with_token_from(arg, std::env::var(UI_TOKEN_ENV).ok())
+    }
+
+    fn with_token_from(mut self, arg: Option<String>, env: Option<String>) -> anyhow::Result<Options> {
+        let env = env.map(|t| t.trim().to_string()).filter(|t| !t.is_empty());
+        let (from, token) = match (arg, env) {
+            (Some(t), _) => ("--ui-token", t),
+            (None, Some(t)) => (UI_TOKEN_ENV, t),
+            (None, None) => return Ok(self),
+        };
+        // Only what needs no escaping, in the address or in the cookie. The error never repeats the token.
+        let plain = |c: char| c.is_ascii_alphanumeric() || "-._~".contains(c);
+        anyhow::ensure!(
+            token.len() >= UI_TOKEN_MIN && token.chars().all(plain),
+            "{from}: give {UI_TOKEN_MIN} or more characters of A-Z a-z 0-9 - . _ ~, such as `openssl rand -hex 32` prints"
+        );
+        self.token = Some(token);
+        Ok(self)
+    }
+
+    pub(super) fn take_token(&mut self) -> Option<String> {
+        self.token.take()
     }
 }
 
@@ -133,8 +168,12 @@ pub struct Shared {
     /// Whether the config's directory takes a new file. A Kubernetes ConfigMap is mounted read-only: the rules editor
     /// then offers the file to download or copy instead of saving it.
     config_writable: AtomicBool,
-    /// Printed at startup. The first request carries it once, as `?token=`, and gets it back as a cookie.
+    /// The first request carries it once, as `?token=`, and gets it back as a cookie. Printed at startup, unless
+    /// `token_chosen`.
     pub token: String,
+    /// Whether the token is one `--ui-token` or [`UI_TOKEN_ENV`] gave. It outlives this start, so it is never
+    /// printed: a container's log is kept, and read by more people than may use the UI.
+    pub token_chosen: bool,
     /// Carried by every form: a POST without it is refused.
     pub csrf: String,
     pub sample: Mutex<Sample>,
@@ -163,6 +202,7 @@ impl Shared {
             bind,
             allow_hosts,
             token: random_hex(32),
+            token_chosen: false,
             csrf: random_hex(32),
             sample: Mutex::new(Sample::None),
             check: Mutex::new(Checked::No),
@@ -301,6 +341,35 @@ mod tests {
             Options::new(bind, vec!["qpc.ns.svc.".into()]).unwrap().allow_hosts,
             vec!["qpc.ns.svc"]
         );
+    }
+
+    #[test]
+    fn a_chosen_token_is_long_and_plain() {
+        let with = |arg: Option<&str>, env: Option<&str>| {
+            Options::new("127.0.0.1:7781".parse().unwrap(), vec![])
+                .unwrap()
+                .with_token_from(arg.map(Into::into), env.map(Into::into))
+                .map(|o| o.token)
+        };
+        let (a, b) = ("a".repeat(32), "B-._~678".repeat(4));
+        assert_eq!(with(None, None).unwrap(), None);
+        assert_eq!(with(None, Some(" \n")).unwrap(), None, "an empty variable is none");
+        assert_eq!(with(None, Some(&format!("{b}\n"))).unwrap().as_ref(), Some(&b));
+        assert_eq!(with(Some(&a), Some(&b)).unwrap().as_ref(), Some(&a), "the option wins");
+        for bad in [
+            "",
+            "short",
+            &"a".repeat(31),
+            &format!("{a};"),
+            &format!("{a} b"),
+            &"å".repeat(32),
+        ] {
+            let e = with(Some(bad), None).unwrap_err().to_string();
+            assert!(e.starts_with("--ui-token: "), "{e}");
+            assert!(bad.is_empty() || !e.contains(bad), "the error repeats the token: {e}");
+        }
+        let e = with(None, Some("short")).unwrap_err().to_string();
+        assert!(e.starts_with(UI_TOKEN_ENV), "{e}");
     }
 
     #[test]

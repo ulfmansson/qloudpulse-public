@@ -90,14 +90,17 @@ imagePullSecrets: []
 # bundle is packed and delivered: this is how long that may take before Kubernetes kills it.
 terminationGracePeriodSeconds: 300
 
-# A cycle holds what it read in memory while it packs. Raise the limit for many accounts and regions. There is no CPU
-# limit on purpose: a limit throttles the pod even on an idle node.
+# A cycle holds what it read in memory until it is packed, and the day's bill is most of it: about 1.1 MiB for every
+# 1,000 rows of the bill query. 2Gi is room for a bill of about a million rows, and for looking at a bundle in the UI
+# meanwhile. Raise the limit for a larger one, or for very many accounts and regions. Client 0.6.1 and earlier take
+# about 20 MiB for every 1,000 rows. docs/collect.md, "Memory in a pod", has the figures and what a pod that ran out
+# looks like. There is no CPU limit on purpose: a limit throttles the pod even on an idle node.
 resources:
   requests:
     cpu: 50m
     memory: 128Mi
   limits:
-    memory: 1Gi
+    memory: 2Gi
 
 # The image's user, distroless's nonroot. fsGroup gives the volumes' files that group, so the client reads its key
 # and writes its state. On OpenShift, whose restricted-v2 assigns the user and the group from the namespace's range,

@@ -24,6 +24,51 @@ const STATE: &str = ".delivered.json";
 /// In `output_dir`: there once the first bundle was approved (`approve`, the UI, or an `upload` by hand).
 pub const APPROVED: &str = ".first-bundle-approved";
 
+/// In `output_dir`: the bundles qloudpulse holds until an admin of the company confirms them (202), each with the page
+/// where that is done.
+const WAITING: &str = ".waiting-for-admin.json";
+
+fn load_waiting(output_dir: &Path) -> BTreeMap<String, String> {
+    std::fs::read(output_dir.join(WAITING))
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or_default()
+}
+
+/// The page on qloudpulse where an admin confirms the oldest bundle that waits for it, when one does.
+pub fn waiting_for_admin(config: &Config) -> Option<String> {
+    config.deliver.qloudpulse.as_ref()?;
+    load_waiting(&config.output_dir)
+        .into_iter()
+        .find(|(name, _)| crate::bundle::exists(&config.output_dir.join(name)))
+        .map(|(_, page)| page)
+}
+
+/// Notes what the last try said of `name`: the page where an admin confirms it, or `None` when it does not wait (any
+/// more). Only the UI reads it, so a file that cannot be written is logged, not an error.
+fn note_waiting(output_dir: &Path, name: &str, page: Option<String>) {
+    let before = load_waiting(output_dir);
+    let mut now = before.clone();
+    now.retain(|n, _| crate::bundle::exists(&output_dir.join(n)));
+    match page {
+        Some(page) => now.insert(name.to_string(), page),
+        None => now.remove(name),
+    };
+    if now == before {
+        return;
+    }
+    let file = output_dir.join(WAITING);
+    let written = serde_json::to_vec_pretty(&now)
+        .map_err(anyhow::Error::from)
+        .and_then(|b| Ok(crate::private::write(&file, &b)?));
+    if let Err(e) = written {
+        log::warn(
+            "could not note which bundles wait for an admin",
+            &[("error", format!("{e:#}"))],
+        );
+    }
+}
+
 /// Whether the qloudpulse delivery waits for someone to approve the first bundle.
 pub fn first_held(config: &Config) -> bool {
     config.deliver.qloudpulse.as_ref().is_some_and(|q| q.hold_first) && !config.output_dir.join(APPROVED).exists()
@@ -176,7 +221,16 @@ impl Deliverer<'_> {
                 );
                 continue;
             }
-            match self.send(target, bundle, &name) {
+            let sent = self.send(target, bundle, &name);
+            #[cfg(feature = "upload")]
+            if target == "qloudpulse" {
+                let waits = sent
+                    .as_ref()
+                    .err()
+                    .and_then(|e| e.downcast_ref::<qloudpulse::WaitsForAdmin>());
+                note_waiting(&self.config.output_dir, &name, waits.map(|w| w.page.clone()));
+            }
+            match sent {
                 Ok(detail) => {
                     #[cfg(feature = "upload")]
                     if target == "qloudpulse" {
@@ -249,6 +303,9 @@ impl Deliverer<'_> {
         let mut state = load_state(&self.config.output_dir);
         state.entry(name.clone()).or_default().insert(target.to_string());
         save_state(&self.config.output_dir, &state)?;
+        if target == "qloudpulse" {
+            note_waiting(&self.config.output_dir, &name, None);
+        }
         let details = BTreeMap::from([(target.to_string(), detail.to_string())]);
         self.settle(bundle, &name, &mut state, details)
     }
@@ -489,6 +546,58 @@ mod tests {
         fn send(&self, _: &HttpRequest) -> Result<HttpResponse> {
             bail!("no network in this test")
         }
+    }
+
+    #[cfg(feature = "upload")]
+    #[test]
+    fn a_bundle_an_admin_must_confirm_is_noted_with_its_page_until_it_is_taken() {
+        struct Answers(std::sync::Mutex<Vec<(u16, &'static str)>>);
+        impl Transport for Answers {
+            fn send(&self, _: &HttpRequest) -> Result<HttpResponse> {
+                let (status, body) = self.0.lock().unwrap().remove(0);
+                Ok(HttpResponse {
+                    status,
+                    headers: vec![],
+                    body: body.into(),
+                })
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("out");
+        std::fs::create_dir_all(&out).unwrap();
+        let token = dir.path().join("t");
+        std::fs::write(&token, "qp_test").unwrap();
+        let config: Config = toml::from_str(&format!(
+            "source_id = \"main\"\noutput_dir = {:?}\n[deliver.qloudpulse]\nendpoint = \"https://api.example.test\"\n\
+             token_file = {:?}\n",
+            out.display().to_string(),
+            token.display().to_string()
+        ))
+        .unwrap();
+        let bundle = out.join("qloudpulse-main-20261121T0100Z.tgz");
+        std::fs::write(&bundle, b"x").unwrap();
+        let waits = r#"{"statusUrl":"https://app.example.test/s/r1"}"#;
+        let transport = Answers(vec![(202, waits), (500, ""), (202, waits), (201, r#"{"reference":"r1"}"#)].into());
+        let deliverer = Deliverer {
+            config: &config,
+            transport: &transport,
+            credentials: None,
+        };
+        let page = Some("https://app.example.test/s/r1".to_string());
+        assert_eq!(waiting_for_admin(&config), None);
+        assert!(deliverer.deliver(&bundle, None).is_err(), "not delivered yet");
+        assert_eq!(waiting_for_admin(&config), page);
+        assert!(deliverer.deliver(&bundle, None).is_err());
+        assert_eq!(
+            waiting_for_admin(&config),
+            None,
+            "the last try failed for another reason"
+        );
+        assert!(deliverer.deliver(&bundle, None).is_err());
+        assert_eq!(waiting_for_admin(&config), page);
+        deliverer.deliver(&bundle, None).unwrap();
+        assert_eq!(waiting_for_admin(&config), None);
+        assert!(load_waiting(&out).is_empty());
     }
 
     #[cfg(unix)]

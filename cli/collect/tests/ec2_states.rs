@@ -197,7 +197,7 @@ fn config(dir: &std::path::Path) -> (Config, String) {
 /// Packs `snapshot` and reads the bundle back, which checks each file's checksum, and its count here.
 fn packed(config: &Config, text: &str, snapshot: &Snapshot) -> Opened {
     let pseudonyms = Pseudonymizer::new(vec![3; 32], false);
-    let path = bundle::pack(config, text.as_bytes(), &pseudonyms, snapshot, false).unwrap();
+    let path = bundle::pack(config, text.as_bytes(), &pseudonyms, snapshot.clone(), false).unwrap();
     let opened = bundle::open(&path).unwrap();
     let counted: usize = opened.manifest.files.iter().map(|f| f.records).sum();
     assert_eq!(counted, opened.records.len());

@@ -23,6 +23,23 @@ whose section has no date, or while Unreleased still has lines.
   waits, each as it was packed. The UI's Bundles page now lists, above the button, those packed before the config was
   last changed, and says how many cannot be told. `qloudpulse-collect approve` says the same and, at a terminal, asks
   before it sends anything. Without a terminal it goes on, as before.
+- **The UI's status strip links to the bundle that waits for approval.** When qloudpulse holds a bundle until an admin
+  of the company confirms it, the last cycle reads `waiting for approval` instead of `delivery pending`, and **Open the
+  bundle on qloudpulse** opens the page where it is confirmed. Before, that address was only in the log. The link to
+  Bundles for a first bundle not approved yet (`hold_first`) is now a button too, and both come first in the strip.
+- **A large bill takes about a twentieth of the memory.** The cycle that reads it kept every page of Athena's answer
+  parsed, twice. With 500,000 rows it held 9.5 GiB; it now holds 0.4 GiB, and takes about 1.1 MiB for every 1,000
+  rows. Packing no longer copies the records. The bundle is the same, byte for byte. The chart's and the plain YAML's
+  memory limit is now 2Gi (was 1Gi). [Memory in a pod](../../docs/collect.md#memory-in-a-pod).
+- **`daily part given up until tomorrow` says what to do**: the client was most likely killed for its memory, so raise
+  the limit, and how to read that day's bill all the same.
+
+### Added
+
+- **A UI token of your own**: `--ui-token <token>` for `ui` and `run --ui`, or `QLOUDPULSE_COLLECT_UI_TOKEN`, which
+  keeps the token out of the process list. The UI then opens with the same token after every restart. It takes 32 or
+  more letters, digits, `-`, `.`, `_` and `~`, and is not printed. Without one, the UI makes and prints a new token at
+  each start, as before.
 
 ### Security
 

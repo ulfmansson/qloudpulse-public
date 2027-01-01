@@ -185,6 +185,11 @@ enum Command {
         /// A host name the UI also answers to, such as an Ingress's or a Service's (repeatable). Put TLS in front.
         #[arg(long = "ui-allow-host", value_name = "NAME", requires = "ui")]
         ui_allow_host: Vec<String>,
+        /// The UI's token, instead of a new one at every start: 32 or more of A-Z a-z 0-9 - . _ ~, such as
+        /// `openssl rand -hex 32` prints. It is then not printed. Other users of the machine can read an argument in
+        /// the process list: QLOUDPULSE_COLLECT_UI_TOKEN sets it too, out of their sight; this option wins.
+        #[arg(long, value_name = "TOKEN", requires = "ui")]
+        ui_token: Option<String>,
     },
     /// The local web UI: what the client reads, the rules editor with a raw/redacted preview, every bundle, every
     /// run. Listens on 127.0.0.1 and prints an address with a session token.
@@ -196,6 +201,11 @@ enum Command {
         /// A host name the UI also answers to, such as an Ingress's or a Service's (repeatable). Put TLS in front.
         #[arg(long = "ui-allow-host", value_name = "NAME")]
         ui_allow_host: Vec<String>,
+        /// The UI's token, instead of a new one at every start: 32 or more of A-Z a-z 0-9 - . _ ~, such as
+        /// `openssl rand -hex 32` prints. It is then not printed. Other users of the machine can read an argument in
+        /// the process list: QLOUDPULSE_COLLECT_UI_TOKEN sets it too, out of their sight; this option wins.
+        #[arg(long, value_name = "TOKEN")]
+        ui_token: Option<String>,
     },
     /// Replace the pseudonym key. Writes an old-to-new pseudonym file (no real values) to relink history in
     /// qloudpulse, from the local map (keep_pseudonym_map); without one it refuses unless --force.
@@ -589,10 +599,10 @@ fn newest_to_upload(config_path: &Path) -> Result<PathBuf> {
                 "qloudpulse-collect: packing the newest raw snapshot, {}, to upload it",
                 snapshot.dir.display()
             );
-            let path = client.pack(&snapshot, false)?;
+            let raw = snapshot.dir.clone();
+            let path = client.pack(snapshot, false)?;
             if !config.run.keep_raw {
-                std::fs::remove_dir_all(&snapshot.dir)
-                    .with_context(|| format!("removing {}", snapshot.dir.display()))?;
+                std::fs::remove_dir_all(&raw).with_context(|| format!("removing {}", raw.display()))?;
             }
             Ok(path)
         }
@@ -871,7 +881,7 @@ fn run(cli: Cli, config_from_env: bool) -> Result<()> {
                 Some(d) => d,
                 None => newest_snapshot(&client.config)?,
             };
-            let path = client.pack(&Snapshot::read(&dir)?, allow_findings)?;
+            let path = client.pack(Snapshot::read(&dir)?, allow_findings)?;
             // The file that is there: with [encrypt] and no keep_plaintext, the .tgz.jwe alone.
             println!("{}", bundle::on_disk(&path).display());
         }
@@ -1009,16 +1019,21 @@ fn run(cli: Cli, config_from_env: bool) -> Result<()> {
             ui: true,
             ui_bind,
             ui_allow_host,
+            ui_token,
         } => {
             anyhow::ensure!(!once, "--ui runs the loop; leave out --once");
-            let options = qloudpulse_collect::ui::Options::new(ui_bind, ui_allow_host)?;
+            let options = qloudpulse_collect::ui::Options::new(ui_bind, ui_allow_host)?.with_token(ui_token)?;
             #[cfg(feature = "upload")]
             sync_setup(&config_path, cli.log_json)?;
             qloudpulse_collect::stop::listen()?;
             exit_if_refused(&client(&config_path)?);
             qloudpulse_collect::ui::run_with_ui(config_path, every, options, newer_for_run(cli.log_json))?;
         }
-        Command::Ui { ui_bind, ui_allow_host } => {
+        Command::Ui {
+            ui_bind,
+            ui_allow_host,
+            ui_token,
+        } => {
             // Without a config the UI opens on the setup, which writes one.
             if config_path.exists() {
                 load(&config_path)?;
@@ -1027,7 +1042,7 @@ fn run(cli: Cli, config_from_env: bool) -> Result<()> {
             let newer = (!cli.log_json).then_some(newest_release as newer::Check);
             #[cfg(not(feature = "upload"))]
             let newer: Option<newer::Check> = None;
-            let options = qloudpulse_collect::ui::Options::new(ui_bind, ui_allow_host)?;
+            let options = qloudpulse_collect::ui::Options::new(ui_bind, ui_allow_host)?.with_token(ui_token)?;
             qloudpulse_collect::stop::listen()?;
             qloudpulse_collect::ui::serve(config_path, options, newer)?;
         }
@@ -1186,5 +1201,13 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn a_ui_token_needs_the_ui() {
+        let parse = |args: &[&str]| Cli::try_parse_from([&["qloudpulse-collect"], args].concat());
+        assert!(parse(&["run", "--ui", "--ui-token", "t"]).is_ok());
+        assert!(parse(&["ui", "--ui-token", "t"]).is_ok());
+        assert!(parse(&["run", "--ui-token", "t"]).is_err());
     }
 }

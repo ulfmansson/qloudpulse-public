@@ -1011,7 +1011,7 @@ impl Client {
         Pseudonymizer::for_config(&self.config, self.config.keep_pseudonym_map)
     }
 
-    pub fn pack(&self, snapshot: &Snapshot, allow_findings: bool) -> Result<PathBuf> {
+    pub fn pack(&self, snapshot: Snapshot, allow_findings: bool) -> Result<PathBuf> {
         let pseudonyms = self.pseudonyms()?;
         let path = bundle::pack(&self.config, &self.config_bytes, &pseudonyms, snapshot, allow_findings)?;
         log::info("packed", &[("bundle", path.display().to_string())]);
@@ -1094,9 +1094,10 @@ impl Client {
         }
         self.at(Phase::Packing);
         // A bundle the scan stops is not written, and its raw snapshot is kept so you can look at it.
+        let raw = snapshot.dir.clone();
         let bundle = self
-            .pack(&snapshot, false)
-            .with_context(|| format!("raw snapshot kept in {}", snapshot.dir.display()))?;
+            .pack(snapshot, false)
+            .with_context(|| format!("raw snapshot kept in {}", raw.display()))?;
         // An hour packed again has another bundle under the same name: no target has this one.
         self.deliverer().forget(&bundle)?;
         // Before delivering, which may delete the bundle.
@@ -1112,7 +1113,7 @@ impl Client {
             );
         }
         if !self.config.run.keep_raw {
-            std::fs::remove_dir_all(&snapshot.dir).with_context(|| format!("removing {}", snapshot.dir.display()))?;
+            std::fs::remove_dir_all(&raw).with_context(|| format!("removing {}", raw.display()))?;
         }
         self.deliver_pending()?;
         Ok(bundle)
