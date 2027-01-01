@@ -74,6 +74,12 @@ has it, \`nginx\`, and not \`docker.io/library/nginx\`, or only \`sha256\` for a
 Java and .NET reads the same name, so it can now mark containers whose image is pinned by digest, which it could miss
 before. The names of the metrics are the same.
 
+From 0.10.0 on, \`jvm.collector\` (empty by default, and it needs \`jvm.enabled=true\`) names one OpenTelemetry Collector of
+yours that may pass on those Java metrics for the programs that send to it already, so they need no change and no restart.
+It opens port 4319 on the same pod, and what any other pod sends there is dropped. You trust that Collector with which pod
+each figure is of. Without it nothing changes from 0.9.0. docs/agent.md, "From a Collector of yours", has the pipeline to add
+to the Collector and what it has to be allowed.
+
 With \`profiles.enabled=true\` (off by default, and never in the plain YAML) it also runs Grafana Alloy $alloy_version
 on every node, for Cost by code, pulled by digest:
 \`grafana/alloy:$alloy_version@$alloy_digest\`

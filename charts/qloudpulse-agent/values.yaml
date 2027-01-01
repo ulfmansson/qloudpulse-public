@@ -155,7 +155,7 @@ networkPolicy:
 # theirs to it already. It sends to port 4319 of the same Service, and each app's metrics have to hold the k8s.pod.uid
 # of its pod. Give all three: its namespace, its kind (Deployment, DaemonSet or StatefulSet) and its name. Empty, there
 # is no such port. You then trust that collector, and whoever can run a pod under its name, with which pod a figure is
-# of. It may not be on its node's network (hostNetwork).
+# of. It may not be on its node's network (hostNetwork). docs/agent.md, "From a Collector of yours", has its config.
 jvm:
   enabled: false
   collector:

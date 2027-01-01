@@ -133,14 +133,13 @@ processors:
           - from: connection
   filter/qloudpulse:
     metrics:
-      include:
-        match_type: strict
-        metric_names:
-          - jvm.memory.used
-          - jvm.memory.committed
-          - jvm.memory.limit
-          - jvm.memory.used_after_last_gc
-          - jvm.gc.duration
+      metric:
+        - >-
+          name != "jvm.memory.used" and
+          name != "jvm.memory.committed" and
+          name != "jvm.memory.limit" and
+          name != "jvm.memory.used_after_last_gc" and
+          name != "jvm.gc.duration"
   batch/qloudpulse:
     send_batch_size: 10
     send_batch_max_size: 200
