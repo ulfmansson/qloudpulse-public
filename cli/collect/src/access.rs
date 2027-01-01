@@ -340,7 +340,8 @@ impl Access {
         {
             return false;
         }
-        self.tried.contains(&(purpose, account.clone(), call.to_string()))
+        self.tried
+            .contains(&(purpose, account.clone(), renamed(call).to_string()))
     }
 
     /// Whether the run tried to assume `role`. Not every run does: the bill's is for a daily one, and an organization
@@ -416,6 +417,16 @@ fn named_in(problem: &Problem, calls: BTreeSet<String>) -> BTreeSet<String> {
     match calls.iter().eq(&problem.action) {
         true => BTreeSet::new(),
         false => calls,
+    }
+}
+
+/// `call` as the call plan names it now. Up to 0.6.1 it had Cloud Control's two calls under a prefix IAM does not know,
+/// and what a run kept then is still on disk under it.
+fn renamed(call: &str) -> &str {
+    match call {
+        "cloudcontrol:GetResource" => "cloudformation:GetResource",
+        "cloudcontrol:ListResources" => "cloudformation:ListResources",
+        _ => call,
     }
 }
 
@@ -731,7 +742,7 @@ mod tests {
             access.refused_calls(records, CallPlan::embedded());
             access
         };
-        let denied = "User: x is not authorized to perform: cloudformation:GetResource on resource: r";
+        let denied = "User: x is not authorized to perform: sqs:GetQueueAttributes on resource: r";
         let get = |code| record("aws-infra-collect", "cloudcontrol", "GetResource", code, denied);
         let volumes = |code| record("aws-cost-collect", "ec2", "DescribeVolumes", code, "");
 
@@ -742,9 +753,9 @@ mod tests {
         let [named, own] = &first.problems[..] else {
             panic!("{:?}", first.problems)
         };
-        assert_eq!(named.action.as_deref(), Some("cloudformation:GetResource"));
+        assert_eq!(named.action.as_deref(), Some("sqs:GetQueueAttributes"));
         let calls = first.named_in(named);
-        assert_eq!(calls, BTreeSet::from(["cloudcontrol:GetResource".to_string()]));
+        assert_eq!(calls, BTreeSet::from(["cloudformation:GetResource".to_string()]));
         assert!(first.named_in(own).is_empty(), "the call's own action");
 
         // The role allows it now: the call gets through, and nothing names the action any more.
@@ -757,6 +768,35 @@ mod tests {
         let other = run(&[volumes(None)]);
         assert!(!other.checked_again(named, &calls));
         assert!(other.checked_again(own, &BTreeSet::new()));
+    }
+
+    #[test]
+    fn what_was_kept_under_cloud_controls_old_name_is_looked_at_again_by_the_same_call() {
+        let run = |service, operation| {
+            let mut access = Access::default();
+            access.roles.insert("111122223333".into(), ROLE.into());
+            let made = record("aws-infra-collect", service, operation, None, "");
+            access.refused_calls(&[made], CallPlan::embedded());
+            access
+        };
+        let kept = |action: &str| Problem {
+            kind: Kind::Permission,
+            purpose: Some(Purpose::Account),
+            account_id: Some("111122223333".into()),
+            role: Some(ROLE.into()),
+            action: Some(action.into()),
+        };
+        let (get, volumes) = (run("cloudcontrol", "GetResource"), run("ec2", "DescribeVolumes"));
+        // AWS named the action, and the call beside it has the old name; or AWS named none, and the action has it.
+        let old = BTreeSet::from(["cloudcontrol:GetResource".to_string()]);
+        for (problem, calls) in [
+            (kept("cloudformation:GetResource"), old.clone()),
+            (kept("sqs:GetQueueAttributes"), old),
+            (kept("cloudcontrol:GetResource"), BTreeSet::new()),
+        ] {
+            assert!(get.checked_again(&problem, &calls), "{problem:?}");
+            assert!(!volumes.checked_again(&problem, &calls), "{problem:?}");
+        }
     }
 
     #[test]

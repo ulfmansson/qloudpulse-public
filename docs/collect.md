@@ -144,9 +144,10 @@ qloudpulse-collect policy > policy.json
 
 That command prints the read-only IAM policy the client needs, including the read actions Cloud Control uses on your
 behalf for the settings of queues, topics, file systems, ECS, streams, keys, load balancers, NAT gateways, VPC
-endpoints, transit gateways and hosted zones. Every action in it comes from the compiled-in call
-plan (`qloudpulse-collect call-plan`, source [`call-plan.json`](../cli/collect/call-plan.json)). The client refuses any operation
-that is not in the call plan, before it builds the request.
+endpoints, transit gateways and hosted zones. IAM names Cloud Control's own two calls `cloudformation:GetResource` and
+`cloudformation:ListResources`: they read a resource's settings, and no stack. Every action in it comes from the
+compiled-in call plan (`qloudpulse-collect call-plan`, source [`call-plan.json`](../cli/collect/call-plan.json)). The
+client refuses any operation that is not in the call plan, before it builds the request.
 
 ### From a setup code
 
