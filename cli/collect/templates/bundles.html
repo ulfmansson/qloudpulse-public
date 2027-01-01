@@ -16,6 +16,7 @@
 <div class="panel">
   <h2>The first bundle waits for you</h2>
   <p>This source was set up to hold its first bundle until someone has looked at it (<code>[deliver.qloudpulse] hold_first</code>). Open it below to see exactly what would leave. Approving sends it, and every bundle after it is sent without asking. Until then they stay here, owed to qloudpulse; <code>qloudpulse-collect approve</code> does the same at a terminal.</p>
+  {% if !warning.is_empty() %}<div class="note warn"><b>Before you approve:</b> {{ warning }}. To keep one from being sent, move it out of the output directory first, with its <code>.tgz.jwe</code> when it has one.{% if !earlier.is_empty() %}<ul class="plain mono small">{% for name in earlier %}<li><a href="/bundles/{{ name }}">{{ name }}</a></li>{% endfor %}</ul>{% endif %}</div>{% endif %}
   <form method="post" action="/bundles/approve"><input type="hidden" name="csrf" value="{{ head.csrf }}"><button class="primary"{% if rows.is_empty() %} disabled title="No bundle yet: run packs the first one"{% endif %}>Approve and send to qloudpulse</button></form>
 </div>
 {% endif %}

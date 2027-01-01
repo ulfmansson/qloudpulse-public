@@ -175,7 +175,9 @@ working whoever made the code. Every upload of that config uses it, whatever `QL
 - **The first bundle is held** until someone has looked at it, unless the admin ticked "Send the first bundle without
   holding it" (`hold_first` under `[deliver.qloudpulse]`). `run` packs it and keeps it, owed to qloudpulse. Look at it
   (`qloudpulse-collect analyze <bundle>`, or Bundles in the UI), then approve it with `qloudpulse-collect approve` or
-  the UI's button: it is sent, and every later bundle is sent without asking. An `upload` by hand approves it too.
+  the UI's button: it is sent, with every other bundle that waits, and every later bundle is sent without asking. Each
+  goes as it was packed, so both warn first of bundles packed before the config was last changed, and `approve` asks at
+  a terminal. To keep one from being sent, move it out of the output directory. An `upload` by hand approves it too.
 - **qloudpulse is told how far the setup got,** so its setup page can show it: `connected` once the client holds the
   token, `role_works` once at least one account can be read (the ones that cannot are in the
   [report of missing access](#what-to-change-in-aws)), `bundle_sent` once a bundle reached qloudpulse. Each is a `POST /v1/collect-setup-progress` with the provider, the source and the step, nothing
@@ -634,11 +636,13 @@ the day and whether it is done.
 - **It is not done when the cycle could read no account at all**, as without a network or with an expired sign-in. No
   query was started, so the next cycle tries again.
 - **A client that is killed in the middle** tries again as it starts, at most three times a day. Then the log says
-  `daily part given up until tomorrow`.
+  `daily part given up until tomorrow`. Most often it was killed for the memory it used, since reading the bill takes
+  the most: raise the limit ([in a pod](#memory-in-a-pod)), then read the day again as below.
 - **The first start** reads the daily part at once when `daily_hour` has passed, and waits for it when it has not. A day
   that ended without a daily part is not made up for before the next `daily_hour`.
 - **To read it again the same day**, such as after you changed a role, delete `output_dir/.last-daily`: the next cycle
-  that collects reads it, at the price of the query.
+  that collects reads it, at the price of the query. Or run `qloudpulse-collect collect --daily`, which reads it
+  whatever the file says, and then `qloudpulse-collect upload`, which packs and sends it. The file stays as it is.
 - **An hour that is collected again does not read it again**, since the day has had it, and the hour whose bundle
   holds it is not collected again at all: see [Every hour](#every-hour). An account that is read for the first time
   in the middle of a day gets its hourly reads at once, or from the next hour when the change falls in that hour. The
@@ -855,10 +859,17 @@ qloudpulse-collect run --ui
 
 - `ui` serves a web page on `127.0.0.1:7781` and prints its address with a session token. Open that address; the
   token is new each time. `run --ui` does the same next to the hourly loop, and shows each cycle as it happens.
+- **A token of your own**, which stays the same when the UI restarts: set `QLOUDPULSE_COLLECT_UI_TOKEN`, or give
+  `--ui-token <token>` to `ui` or `run --ui` (the option wins). It takes 32 or more letters, digits, `-`, `.`, `_` and
+  `~`; `openssl rand -hex 32` makes one. Open `http://127.0.0.1:7781/?token=<the token>`: the client does not print a
+  token you chose. Prefer the variable, since other users of the machine can read an argument in the process list. To
+  shut out whoever has the token, start the UI with another.
 - **The status strip** under the header, on every page, says what the client is doing now: which account and region
   it is reading (x of y) and how many answers it has so far, then reading the bill, packing, delivering. While it
   waits, the strip shows how the last cycle went, with its bundle, and the next run in UTC and in your browser's
-  time, with a countdown. It keeps itself current by asking the UI's own address; **Collect sample now** shows the
+  time, with a countdown. When a bundle waits for approval, the strip has a button to where that is done: **Bundles**
+  for a first bundle held here (`hold_first`), or the bundle's page on qloudpulse when an admin of the company has to
+  confirm it. It keeps itself current by asking the UI's own address; **Collect sample now** shows the
   same progress.
 - **The company** in the header is the qloudpulse company bundles are uploaded to: the company of the token an upload
   signs in with (`QLOUDPULSE_TOKEN`, else the one `login` kept), never the token itself. It says `not signed in`
@@ -1104,6 +1115,24 @@ kubectl -n qloudpulse port-forward deploy/qloudpulse-collect 8080:7781
 Then open the printed address with your local port, `http://localhost:8080/?token=…`. The token is new each time the
 pod starts. Whoever may read the pod's log and port-forward to it in the namespace can open the UI.
 
+For a token that stays the same and is not in the log, keep [one of your own](#the-local-ui) in a Secret. It needs a
+client newer than 0.6.1:
+
+```bash
+kubectl -n qloudpulse create secret generic qloudpulse-collect-ui --from-literal=token="$(openssl rand -hex 32)"
+```
+
+and give it to the pod in your values file:
+
+```yaml
+extraEnv:
+  - name: QLOUDPULSE_COLLECT_UI_TOKEN
+    valueFrom:
+      secretKeyRef:
+        name: qloudpulse-collect-ui
+        key: token
+```
+
 - **Stopping.** SIGTERM, which Kubernetes sends when it deletes or replaces the pod, stops `run` at once while it waits
   for its next cycle. A cycle that is running finishes first, so its bundle is packed and delivered. The chart gives
   it `terminationGracePeriodSeconds: 300` for that.
@@ -1119,6 +1148,8 @@ pod starts. Whoever may read the pod's log and port-forward to it in the namespa
 kubectl -n qloudpulse rollout restart deploy/qloudpulse-collect
 ```
 
+- **A pod that is killed while it reads the bill** has most likely run out of memory:
+  [Memory in a pod](#memory-in-a-pod).
 - **A Service or an Ingress**: start it with `--ui-bind 0.0.0.0:7781 --ui-allow-host collect.example.com` (one
   `--ui-allow-host` per name the browser will use, such as the Ingress host or `qloudpulse-collect.qloudpulse.svc`),
   with the chart as `--set 'extraArgs={--ui-bind,0.0.0.0:7781,--ui-allow-host,collect.example.com}'`. The chart's
@@ -1136,6 +1167,48 @@ kubectl -n qloudpulse create configmap qloudpulse-collect --from-file=qloudpulse
 - **Removing it.** `helm uninstall qloudpulse-collect --namespace qloudpulse` leaves the volume, and with it any
   bundle not yet delivered; delete the claim `qloudpulse-collect` once you are done with them. `kubectl delete -f` on
   the plain YAML deletes the volume with the rest.
+
+#### Memory in a pod
+
+The cycle that reads the day's bill takes the most memory, and how much follows from the number of rows of the bill
+query, which the log has as `bill read rows=…`. This is the most the process took, measured with made-up bills of about
+700 bytes a row in one account and one region:
+
+| Rows | Client 0.6.1 and earlier | Later clients |
+|---|---|---|
+| 100,000 | about 2 GiB | 144 MiB |
+| 500,000 | about 9.5 GiB | 511 MiB |
+| 1,000,000 | about 19 GiB | 1,045 MiB |
+
+The figures are from macOS, and those of the earlier clients are what they held on the heap. A bill with long resource
+names or many `scope_tag_keys` takes more a row, and so do many accounts and regions. Opening that day's bundle in the
+UI took 726 MiB at 500,000 rows, on top of what a cycle holds at that moment.
+
+The chart and the plain YAML set a limit of 2Gi. Kubernetes kills a pod that goes over it, without a line in the log:
+the last one is most often `reading the bill`. `OOMKilled` under `Last State` says that it was the memory:
+
+```bash
+kubectl -n qloudpulse describe pod -l app.kubernetes.io/instance=qloudpulse-collect
+```
+
+To raise the limit, add `--set resources.limits.memory=4Gi` to the `helm upgrade` you install with, or change
+`resources.limits.memory` in the plain YAML and apply it again. The pod restarts with it.
+
+After three such ends the client leaves the bill until the next day, also with a higher limit: the log says
+`daily part given up until tomorrow`. To have that day's bill anyway, at the price of one more query, run these two in
+the pod, which has no shell to delete `.last-daily` with. They are for delivery to qloudpulse, once the hour's own
+bundle has been delivered:
+
+```bash
+kubectl -n qloudpulse exec deploy/qloudpulse-collect -- qloudpulse-collect collect --daily
+```
+
+```bash
+kubectl -n qloudpulse exec deploy/qloudpulse-collect -- qloudpulse-collect upload
+```
+
+A large bill takes room on the volume too. Until it is packed, the raw snapshot is there: 401 MB at 500,000 rows, where
+the volume has 1Gi unless you set `persistence.size`.
 
 ## Delivery
 

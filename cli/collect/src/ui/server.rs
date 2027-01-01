@@ -34,16 +34,21 @@ type Params = Query<HashMap<String, String>>;
 
 /// Binds `bind` and serves on a thread of its own. The address is checked before this returns, so a port in use is
 /// an error here, not a log line later.
-pub fn start(config_path: PathBuf, options: super::Options, run: Option<super::state::RunLog>) -> Result<Arc<Shared>> {
+pub fn start(
+    config_path: PathBuf,
+    mut options: super::Options,
+    run: Option<super::state::RunLog>,
+) -> Result<Arc<Shared>> {
     let bind = options.bind;
     let listener = std::net::TcpListener::bind(bind).with_context(|| format!("the UI cannot listen on {bind}"))?;
     listener.set_nonblocking(true)?;
-    let shared = Arc::new(Shared::new(
-        config_path,
-        listener.local_addr()?,
-        options.allow_hosts,
-        run,
-    ));
+    let chosen = options.take_token();
+    let mut shared = Shared::new(config_path, listener.local_addr()?, options.allow_hosts, run);
+    if let Some(token) = chosen {
+        shared.token = token;
+        shared.token_chosen = true;
+    }
+    let shared = Arc::new(shared);
     let app = router(shared.clone());
     std::thread::Builder::new().name("ui".into()).spawn(move || {
         let runtime = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
@@ -139,7 +144,7 @@ async fn guard(State(s): State<Arc<Shared>>, req: Request, next: Next) -> Respon
             .map(|(_, v)| v.into_owned())
     }) {
         if !same(&token, &s.token) {
-            return secure(unauthorized());
+            return secure(unauthorized(&s));
         }
         // The token leaves the address bar at once: it lives on as a cookie only this server reads.
         let mut resp = Redirect::to(&path).into_response();
@@ -160,7 +165,7 @@ async fn guard(State(s): State<Arc<Shared>>, req: Request, next: Next) -> Respon
         return secure(resp);
     }
     if !cookie(req.headers()).is_some_and(|c| same(&c, &s.token)) {
-        return secure(unauthorized());
+        return secure(unauthorized(&s));
     }
     if req.method() != Method::GET && req.method() != Method::HEAD {
         let origin = req.headers().get(header::ORIGIN).and_then(|o| o.to_str().ok());
@@ -193,16 +198,21 @@ fn cookie(headers: &HeaderMap) -> Option<String> {
         .map(|(_, v)| v.to_string())
 }
 
-fn unauthorized() -> Response {
-    (
-        StatusCode::UNAUTHORIZED,
-        Html(pages::message(
+fn unauthorized(s: &Shared) -> Response {
+    let (title, text) = if s.token_chosen {
+        (
+            "Open this UI with its token",
+            "This page needs the token the UI was started with (--ui-token or QLOUDPULSE_COLLECT_UI_TOKEN): add \
+             /?token=<the token> to this UI's address.",
+        )
+    } else {
+        (
             "Open the address the client printed",
             "This page needs the session token. qloudpulse-collect printed an address with it when the UI started: \
              open that one. The token changes every time the UI starts.",
-        )),
-    )
-        .into_response()
+        )
+    };
+    (StatusCode::UNAUTHORIZED, Html(pages::message(title, text))).into_response()
 }
 
 fn secure(mut resp: Response) -> Response {
@@ -441,6 +451,26 @@ mod tests {
         assert_eq!(r.headers()[header::X_FRAME_OPTIONS], "DENY");
         let r = call(app, get("/assets/app.css", "127.0.0.1:7781", None));
         assert_eq!(r.status(), StatusCode::OK, "assets need no session");
+    }
+
+    #[test]
+    fn a_chosen_token_opens_the_ui_and_is_never_printed() {
+        let mut s = Shared::new("c.toml".into(), "127.0.0.1:7781".parse().unwrap(), vec![], None);
+        assert!(
+            super::super::address(&s, "x").contains(&s.token),
+            "a new token is printed"
+        );
+        s.token = "chosen-".repeat(6);
+        s.token_chosen = true;
+        assert!(!super::super::address(&s, "x").contains(&s.token));
+        let s = Arc::new(s);
+        let app = router(s.clone());
+        let r = call(app.clone(), get("/runs", "127.0.0.1:7781", None));
+        assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
+        let page = body(r);
+        assert!(page.contains("--ui-token") && !page.contains(&s.token), "{page}");
+        let r = call(app, get(&format!("/runs?token={}", s.token), "127.0.0.1:7781", None));
+        assert_eq!(r.status(), StatusCode::SEE_OTHER);
     }
 
     fn body(r: Response) -> String {
@@ -1176,12 +1206,26 @@ mod tests {
         let p = status();
         assert!(p.contains(r#"<b class="bad">first bundle not approved yet</b>"#), "{p}");
         assert!(p.contains(r#"<b class="bad">held for approval</b>"#), "{p}");
-        assert!(p.contains(r#"href="/bundles""#), "{p}");
+        assert!(p.contains(r#"<a class="btn go" href="/bundles">"#), "{p}");
 
         crate::deliver::approve(&crate::config::Config::load(&s.config_path).unwrap().0).unwrap();
         let p = status();
         assert!(!p.contains("not approved yet"), "{p}");
         assert!(p.contains(r#"<b class="warn">delivery pending</b>"#), "{p}");
+        assert!(!p.contains("btn go"), "nothing to approve: {p}");
+
+        // Sent, and qloudpulse has an admin confirm it: the strip links to the page where that is done.
+        let waiting = out.join(".waiting-for-admin.json");
+        std::fs::write(&waiting, format!(r#"{{"{name}":"https://app.qp.example.com/s/r1"}}"#)).unwrap();
+        let p = status();
+        assert!(p.contains(r#"<b class="warn">waiting for approval</b>"#), "{p}");
+        assert!(
+            p.contains(r#"<a class="btn go" href="https://app.qp.example.com/s/r1" target="_blank""#),
+            "{p}"
+        );
+        // A bundle that is gone waits for nobody.
+        std::fs::remove_file(out.join(name)).unwrap();
+        assert!(!status().contains("btn go"));
     }
 
     #[test]
@@ -1339,7 +1383,46 @@ mod tests {
         );
         assert!(!out.join(crate::deliver::APPROVED).exists());
         std::fs::create_dir_all(&out).unwrap();
-        std::fs::write(out.join("qloudpulse-main-20261121T0100Z.tgz"), b"x").unwrap();
+        let bundles = || body(call(app.clone(), get("/bundles", "127.0.0.1:7781", Some(&s.token))));
+        // Two hours: one packed with the config as it is, one before it was changed.
+        let (config, bytes) = crate::config::Config::load(&s.config_path).unwrap();
+        let pack = |hour: &str, bytes: &[u8]| {
+            let now = at(hour);
+            let snapshot = crate::snapshot::Snapshot {
+                dir: out.join("raw"),
+                meta: crate::snapshot::SnapshotMeta {
+                    tool_version: "test".into(),
+                    call_plan_version: "test".into(),
+                    window: crate::window::Window::last_full_hour(now),
+                    collected_at: now,
+                    outcome: Default::default(),
+                },
+                records: vec![],
+            };
+            let pseudonyms = crate::pseudonym::Pseudonymizer::new(vec![3; 32], false);
+            crate::bundle::pack(&config, bytes, &pseudonyms, snapshot, false).unwrap();
+        };
+        pack("2026-11-21T03:05:00Z", &bytes);
+        assert!(!bundles().contains("Before you approve"), "nothing to warn of");
+        pack("2026-11-21T02:05:00Z", b"another config");
+        let page = bundles();
+        assert!(
+            page.contains("1 of 2 waiting bundle(s) were packed with an earlier config"),
+            "{page}"
+        );
+        assert!(
+            page.contains(r#"<li><a href="/bundles/qloudpulse-main-20261121T0100Z.tgz">"#)
+                && !page.contains(r#"<li><a href="/bundles/qloudpulse-main-20261121T0200Z.tgz">"#),
+            "{page}"
+        );
+        std::fs::write(out.join("qloudpulse-main-20261121T0300Z.tgz"), b"x").unwrap();
+        assert!(bundles().contains("1 of 3 waiting bundle(s) cannot be opened here"));
+        // One qloudpulse has already is not sent again, so it is not warned of.
+        let sent = out.join(".delivered.json");
+        std::fs::write(&sent, r#"{"qloudpulse-main-20261121T0100Z.tgz":["qloudpulse"]}"#).unwrap();
+        assert!(!bundles().contains("earlier config,"));
+        std::fs::remove_file(sent).unwrap();
+
         assert_eq!(call(app.clone(), post(&s.csrf)).status(), StatusCode::SEE_OTHER);
         assert!(out.join(crate::deliver::APPROVED).exists());
         let page = body(call(app, get("/bundles", "127.0.0.1:7781", Some(&s.token))));
@@ -1466,7 +1549,7 @@ mod tests {
         };
         let config = crate::config::Config::load(&s.config_path).unwrap().0;
         let pseudonyms = crate::pseudonym::Pseudonymizer::new(vec![3; 32], false);
-        let packed = crate::bundle::pack(&config, b"", &pseudonyms, &snapshot, false).unwrap();
+        let packed = crate::bundle::pack(&config, b"", &pseudonyms, snapshot, false).unwrap();
         let name = packed.file_name().unwrap().to_str().unwrap();
         std::fs::write(
             bundles.join(".delivered.json"),

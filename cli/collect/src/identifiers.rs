@@ -157,6 +157,7 @@ impl Identifiers<'_> {
         };
         for r in records.iter_mut() {
             r.response.body = rewrite(&r.response.body, &mut resources);
+            r.response.body.shrink_to_fit();
             r.account = rewrite(&r.account, &mut resources);
             let form = r
                 .request
