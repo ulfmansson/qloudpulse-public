@@ -1,6 +1,6 @@
 # qloudpulse-term
 
-qloudpulse in a terminal, from D-94's mock-ups: four screens in three forms. Each command prints its answer and ends;
+qloudpulse in a terminal, from D-94's mock-ups: its screens in three forms. Each command prints its answer and ends;
 watch mode follows a new connection until it is in; with no command at a terminal, the full-screen view brings
 the screens together for the night on call. The full guide is [docs/term.md](../../docs/term.md).
 

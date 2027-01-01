@@ -10,6 +10,15 @@ whose section has no date, or while Unreleased still has lines.
 
 ## [Unreleased]
 
+- **`policy` names Cloud Control's reads as IAM does. Update the roles you made from it.** It printed
+  `cloudcontrol:GetResource` and `cloudcontrol:ListResources`, which IAM does not know, so a role with that policy was
+  refused the settings of queues, topics, file systems, ECS, streams, keys, network load balancers, NAT gateways, VPC
+  endpoints, transit gateways and hosted zones. They are now `cloudformation:GetResource` and
+  `cloudformation:ListResources`. `wafv2:GetWebACL` is new in it: AWS asks for it when a load balancer has a web ACL.
+  The organization's template and **Paste a role to check it** in the local UI had the same gaps. A new version of the
+  client does not change a role: put what `qloudpulse-collect policy` prints now in the role, or deploy the
+  organization's stack again with this release's template. Until then a run goes on without those settings, as before.
+  [Get started](../../docs/collect.md#get-started).
 - **A large bill takes about a twentieth of the memory.** The cycle that reads it kept every page of Athena's answer
   parsed, twice. With 500,000 rows it held 9.5 GiB; it now holds 0.4 GiB, and takes about 1.1 MiB for every 1,000
   rows. Packing no longer copies the records. The bundle is the same, byte for byte. The chart's and the plain YAML's

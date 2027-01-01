@@ -74,7 +74,11 @@ pub struct Operation {
     /// The key in `services`.
     pub service: String,
     pub name: String,
+    /// As IAM names it, which is not always the service's own prefix: Cloud Control's calls are `cloudformation:`.
     pub iam_action: String,
+    /// What else AWS asks the caller for on this call.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub also_iam_actions: Vec<String>,
     /// REST protocols: method and path template, `{name}` filled from the parameter of that name.
     #[serde(default)]
     pub http: Option<HttpBinding>,
@@ -105,6 +109,13 @@ pub struct Paging {
     pub output_token: String,
 }
 
+impl Operation {
+    /// Every IAM action the call takes: its own first.
+    pub fn iam_actions(&self) -> impl Iterator<Item = &String> {
+        std::iter::once(&self.iam_action).chain(&self.also_iam_actions)
+    }
+}
+
 impl CallPlan {
     pub fn embedded() -> &'static CallPlan {
         static PLAN: OnceLock<CallPlan> = OnceLock::new();
@@ -129,7 +140,10 @@ impl CallPlan {
                     op.name
                 );
             }
-            if !op.iam_action.contains(':') || op.iam_action.split(':').any(str::is_empty) {
+            if op
+                .iam_actions()
+                .any(|a| !a.contains(':') || a.split(':').any(str::is_empty))
+            {
                 bail!("{}:{} has a malformed IAM action", op.service, op.name);
             }
         }
@@ -152,7 +166,7 @@ impl CallPlan {
             .operations
             .iter()
             .filter(|o| o.option.as_ref().is_none_or(|opt| options.contains(opt)))
-            .map(|o| o.iam_action.clone())
+            .flat_map(|o| o.iam_actions().cloned())
             .collect();
         actions.sort();
         actions.dedup();
@@ -187,16 +201,29 @@ mod tests {
             "Attach",
         ];
         for op in &CallPlan::embedded().operations {
-            let verb = op.iam_action.split(':').nth(1).unwrap();
             // Athena's queries are reads over the bill, which are named Start/Stop.
             if op.service == "athena" {
                 continue;
             }
-            assert!(
-                !writes.iter().any(|w| verb.starts_with(w)),
-                "{} is not a read",
-                op.iam_action
-            );
+            for action in op.iam_actions() {
+                let verb = action.split(':').nth(1).unwrap();
+                assert!(!writes.iter().any(|w| verb.starts_with(w)), "{action} is not a read");
+            }
         }
+    }
+
+    /// AWS refuses by the names IAM has, so an action under another name allows nothing.
+    #[test]
+    fn cloud_controls_calls_have_iams_names() {
+        let actions = CallPlan::embedded().iam_actions(&[]);
+        for wanted in [
+            "cloudformation:GetResource",
+            "cloudformation:ListResources",
+            "wafv2:GetWebACL",
+            "wafv2:GetWebACLForResource",
+        ] {
+            assert!(actions.iter().any(|a| a == wanted), "{wanted}");
+        }
+        assert!(!actions.iter().any(|a| a.starts_with("cloudcontrol:")), "{actions:?}");
     }
 }

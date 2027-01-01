@@ -2,7 +2,8 @@
 //!
 //! The screens read qloudpulse's generic public `/v1` API on `api.qloudpulse.com` with an API key (`qpk_...`): Cost
 //! now and What changed are worked out from `/v1/costs` (see [`crate::costs`]), Connections is `/v1/connections`, and
-//! watch mode reads `/v1/connections/{provider}/{ref}`. `/v1` has no forecast and no causes yet, so those come only
+//! watch mode reads `/v1/connections/{provider}/{ref}`. Savings and Waste are worked out from the reports of
+//! `/v1/reports` (see [`crate::reports`]). `/v1` has no forecast and no causes yet, so those come only
 //! from `--from FILE` (an answer saved as JSON) or `--demo` (the mock-ups' own data).
 
 use std::path::{Path, PathBuf};
@@ -15,7 +16,7 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 
 use crate::model::*;
-use crate::{costs, demo};
+use crate::{costs, demo, reports};
 
 /// Where the API is, without a path.
 pub const DEFAULT_ENDPOINT: &str = "https://api.qloudpulse.com";
@@ -24,6 +25,7 @@ pub const DEFAULT_ENDPOINT: &str = "https://api.qloudpulse.com";
 pub mod paths {
     pub const COSTS: &str = "/v1/costs";
     pub const CONNECTIONS: &str = "/v1/connections";
+    pub const REPORTS: &str = "/v1/reports";
 }
 
 /// A path segment, percent-encoded: a connection's `ref` can hold any character but `/`.
@@ -254,6 +256,97 @@ impl Source {
         }
     }
 
+    /// A report's newest day: the report, its totals, its lines and the day. No day when none was worked out lately.
+    fn report(&self, want: &reports::Wanted, level: Option<&str>) -> Result<Read> {
+        let what = want.what;
+        let all: reports::Reports = parse(self.get(paths::REPORTS, &[], "the reports")?, "the reports")?.value;
+        let report = want.find(&all.reports).cloned().with_context(|| {
+            format!(
+                "qloudpulse gives this key no {what} report: a key narrowed to a group may not have it, nor a company \
+                 with nothing connected that it reads. --demo shows the screen"
+            )
+        })?;
+        let path = format!("{}/{}", paths::REPORTS, segment(&report.id));
+        let read = |from: Date, to: Date, group: &[&str]| -> Result<reports::Rows> {
+            let mut q = vec![
+                ("from", format!("{from}T00:00:00Z")),
+                ("to", format!("{to}T00:00:00Z")),
+                ("grain", "day".to_string()),
+                ("limit", "10000".to_string()),
+            ];
+            q.extend(group.iter().map(|g| ("groupBy", g.to_string())));
+            q.extend(level.map(|l| ("level", l.to_string())));
+            Ok(parse(self.get(&path, &q, what)?, what)?.value)
+        };
+        let today = today();
+        let from = today.checked_sub(REPORT_DAYS.days())?;
+        let totals = read(from, today.tomorrow()?, &[])?;
+        let Some(day) = want.newest(&totals) else {
+            return Ok(Read { report, found: None });
+        };
+        // Rows come by name, not by size, so an answer cut short may lack the largest: then ask for fewer, by kind.
+        let mut group = want.group_by(&report);
+        let mut lines = read(day, day.tomorrow()?, &group)?;
+        if lines.truncated {
+            group.retain(|g| !matches!(*g, "resource" | "entry"));
+            lines = read(day, day.tomorrow()?, &group)?;
+            if lines.truncated {
+                bail!("the {what} report has more rows than qloudpulse gives in one answer");
+            }
+        }
+        Ok(Read {
+            report,
+            found: Some((totals, lines, day)),
+        })
+    }
+
+    /// What could be saved, at `level` or each environment's own.
+    pub fn savings(&self, level: Option<&str>) -> Result<Answer<Savings>> {
+        match self {
+            Source::Demo => Ok(from_value(demo::savings())),
+            Source::File(p) => parse(Self::file(p, "savings", "savings")?, "savings"),
+            Source::Api { .. } => {
+                let r = self.report(&reports::SAVINGS, level)?;
+                Ok(from_value(match &r.found {
+                    Some((totals, lines, day)) => reports::savings(&r.report, totals, lines, *day),
+                    None => Savings {
+                        currency: "USD".into(),
+                        day: None,
+                        saving_per_month: 0.0,
+                        count: 0,
+                        saved_per_month: None,
+                        done: None,
+                        changes: Vec::new(),
+                    },
+                }))
+            }
+        }
+    }
+
+    /// What is paid for and not used, at `level` or each environment's own.
+    pub fn waste(&self, level: Option<&str>) -> Result<Answer<Waste>> {
+        match self {
+            Source::Demo => Ok(from_value(demo::waste())),
+            Source::File(p) => parse(Self::file(p, "waste", "waste")?, "waste"),
+            Source::Api { .. } => {
+                let r = self.report(&reports::WASTE, level)?;
+                Ok(from_value(match &r.found {
+                    Some((totals, lines, day)) => reports::waste(&r.report, totals, lines, *day),
+                    None => Waste {
+                        currency: "USD".into(),
+                        day: None,
+                        saving_per_month: 0.0,
+                        capacity_per_month: 0.0,
+                        stranded_per_month: 0.0,
+                        headroom_per_month: 0.0,
+                        not_measured_per_month: 0.0,
+                        lines: Vec::new(),
+                    },
+                }))
+            }
+        }
+    }
+
     pub fn connections(&self) -> Result<Answer<Connections>> {
         match self {
             Source::Demo => Ok(from_value(demo::connections())),
@@ -292,6 +385,15 @@ impl Source {
         }
     }
 }
+
+/// What [`Source::report`] read.
+struct Read {
+    report: reports::Report,
+    found: Option<(reports::Rows, reports::Rows, Date)>,
+}
+
+/// How far back the newest day of a report is looked for.
+const REPORT_DAYS: i64 = 35;
 
 fn today() -> Date {
     jiff::Timestamp::now().to_zoned_datetime(jiff::tz::TimeZone::UTC).date()
