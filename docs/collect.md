@@ -174,7 +174,9 @@ working whoever made the code. Every upload of that config uses it, whatever `QL
 - **The first bundle is held** until someone has looked at it, unless the admin ticked "Send the first bundle without
   holding it" (`hold_first` under `[deliver.qloudpulse]`). `run` packs it and keeps it, owed to qloudpulse. Look at it
   (`qloudpulse-collect analyze <bundle>`, or Bundles in the UI), then approve it with `qloudpulse-collect approve` or
-  the UI's button: it is sent, and every later bundle is sent without asking. An `upload` by hand approves it too.
+  the UI's button: it is sent, with every other bundle that waits, and every later bundle is sent without asking. Each
+  goes as it was packed, so both warn first of bundles packed before the config was last changed, and `approve` asks at
+  a terminal. To keep one from being sent, move it out of the output directory. An `upload` by hand approves it too.
 - **qloudpulse is told how far the setup got,** so its setup page can show it: `connected` once the client holds the
   token, `role_works` once at least one account can be read (the ones that cannot are in the
   [report of missing access](#what-to-change-in-aws)), `bundle_sent` once a bundle reached qloudpulse. Each is a `POST /v1/collect-setup-progress` with the provider, the source and the step, nothing

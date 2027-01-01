@@ -10,6 +10,11 @@ whose section has no date, or while Unreleased still has lines.
 
 ## [Unreleased]
 
+- **Approving the first bundle warns of bundles packed with an earlier config.** Approving sends every bundle that
+  waits, each as it was packed. The UI's Bundles page now lists, above the button, those packed before the config was
+  last changed, and says how many cannot be told. `qloudpulse-collect approve` says the same and, at a terminal, asks
+  before it sends anything. Without a terminal it goes on, as before.
+
 ## [0.6.1] - 2026-12-31
 
 - **Coming from 0.5.1 or earlier, try your config with this version before you update a collector that runs

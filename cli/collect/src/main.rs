@@ -537,6 +537,33 @@ fn exit_if_refused(client: &Client) {
     }
 }
 
+/// Before `approve` sends what waits: says which bundles were packed with another config than the one now, and at a
+/// terminal asks whether to go on. Whether to. Without anyone to ask, it says so and goes on, as `approve` always did.
+fn warn_of_earlier(packed: &deliver::Packed, log_json: bool) -> bool {
+    let warning = packed.warning();
+    if warning.is_empty() {
+        return true;
+    }
+    eprintln!("qloudpulse-collect: {warning}.");
+    for name in &packed.earlier {
+        eprintln!("  {name}");
+    }
+    eprintln!(
+        "To keep one from being sent, move it out of the output directory first, with its .tgz.jwe when it has one."
+    );
+    #[cfg(feature = "upload")]
+    {
+        use qloudpulse_collect::source_accounts::{Ask as _, Terminal};
+        use std::io::IsTerminal as _;
+        if !log_json && std::io::stdin().is_terminal() && std::io::stderr().is_terminal() {
+            return Terminal.yes("Approve and send them all?");
+        }
+    }
+    #[cfg(not(feature = "upload"))]
+    let _ = log_json;
+    true
+}
+
 fn client(path: &Path) -> Result<Client> {
     let (config, config_bytes) = load(path)?;
     Client::new(config, config_bytes)
@@ -769,6 +796,11 @@ fn run(cli: Cli, config_from_env: bool) -> Result<()> {
                     "no bundle yet: `qloudpulse-collect run` packs the first one and holds it; look at it, then approve it"
                 );
             };
+            let packed = deliverer.packed(&client.config_bytes)?;
+            if !warn_of_earlier(&packed, cli.log_json) {
+                println!("not approved: nothing was sent");
+                return Ok(());
+            }
             deliver::approve(config)?;
             println!(
                 "approved: {} and every bundle after it go to qloudpulse, now and from now on",

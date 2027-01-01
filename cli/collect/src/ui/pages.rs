@@ -1575,6 +1575,9 @@ struct BundlesView {
     delete_delivered: bool,
     /// The first bundle waits for someone to approve it ([deliver.qloudpulse] hold_first).
     held: bool,
+    /// While held: what approving would send that was packed with another config, and the bundles by name.
+    warning: String,
+    earlier: Vec<String>,
 }
 
 fn targets(s: &Shared, config: &Config) -> Vec<TargetView> {
@@ -1655,7 +1658,18 @@ pub fn bundles(s: &Shared) -> Response {
 }
 
 fn bundles_page(s: &Shared) -> Result<Response> {
-    let (config, _) = load(s)?;
+    let (config, bytes) = load(s)?;
+    let held = crate::deliver::first_held(&config);
+    let packed = if held {
+        let deliverer = crate::deliver::Deliverer {
+            config: &config,
+            transport: &crate::aws::UreqTransport::new(),
+            credentials: None,
+        };
+        deliverer.packed(&bytes)?
+    } else {
+        Default::default()
+    };
     let state = delivered(&config.output_dir);
     let rows: Vec<BundleRow> = bundle_names(&config)?
         .into_iter()
@@ -1730,7 +1744,9 @@ fn bundles_page(s: &Shared) -> Result<Response> {
         rows,
         gone,
         delete_delivered: config.run.delete_delivered,
-        held: crate::deliver::first_held(&config),
+        held,
+        warning: packed.warning(),
+        earlier: packed.earlier,
     }))
 }
 
