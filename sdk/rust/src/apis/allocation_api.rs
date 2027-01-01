@@ -42,13 +42,14 @@ pub enum AllocationStatementError {
 }
 
 
-/// What one value of a tag key cost each day: its direct cost, its share of the key's shared costs and their sum, for a portal such as Backstage that draws days. A month's shares are the statement's (`GET /v1/allocation`), laid over the days the shared cost ran: a day's share is the value's fraction of the shared cost's month times what the shared cost took that day. A value's days in a month add up to its share in the statement exactly when the window holds the whole month. What rounding leaves over is on the last day of the month the report holds, so a window that ends mid-month can fall a few millionths short. This month's fractions are the projection's, so a past day of this month can change until the month ends. Each day the report holds is there, with zeros on a day the value had nothing, and `billStatus` says whether its figures can still change: the last complete day is the last that is not `run-rate`.
-pub async fn allocation_daily(configuration: &configuration::Configuration, value: &str, from: String, to: String, key: Option<&str>) -> Result<models::AllocationDaily, Error<AllocationDailyError>> {
+/// What one value of a tag key cost each day: its direct cost, its share of the key's shared costs and their sum, for a portal such as Backstage that draws days. A month's shares are the statement's (`GET /v1/allocation`), laid over the days the shared cost ran: a day's share is the value's fraction of the shared cost's month times what the shared cost took that day. A value's days in a month add up to its share in the statement exactly when the window holds the whole month. What rounding leaves over is on the last day of the month the report holds, so a window that ends mid-month can fall a few millionths short. This month's fractions are the projection's, so a past day of this month can change until the month ends. Each day the report holds is there, with zeros on a day the value had nothing, and `billStatus` says whether its figures can still change: the last complete day is the last that is not `run-rate`. With `cloud`, a day is `final` only when every one of the clouds asked for says so, `run-rate` when one of them has an estimate for it, and null when one of them does not say.
+pub async fn allocation_daily(configuration: &configuration::Configuration, value: &str, from: String, to: String, key: Option<&str>, cloud: Option<&str>) -> Result<models::AllocationDaily, Error<AllocationDailyError>> {
     // add a prefix to parameters to efficiently prevent name collisions
     let p_query_value = value;
     let p_query_from = from;
     let p_query_to = to;
     let p_query_key = key;
+    let p_query_cloud = cloud;
 
     let uri_str = format!("{}/v1/allocation/daily", configuration.base_path);
     let mut req_builder = configuration.client.request(reqwest::Method::GET, &uri_str);
@@ -59,6 +60,9 @@ pub async fn allocation_daily(configuration: &configuration::Configuration, valu
     req_builder = req_builder.query(&[("value", &p_query_value.to_string())]);
     req_builder = req_builder.query(&[("from", &p_query_from.to_string())]);
     req_builder = req_builder.query(&[("to", &p_query_to.to_string())]);
+    if let Some(ref param_value) = p_query_cloud {
+        req_builder = req_builder.query(&[("cloud", &param_value.to_string())]);
+    }
     if let Some(ref user_agent) = configuration.user_agent {
         req_builder = req_builder.header(reqwest::header::USER_AGENT, user_agent.clone());
     }
@@ -91,11 +95,12 @@ pub async fn allocation_daily(configuration: &configuration::Configuration, valu
     }
 }
 
-/// The month's showback statement for one of your tag keys (docs/adr/0113): each value's direct cost, its share of each shared cost and its total, and what was left untagged, the same figures as the Allocation page to the cent. `state` says where the month's bill stands (docs/adr/0120): `open` for this month, `preliminary` until AWS has finalized every day of it, then `closed`. This month's figures run to its end on the run rate (`projected`), so they change until it ends. Amounts are decimal strings, never rounded, in `currency`.
-pub async fn allocation_statement(configuration: &configuration::Configuration, key: Option<&str>, month: Option<&str>) -> Result<models::AllocationStatement, Error<AllocationStatementError>> {
+/// The month's showback statement for one of your tag keys (docs/adr/0113): each value's direct cost, its share of each shared cost and its total, and what was left untagged. Without `cloud` the figures are AWS's alone. With `cloud=all` they are the same as the Allocation page's, to the cent. In work: cost from clouds other than AWS is not read here yet. Until it is, `cloud=all` gives AWS's figures alone. `state` says where the month's bill stands (docs/adr/0120): `open` for this month, `preliminary` until AWS has finalized every day of it, then `closed`. This month's figures run to its end on the run rate (`projected`), so they change until it ends. Amounts are decimal strings, never rounded, in `currency`. With `cloud` they are every cloud's or one cloud's: `clouds` then says whose cost it is, each with the state of its own bill, and `state` is `closed` once all of those bills are final. Azure bills and uploaded bills do not say yet that they are final. Each cloud's part of a shared cost is split on its own, so one cloud's cost never changes how another cloud's part is split. Days a cloud's bill does not hold yet are estimated at the average of its last 7 days. Other clouds' cost includes tax; AWS's does not.
+pub async fn allocation_statement(configuration: &configuration::Configuration, key: Option<&str>, month: Option<&str>, cloud: Option<&str>) -> Result<models::AllocationStatement, Error<AllocationStatementError>> {
     // add a prefix to parameters to efficiently prevent name collisions
     let p_query_key = key;
     let p_query_month = month;
+    let p_query_cloud = cloud;
 
     let uri_str = format!("{}/v1/allocation", configuration.base_path);
     let mut req_builder = configuration.client.request(reqwest::Method::GET, &uri_str);
@@ -105,6 +110,9 @@ pub async fn allocation_statement(configuration: &configuration::Configuration, 
     }
     if let Some(ref param_value) = p_query_month {
         req_builder = req_builder.query(&[("month", &param_value.to_string())]);
+    }
+    if let Some(ref param_value) = p_query_cloud {
+        req_builder = req_builder.query(&[("cloud", &param_value.to_string())]);
     }
     if let Some(ref user_agent) = configuration.user_agent {
         req_builder = req_builder.header(reqwest::header::USER_AGENT, user_agent.clone());

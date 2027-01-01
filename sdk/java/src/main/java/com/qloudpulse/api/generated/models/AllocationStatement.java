@@ -14,6 +14,10 @@ public class AllocationStatement implements AdditionalDataHolder, Parsable {
      */
     private Map<String, Object> additionalData;
     /**
+     * Only with `cloud`. The clouds with cost in the month; for a partial key, those its values have cost of their own on. Their `untagged` adds up to the statement&apos;s.
+     */
+    private java.util.List<AllocationStatementClouds> clouds;
+    /**
      * What every amount is in, as ISO 4217.
      */
     private String currency;
@@ -37,6 +41,10 @@ public class AllocationStatement implements AdditionalDataHolder, Parsable {
      * The months a statement can be read for, newest first.
      */
     private java.util.List<String> months;
+    /**
+     * Only with `cloud`. Clouds with cost in the month that is in no figure, since their bill gives no amount for it in `currency`. Empty for a partial key.
+     */
+    private java.util.List<AllocationStatementNotCounted> notCounted;
     /**
      * Whether the report holds any cost in the month.
      */
@@ -98,6 +106,14 @@ public class AllocationStatement implements AdditionalDataHolder, Parsable {
         return this.additionalData;
     }
     /**
+     * Gets the clouds property value. Only with `cloud`. The clouds with cost in the month; for a partial key, those its values have cost of their own on. Their `untagged` adds up to the statement&apos;s.
+     * @return a {@link java.util.List<AllocationStatementClouds>}
+     */
+    @jakarta.annotation.Nullable
+    public java.util.List<AllocationStatementClouds> getClouds() {
+        return this.clouds;
+    }
+    /**
      * Gets the currency property value. What every amount is in, as ISO 4217.
      * @return a {@link String}
      */
@@ -111,13 +127,15 @@ public class AllocationStatement implements AdditionalDataHolder, Parsable {
      */
     @jakarta.annotation.Nonnull
     public Map<String, java.util.function.Consumer<ParseNode>> getFieldDeserializers() {
-        final HashMap<String, java.util.function.Consumer<ParseNode>> deserializerMap = new HashMap<String, java.util.function.Consumer<ParseNode>>(15);
+        final HashMap<String, java.util.function.Consumer<ParseNode>> deserializerMap = new HashMap<String, java.util.function.Consumer<ParseNode>>(17);
+        deserializerMap.put("clouds", (n) -> { this.setClouds(n.getCollectionOfObjectValues(AllocationStatementClouds::createFromDiscriminatorValue)); });
         deserializerMap.put("currency", (n) -> { this.setCurrency(n.getStringValue()); });
         deserializerMap.put("key", (n) -> { this.setKey(n.getStringValue()); });
         deserializerMap.put("keys", (n) -> { this.setKeys(n.getCollectionOfPrimitiveValues(String.class)); });
         deserializerMap.put("lines", (n) -> { this.setLines(n.getCollectionOfObjectValues(AllocationStatementLines::createFromDiscriminatorValue)); });
         deserializerMap.put("month", (n) -> { this.setMonth(n.getStringValue()); });
         deserializerMap.put("months", (n) -> { this.setMonths(n.getCollectionOfPrimitiveValues(String.class)); });
+        deserializerMap.put("notCounted", (n) -> { this.setNotCounted(n.getCollectionOfObjectValues(AllocationStatementNotCounted::createFromDiscriminatorValue)); });
         deserializerMap.put("observed", (n) -> { this.setObserved(n.getBooleanValue()); });
         deserializerMap.put("partial", (n) -> { this.setPartial(n.getBooleanValue()); });
         deserializerMap.put("projected", (n) -> { this.setProjected(n.getBooleanValue()); });
@@ -168,6 +186,14 @@ public class AllocationStatement implements AdditionalDataHolder, Parsable {
     @jakarta.annotation.Nullable
     public java.util.List<String> getMonths() {
         return this.months;
+    }
+    /**
+     * Gets the notCounted property value. Only with `cloud`. Clouds with cost in the month that is in no figure, since their bill gives no amount for it in `currency`. Empty for a partial key.
+     * @return a {@link java.util.List<AllocationStatementNotCounted>}
+     */
+    @jakarta.annotation.Nullable
+    public java.util.List<AllocationStatementNotCounted> getNotCounted() {
+        return this.notCounted;
     }
     /**
      * Gets the observed property value. Whether the report holds any cost in the month.
@@ -247,12 +273,14 @@ public class AllocationStatement implements AdditionalDataHolder, Parsable {
      */
     public void serialize(@jakarta.annotation.Nonnull final SerializationWriter writer) {
         Objects.requireNonNull(writer);
+        writer.writeCollectionOfObjectValues("clouds", this.getClouds());
         writer.writeStringValue("currency", this.getCurrency());
         writer.writeStringValue("key", this.getKey());
         writer.writeCollectionOfPrimitiveValues("keys", this.getKeys());
         writer.writeCollectionOfObjectValues("lines", this.getLines());
         writer.writeStringValue("month", this.getMonth());
         writer.writeCollectionOfPrimitiveValues("months", this.getMonths());
+        writer.writeCollectionOfObjectValues("notCounted", this.getNotCounted());
         writer.writeBooleanValue("observed", this.getObserved());
         writer.writeBooleanValue("partial", this.getPartial());
         writer.writeBooleanValue("projected", this.getProjected());
@@ -270,6 +298,13 @@ public class AllocationStatement implements AdditionalDataHolder, Parsable {
      */
     public void setAdditionalData(@jakarta.annotation.Nullable final Map<String, Object> value) {
         this.additionalData = value;
+    }
+    /**
+     * Sets the clouds property value. Only with `cloud`. The clouds with cost in the month; for a partial key, those its values have cost of their own on. Their `untagged` adds up to the statement&apos;s.
+     * @param value Value to set for the clouds property.
+     */
+    public void setClouds(@jakarta.annotation.Nullable final java.util.List<AllocationStatementClouds> value) {
+        this.clouds = value;
     }
     /**
      * Sets the currency property value. What every amount is in, as ISO 4217.
@@ -312,6 +347,13 @@ public class AllocationStatement implements AdditionalDataHolder, Parsable {
      */
     public void setMonths(@jakarta.annotation.Nullable final java.util.List<String> value) {
         this.months = value;
+    }
+    /**
+     * Sets the notCounted property value. Only with `cloud`. Clouds with cost in the month that is in no figure, since their bill gives no amount for it in `currency`. Empty for a partial key.
+     * @param value Value to set for the notCounted property.
+     */
+    public void setNotCounted(@jakarta.annotation.Nullable final java.util.List<AllocationStatementNotCounted> value) {
+        this.notCounted = value;
     }
     /**
      * Sets the observed property value. Whether the report holds any cost in the month.

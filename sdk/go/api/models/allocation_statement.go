@@ -10,6 +10,8 @@ import (
 type AllocationStatement struct {
 	// Stores additional data not described in the OpenAPI description found when deserializing. Can be used for serialization as well.
 	additionalData map[string]any
+	// Only with `cloud`. The clouds with cost in the month; for a partial key, those its values have cost of their own on. Their `untagged` adds up to the statement's.
+	clouds []AllocationStatement_cloudsable
 	// What every amount is in, as ISO 4217.
 	currency *string
 	// The tag key read: the one asked for, or the default. Null when your bill holds no tag key yet.
@@ -22,6 +24,8 @@ type AllocationStatement struct {
 	month *string
 	// The months a statement can be read for, newest first.
 	months []string
+	// Only with `cloud`. Clouds with cost in the month that is in no figure, since their bill gives no amount for it in `currency`. Empty for a partial key.
+	notCounted []AllocationStatement_notCountedable
 	// Whether the report holds any cost in the month.
 	observed *bool
 	// Whether your key reads only its group's values. Then `tagged`, `untagged` and `shared` are null, and each shared cost has only its id and name.
@@ -61,6 +65,12 @@ func (m *AllocationStatement) GetAdditionalData() map[string]any {
 	return m.additionalData
 }
 
+// GetClouds gets the clouds property value. Only with `cloud`. The clouds with cost in the month; for a partial key, those its values have cost of their own on. Their `untagged` adds up to the statement's.
+// returns a []AllocationStatement_cloudsable when successful
+func (m *AllocationStatement) GetClouds() []AllocationStatement_cloudsable {
+	return m.clouds
+}
+
 // GetCurrency gets the currency property value. What every amount is in, as ISO 4217.
 // returns a *string when successful
 func (m *AllocationStatement) GetCurrency() *string {
@@ -71,6 +81,22 @@ func (m *AllocationStatement) GetCurrency() *string {
 // returns a map[string]func(i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) error when successful
 func (m *AllocationStatement) GetFieldDeserializers() map[string]func(i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) error {
 	res := make(map[string]func(i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) error)
+	res["clouds"] = func(n i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) error {
+		val, err := n.GetCollectionOfObjectValues(CreateAllocationStatement_cloudsFromDiscriminatorValue)
+		if err != nil {
+			return err
+		}
+		if val != nil {
+			res := make([]AllocationStatement_cloudsable, len(val))
+			for i, v := range val {
+				if v != nil {
+					res[i] = v.(AllocationStatement_cloudsable)
+				}
+			}
+			m.SetClouds(res)
+		}
+		return nil
+	}
 	res["currency"] = func(n i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) error {
 		val, err := n.GetStringValue()
 		if err != nil {
@@ -146,6 +172,22 @@ func (m *AllocationStatement) GetFieldDeserializers() map[string]func(i878a80d23
 				}
 			}
 			m.SetMonths(res)
+		}
+		return nil
+	}
+	res["notCounted"] = func(n i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) error {
+		val, err := n.GetCollectionOfObjectValues(CreateAllocationStatement_notCountedFromDiscriminatorValue)
+		if err != nil {
+			return err
+		}
+		if val != nil {
+			res := make([]AllocationStatement_notCountedable, len(val))
+			for i, v := range val {
+				if v != nil {
+					res[i] = v.(AllocationStatement_notCountedable)
+				}
+			}
+			m.SetNotCounted(res)
 		}
 		return nil
 	}
@@ -278,6 +320,12 @@ func (m *AllocationStatement) GetMonths() []string {
 	return m.months
 }
 
+// GetNotCounted gets the notCounted property value. Only with `cloud`. Clouds with cost in the month that is in no figure, since their bill gives no amount for it in `currency`. Empty for a partial key.
+// returns a []AllocationStatement_notCountedable when successful
+func (m *AllocationStatement) GetNotCounted() []AllocationStatement_notCountedable {
+	return m.notCounted
+}
+
 // GetObserved gets the observed property value. Whether the report holds any cost in the month.
 // returns a *bool when successful
 func (m *AllocationStatement) GetObserved() *bool {
@@ -334,6 +382,18 @@ func (m *AllocationStatement) GetUntagged() *string {
 
 // Serialize serializes information the current object
 func (m *AllocationStatement) Serialize(writer i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.SerializationWriter) error {
+	if m.GetClouds() != nil {
+		cast := make([]i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.Parsable, len(m.GetClouds()))
+		for i, v := range m.GetClouds() {
+			if v != nil {
+				cast[i] = v.(i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.Parsable)
+			}
+		}
+		err := writer.WriteCollectionOfObjectValues("clouds", cast)
+		if err != nil {
+			return err
+		}
+	}
 	{
 		err := writer.WriteStringValue("currency", m.GetCurrency())
 		if err != nil {
@@ -372,6 +432,18 @@ func (m *AllocationStatement) Serialize(writer i878a80d2330e89d26896388a3f487eef
 	}
 	if m.GetMonths() != nil {
 		err := writer.WriteCollectionOfStringValues("months", m.GetMonths())
+		if err != nil {
+			return err
+		}
+	}
+	if m.GetNotCounted() != nil {
+		cast := make([]i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.Parsable, len(m.GetNotCounted()))
+		for i, v := range m.GetNotCounted() {
+			if v != nil {
+				cast[i] = v.(i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.Parsable)
+			}
+		}
+		err := writer.WriteCollectionOfObjectValues("notCounted", cast)
 		if err != nil {
 			return err
 		}
@@ -450,6 +522,11 @@ func (m *AllocationStatement) SetAdditionalData(value map[string]any) {
 	m.additionalData = value
 }
 
+// SetClouds sets the clouds property value. Only with `cloud`. The clouds with cost in the month; for a partial key, those its values have cost of their own on. Their `untagged` adds up to the statement's.
+func (m *AllocationStatement) SetClouds(value []AllocationStatement_cloudsable) {
+	m.clouds = value
+}
+
 // SetCurrency sets the currency property value. What every amount is in, as ISO 4217.
 func (m *AllocationStatement) SetCurrency(value *string) {
 	m.currency = value
@@ -478,6 +555,11 @@ func (m *AllocationStatement) SetMonth(value *string) {
 // SetMonths sets the months property value. The months a statement can be read for, newest first.
 func (m *AllocationStatement) SetMonths(value []string) {
 	m.months = value
+}
+
+// SetNotCounted sets the notCounted property value. Only with `cloud`. Clouds with cost in the month that is in no figure, since their bill gives no amount for it in `currency`. Empty for a partial key.
+func (m *AllocationStatement) SetNotCounted(value []AllocationStatement_notCountedable) {
+	m.notCounted = value
 }
 
 // SetObserved sets the observed property value. Whether the report holds any cost in the month.
@@ -528,12 +610,14 @@ func (m *AllocationStatement) SetUntagged(value *string) {
 type AllocationStatementable interface {
 	i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.AdditionalDataHolder
 	i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.Parsable
+	GetClouds() []AllocationStatement_cloudsable
 	GetCurrency() *string
 	GetKey() *string
 	GetKeys() []string
 	GetLines() []AllocationStatement_linesable
 	GetMonth() *string
 	GetMonths() []string
+	GetNotCounted() []AllocationStatement_notCountedable
 	GetObserved() *bool
 	GetPartial() *bool
 	GetProjected() *bool
@@ -543,12 +627,14 @@ type AllocationStatementable interface {
 	GetTagged() *string
 	GetTotal() *string
 	GetUntagged() *string
+	SetClouds(value []AllocationStatement_cloudsable)
 	SetCurrency(value *string)
 	SetKey(value *string)
 	SetKeys(value []string)
 	SetLines(value []AllocationStatement_linesable)
 	SetMonth(value *string)
 	SetMonths(value []string)
+	SetNotCounted(value []AllocationStatement_notCountedable)
 	SetObserved(value *bool)
 	SetPartial(value *bool)
 	SetProjected(value *bool)

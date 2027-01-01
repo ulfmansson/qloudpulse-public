@@ -54,8 +54,8 @@ flags, and a request body comes from `--body <file>` (`-` for stdin) or, where i
 | `estimates catalogue --type <type>... [--tool]` or `--body` | `POST /v1/estimates/catalogue` |
 | `reports list` | `GET /v1/reports` |
 | `reports rows <report> --from --to [--grain --group-by --filter --exclude --level --limit] [--csv [-o <file>]]` | `GET /v1/reports/{report}` |
-| `allocation statement [--key --month]` | `GET /v1/allocation` |
-| `allocation daily --value --from --to [--key]` | `GET /v1/allocation/daily` |
+| `allocation statement [--key --month --cloud]` | `GET /v1/allocation` |
+| `allocation daily --value --from --to [--key --cloud]` | `GET /v1/allocation/daily` |
 | `costs get --from --to [--grain --group-by --filter --exclude --limit]` | `GET /v1/costs` |
 | `connections list` | `GET /v1/connections` |
 | `connections get <provider> <ref>` | `GET /v1/connections/{provider}/{ref}` |
