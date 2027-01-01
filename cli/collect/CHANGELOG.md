@@ -10,6 +10,8 @@ whose section has no date, or while Unreleased still has lines.
 
 ## [Unreleased]
 
+## [0.6.2] - 2027-01-01
+
 - **`policy` names Cloud Control's reads as IAM does. Update the roles you made from it.** It printed
   `cloudcontrol:GetResource` and `cloudcontrol:ListResources`, which IAM does not know, so a role with that policy was
   refused the settings of queues, topics, file systems, ECS, streams, keys, network load balancers, NAT gateways, VPC
