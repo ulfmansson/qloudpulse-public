@@ -265,6 +265,8 @@ pub struct Status {
     /// The first bundle waits for someone to approve it ([deliver.qloudpulse] hold_first): shown in red, since
     /// nothing reaches qloudpulse until then.
     pub held: bool,
+    /// An admin of the company must confirm a bundle on qloudpulse: the page where that is done. Empty otherwise.
+    pub approve_at: String,
     /// When the last daily run went on without the bill, for the cycles after it that do not try; empty otherwise.
     pub no_bill: String,
     /// Changes when a cycle or the sample starts or ends.
@@ -324,6 +326,7 @@ pub fn status_of(s: &Shared, config: Option<&Config>) -> Status {
         sample_step: 0,
         sample_steps: 0,
         held: config.is_some_and(crate::deliver::first_held),
+        approve_at: config.and_then(crate::deliver::waiting_for_admin).unwrap_or_default(),
         no_bill: String::new(),
         rev: String::new(),
     };
@@ -352,11 +355,11 @@ pub fn status_of(s: &Shared, config: Option<&Config>) -> Status {
         }
         st.last = r.cycles.iter().find_map(|c| {
             let finished = c.finished?;
+            let owed = c.pending.iter().any(|p| p.ends_with(": qloudpulse"));
             let (result, class) = match cycle_result(c) {
                 // What it waits for is the approval, not a retry: say so, in red.
-                ("delivery pending", _) if st.held && c.pending.iter().any(|p| p.ends_with(": qloudpulse")) => {
-                    ("held for approval", "bad")
-                }
+                ("delivery pending", _) if st.held && owed => ("held for approval", "bad"),
+                ("delivery pending", _) if !st.approve_at.is_empty() && owed => ("waiting for approval", "warn"),
                 other => other,
             };
             Some(LastCycle {

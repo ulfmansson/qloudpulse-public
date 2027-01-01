@@ -19,6 +19,10 @@ whose section has no date, or while Unreleased still has lines.
   client does not change a role: put what `qloudpulse-collect policy` prints now in the role, or deploy the
   organization's stack again with this release's template. Until then a run goes on without those settings, as before.
   [Get started](../../docs/collect.md#get-started).
+- **The UI's status strip links to the bundle that waits for approval.** When qloudpulse holds a bundle until an admin
+  of the company confirms it, the last cycle reads `waiting for approval` instead of `delivery pending`, and **Open the
+  bundle on qloudpulse** opens the page where it is confirmed. Before, that address was only in the log. The link to
+  Bundles for a first bundle not approved yet (`hold_first`) is now a button too, and both come first in the strip.
 - **A large bill takes about a twentieth of the memory.** The cycle that reads it kept every page of Athena's answer
   parsed, twice. With 500,000 rows it held 9.5 GiB; it now holds 0.4 GiB, and takes about 1.1 MiB for every 1,000
   rows. Packing no longer copies the records. The bundle is the same, byte for byte. The chart's and the plain YAML's
