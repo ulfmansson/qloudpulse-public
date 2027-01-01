@@ -183,6 +183,176 @@ pub fn changes() -> Changes {
     }
 }
 
+pub fn savings() -> Savings {
+    let s =
+        |saving_per_month: f64, change: &str, resource: &str, provider: &str, account: &str, tags: [&str; 3], count| {
+            Saving {
+                saving_per_month,
+                change: change.into(),
+                resource: Some(resource.into()),
+                provider: Some(provider.into()),
+                account: Some(account.into()),
+                effort: Some(tags[0].into()),
+                disruption: Some(tags[1].into()),
+                risk: Some(tags[2].into()),
+                count,
+            }
+        };
+    let changes = vec![
+        s(
+            1_180.00,
+            "Add an S3 gateway endpoint",
+            "vpc-data",
+            "AWS",
+            "production",
+            ["Routine", "No downtime", "Low risk"],
+            1,
+        ),
+        s(
+            864.20,
+            "Same size on Graviton",
+            "api nodes",
+            "AWS",
+            "production",
+            ["Planned", "Brief restart", "Medium risk"],
+            10,
+        ),
+        s(
+            365.00,
+            "Leave extended support",
+            "eks-staging",
+            "AWS",
+            "staging",
+            ["Planned", "Brief restart", "High risk"],
+            1,
+        ),
+        s(
+            210.00,
+            "Cool tier for blobs over 30 days",
+            "searchindex",
+            "Azure",
+            "search",
+            ["Planned", "No downtime", "Low risk"],
+            1,
+        ),
+        s(
+            142.60,
+            "gp2 volumes to gp3",
+            "orders-db volumes",
+            "AWS",
+            "production",
+            ["Routine", "No downtime", "Low risk"],
+            14,
+        ),
+        s(
+            48.00,
+            "Delete an unattached volume",
+            "vol-0c41d7e2",
+            "AWS",
+            "staging",
+            ["Routine", "No downtime", "Medium risk"],
+            1,
+        ),
+        s(
+            18.25,
+            "Release idle Elastic IPs",
+            "5 addresses",
+            "AWS",
+            "staging",
+            ["Routine", "No downtime", "High risk"],
+            5,
+        ),
+    ];
+    Savings {
+        currency: "USD".into(),
+        day: Some(dec(19)),
+        saving_per_month: 2_828.05,
+        count: 33,
+        saved_per_month: Some(1_940.00),
+        done: Some(12),
+        changes,
+    }
+}
+
+pub fn waste() -> Waste {
+    let w =
+        |saving: f64, capacity: f64, stays: f64, category: &str, kind: &str, resource: &str, account: &str| WasteLine {
+            amount_per_month: saving + capacity + stays,
+            saving_per_month: saving,
+            capacity_per_month: capacity,
+            category: Some(category.into()),
+            kind: Some(kind.into()),
+            resource: Some(resource.into()),
+            account: Some(account.into()),
+        };
+    Waste {
+        currency: "USD".into(),
+        day: Some(dec(19)),
+        saving_per_month: 246.25,
+        capacity_per_month: 612.40,
+        stranded_per_month: 388.00,
+        headroom_per_month: 540.00,
+        not_measured_per_month: 0.0,
+        lines: vec![
+            w(
+                180.00,
+                0.0,
+                0.0,
+                "Unused",
+                "Idle load balancer",
+                "legacy-web",
+                "production",
+            ),
+            w(
+                48.00,
+                0.0,
+                0.0,
+                "Unused",
+                "Unattached volume",
+                "vol-0c41d7e2",
+                "staging",
+            ),
+            w(18.25, 0.0, 0.0, "Unused", "Idle Elastic IP", "5 addresses", "staging"),
+            w(
+                0.0,
+                402.10,
+                0.0,
+                "Overprovisioned",
+                "Requested but unused",
+                "eks-prod/checkout/Deployment/api",
+                "production",
+            ),
+            w(
+                0.0,
+                210.30,
+                0.0,
+                "Overprovisioned",
+                "Requested but unused",
+                "eks-prod/search/Deployment/indexer",
+                "production",
+            ),
+            w(
+                0.0,
+                0.0,
+                540.00,
+                "Kept as headroom",
+                "Kept as headroom",
+                "eks-prod/general",
+                "production",
+            ),
+            w(
+                0.0,
+                0.0,
+                388.00,
+                "Stranded",
+                "Left over beside CPU",
+                "eks-prod/general",
+                "production",
+            ),
+        ],
+    }
+}
+
 pub fn connections() -> Connections {
     let conn = |provider: &str, reference: &str, name: &str, status| Connection {
         provider: provider.into(),

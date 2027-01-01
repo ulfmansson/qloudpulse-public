@@ -237,6 +237,101 @@ pub struct Action {
     pub saves_per_month: Option<f64>,
 }
 
+/// Savings: what could be saved a month, and each change that would, the largest first. Worked out from a report (see
+/// [`crate::reports`]), a month at the last 7 days' rate, at list price.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Savings {
+    #[serde(default = "usd")]
+    pub currency: String,
+    /// The day it was worked out; none when no day was in the last weeks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub day: Option<Date>,
+    #[serde(with = "decimal")]
+    pub saving_per_month: f64,
+    /// How many changes, those that save nothing yet included.
+    #[serde(default)]
+    pub count: u64,
+    /// What the changes made so far save.
+    #[serde(default, with = "decimal::opt", skip_serializing_if = "Option::is_none")]
+    pub saved_per_month: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub done: Option<u64>,
+    #[serde(default)]
+    pub changes: Vec<Saving>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Saving {
+    #[serde(with = "decimal")]
+    pub saving_per_month: f64,
+    /// The change, such as `Same size on Graviton`.
+    pub change: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resource: Option<String>,
+    /// The provider's name, as the report has it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disruption: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub risk: Option<String>,
+    /// How many changes of the kind the line holds: 131 nodes of one group.
+    #[serde(default)]
+    pub count: u64,
+}
+
+/// Waste: what is paid for and not used, a month at the last 7 days' rate. The five figures are apart: only the first
+/// takes anything off the bill.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Waste {
+    #[serde(default = "usd")]
+    pub currency: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub day: Option<Date>,
+    #[serde(with = "decimal")]
+    pub saving_per_month: f64,
+    /// Could be freed, but saves money only once a node or a host goes away.
+    #[serde(with = "decimal")]
+    pub capacity_per_month: f64,
+    /// Idle, but held in place by something, such as a reservation.
+    #[serde(with = "decimal")]
+    pub stranded_per_month: f64,
+    #[serde(with = "decimal")]
+    pub headroom_per_month: f64,
+    #[serde(with = "decimal")]
+    pub not_measured_per_month: f64,
+    /// What can be saved first, then what frees capacity, then the rest; the largest first in each.
+    #[serde(default)]
+    pub lines: Vec<WasteLine>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WasteLine {
+    #[serde(with = "decimal")]
+    pub amount_per_month: f64,
+    #[serde(with = "decimal")]
+    pub saving_per_month: f64,
+    #[serde(with = "decimal")]
+    pub capacity_per_month: f64,
+    /// `Unused`, `Overprovisioned`, `Stranded`, `Kept as headroom` or `Not measured`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub category: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resource: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<String>,
+}
+
 /// Every connection's health: `GET /v1/connections`, as it comes.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

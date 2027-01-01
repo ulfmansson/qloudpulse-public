@@ -1,4 +1,4 @@
-//! The four screens as lines. Each leads with the figure, the table follows, and the sentence for people comes last.
+//! The screens as lines. Each leads with the figure, the table follows, and the sentence for people comes last.
 //! With `plain` (piped, `--plain`, or for a screen reader) there are no box or block characters, and every chart's
 //! sentence takes the chart's place.
 
@@ -382,6 +382,179 @@ pub fn changes(c: &Changes, o: &Opts, all: bool) -> Vec<Line> {
             o.bin
         )));
     }
+    out
+}
+
+/// How many lines Savings and Waste list unless `--all`.
+const TOP: usize = 5;
+
+/// `s` cut to `width` characters with `…`: a resource's name can be longer than the screen. Piped text stays whole.
+fn clip(s: &str, width: usize, o: &Opts) -> String {
+    if o.plain || s.chars().count() <= width {
+        s.to_string()
+    } else {
+        s.chars().take(width.saturating_sub(1)).collect::<String>() + "…"
+    }
+}
+
+/// A numbered line with an amount and what it is, and its details under it.
+fn item(out: &mut Vec<Line>, i: usize, amount: String, what: &str, details: Vec<String>, o: &Opts) {
+    let room = o.width() - 17;
+    out.push(
+        Line::new()
+            .key(&(i + 1).to_string(), 4, Role::Ink)
+            .bold(right(&amount, 10))
+            .ink(format!("   {}", clip(what, room, o)))
+            .head(i),
+    );
+    if !details.is_empty() {
+        let text = clip(&details.join(" · "), room, o);
+        out.push(Line::new().ink(" ".repeat(17)).ink2(text).detail(i));
+    }
+}
+
+fn of(kind: Option<&str>, resource: Option<&str>) -> String {
+    match (kind, resource) {
+        (Some(k), Some(r)) => format!("{k}: {r}"),
+        (Some(x), None) | (None, Some(x)) => x.to_string(),
+        (None, None) => "Not named".to_string(),
+    }
+}
+
+/// A report's day is a day in UTC, whatever `--tz` says.
+fn report_title(name: &str, day: Option<jiff::civil::Date>) -> Line {
+    match day {
+        Some(d) => title(name, &[format!("worked out {}, UTC", format::period(d, d, true))]),
+        None => title(name, &[]),
+    }
+}
+
+/// Savings: what to change first to spend less.
+pub fn savings(s: &Savings, o: &Opts, all: bool) -> Vec<Line> {
+    let m = Money(&s.currency);
+    let mut out = vec![report_title("Savings", s.day), Line::blank()];
+    if s.day.is_none() {
+        out.push(Line::text("qloudpulse has worked out no savings in the last weeks."));
+        return out;
+    }
+    let plural = |n: u64| if n == 1 { "change" } else { "changes" };
+    out.push(figure(
+        m.amount(s.saving_per_month),
+        Line::new().ink2(format!("a month could be saved, by {} {}", s.count, plural(s.count))),
+    ));
+    if let (Some(saved), Some(done)) = (s.saved_per_month, s.done)
+        && done > 0
+    {
+        out.push(figure(
+            m.amount(saved),
+            Line::new().ink2(format!("a month is saved by {done} {} already made", plural(done))),
+        ));
+    }
+    out.push(Line::blank());
+    let shown = if all { s.changes.len() } else { s.changes.len().min(TOP) };
+    for (i, c) in s.changes[..shown].iter().enumerate() {
+        // At 80 columns the account stands for its provider, so the risk at the end is not cut.
+        let provider = c.provider.as_ref().filter(|_| o.wide || o.plain || c.account.is_none());
+        let mut details: Vec<String> = provider.into_iter().chain(&c.account).cloned().collect();
+        if c.count > 1 {
+            details.push(format!("{} changes", c.count));
+        }
+        details.extend([&c.effort, &c.disruption, &c.risk].into_iter().flatten().cloned());
+        let what = of(Some(&c.change), c.resource.as_deref());
+        item(&mut out, i, m.amount(c.saving_per_month), &what, details, o);
+    }
+    let rest = &s.changes[shown..];
+    if !rest.is_empty() {
+        let sum: f64 = rest.iter().map(|c| c.saving_per_month).sum();
+        out.push(
+            Line::new()
+                .ink(" ".repeat(4))
+                .bold(right(&m.amount(sum), 10))
+                .ink(format!("   in {} smaller: {} savings --all", rest.len(), o.bin)),
+        );
+    }
+    if s.changes.is_empty() {
+        out.push(Line::text("No change would save anything now."));
+    }
+    out.push(Line::blank());
+    out.push(Line::text(
+        "A month at the last 7 days' rate, at list price: the bill may fall by less.",
+    ));
+    out.push(Line::text(
+        "Advice only. The steps for each change are in qloudpulse, under Savings.",
+    ));
+    out
+}
+
+/// Waste: what is paid for and not used, what can be saved of it first.
+pub fn waste(w: &Waste, o: &Opts, all: bool) -> Vec<Line> {
+    let m = Money(&w.currency);
+    let mut out = vec![report_title("Waste", w.day), Line::blank()];
+    if w.day.is_none() {
+        out.push(Line::text("qloudpulse has worked out no waste in the last weeks."));
+        return out;
+    }
+    out.push(figure(
+        m.amount(w.saving_per_month),
+        Line::new().ink2("a month can be saved"),
+    ));
+    for (amount, label) in [
+        (
+            w.capacity_per_month,
+            "a month of capacity could be freed, which alone saves nothing",
+        ),
+        (w.stranded_per_month, "a month is idle, but something holds it in place"),
+        (w.headroom_per_month, "a month is headroom, kept on purpose"),
+        (w.not_measured_per_month, "a month could not be judged"),
+    ] {
+        if amount >= 0.005 {
+            out.push(figure(m.amount(amount), Line::new().ink2(label)));
+        }
+    }
+    out.push(Line::blank());
+    // The lines something can be done about; --all has the others too.
+    let act = w
+        .lines
+        .iter()
+        .take_while(|l| l.saving_per_month >= 0.005 || l.capacity_per_month >= 0.005)
+        .count();
+    let shown = if all { w.lines.len() } else { act.min(TOP) };
+    for (i, l) in w.lines[..shown].iter().enumerate() {
+        let (amount, does) = if l.saving_per_month >= 0.005 {
+            (l.saving_per_month, Some("can be saved"))
+        } else if l.capacity_per_month >= 0.005 {
+            (l.capacity_per_month, Some("frees capacity"))
+        } else {
+            (l.amount_per_month, None)
+        };
+        let details = [l.category.as_deref(), l.account.as_deref(), does]
+            .into_iter()
+            .flatten()
+            .map(str::to_string)
+            .collect();
+        let what = of(l.kind.as_deref(), l.resource.as_deref());
+        item(&mut out, i, m.amount(amount), &what, details, o);
+    }
+    let rest = w.lines.len() - shown;
+    if rest > 0 {
+        out.push(
+            Line::new()
+                .ink(" ".repeat(17))
+                .ink(format!("{rest} more: {} waste --all", o.bin)),
+        );
+    }
+    if w.lines.is_empty() {
+        out.push(Line::text("Nothing is paid for and unused."));
+    }
+    out.push(Line::blank());
+    out.push(Line::text(
+        "A month at the last 7 days' rate, at list price: the bill may fall by less.",
+    ));
+    out.push(
+        Line::new()
+            .ink2("What to change first: ")
+            .ink(format!("{} savings", o.bin)),
+    );
     out
 }
 
@@ -906,6 +1079,56 @@ mod tests {
         (c.before, c.after) = (0.0, 0.0);
         c.causes.clear();
         assert!(text(&changes(&c, &Opts::default(), false)).contains("The bill has no cost in either period."));
+    }
+
+    #[test]
+    fn savings_lead_with_the_figure_and_sum_the_rest() {
+        let s = demo::savings();
+        assert!((s.changes.iter().map(|c| c.saving_per_month).sum::<f64>() - s.saving_per_month).abs() < 0.005);
+        let t = text(&savings(&s, &Opts::default(), false));
+        assert!(t.starts_with("Savings · worked out 19 Dec 2026, UTC\n\n$2,828.05    a month could be saved, by 33 changes\n$1,940.00    a month is saved by 12 changes already made\n"), "{t}");
+        assert!(t.contains("2      $864.20   Same size on Graviton: api nodes\n                 production · 10 changes · Planned · Brief restart · Medium risk"), "{t}");
+        assert!(
+            t.contains("$66.25   in 2 smaller: qloudpulse-term savings --all"),
+            "{t}"
+        );
+        let all = text(&savings(&s, &Opts::default(), true));
+        assert!(all.contains("Release idle Elastic IPs") && !all.contains("smaller"));
+        for l in t.lines().chain(all.lines()) {
+            assert!(l.chars().count() <= 80, "over 80 columns: {l}");
+        }
+        let none = Savings { day: None, ..s };
+        assert!(text(&savings(&none, &Opts::default(), false)).contains("no savings in the last weeks"));
+    }
+
+    #[test]
+    fn waste_keeps_what_can_be_saved_apart() {
+        let mut w = demo::waste();
+        let sum = |f: fn(&WasteLine) -> f64| w.lines.iter().map(f).sum::<f64>();
+        assert!((sum(|l| l.saving_per_month) - w.saving_per_month).abs() < 0.005);
+        assert!((sum(|l| l.capacity_per_month) - w.capacity_per_month).abs() < 0.005);
+        let t = text(&waste(&w, &Opts::default(), false));
+        assert!(
+            t.contains("$246.25      a month can be saved\n$612.40      a month of capacity could be freed"),
+            "{t}"
+        );
+        assert!(!t.contains("could not be judged"), "a zero is left out");
+        assert!(t.contains("Unused · production · can be saved"));
+        assert!(!t.contains("Left over beside CPU"), "nothing to do about it");
+        assert!(t.contains("2 more: qloudpulse-term waste --all"));
+        assert!(text(&waste(&w, &Opts::default(), true)).contains("$388.00   Left over beside CPU: eks-prod/general"));
+
+        w.lines[0].resource = Some("x".repeat(200));
+        let long = text(&waste(&w, &Opts::default(), false));
+        assert!(long.lines().all(|l| l.chars().count() <= 80), "{long}");
+        let plain = Opts {
+            plain: true,
+            ..Opts::default()
+        };
+        assert!(
+            text(&waste(&w, &plain, false)).contains(&"x".repeat(200)),
+            "piped text stays whole"
+        );
     }
 
     #[test]
