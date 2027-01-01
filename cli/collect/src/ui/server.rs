@@ -1383,7 +1383,46 @@ mod tests {
         );
         assert!(!out.join(crate::deliver::APPROVED).exists());
         std::fs::create_dir_all(&out).unwrap();
-        std::fs::write(out.join("qloudpulse-main-20261121T0100Z.tgz"), b"x").unwrap();
+        let bundles = || body(call(app.clone(), get("/bundles", "127.0.0.1:7781", Some(&s.token))));
+        // Two hours: one packed with the config as it is, one before it was changed.
+        let (config, bytes) = crate::config::Config::load(&s.config_path).unwrap();
+        let pack = |hour: &str, bytes: &[u8]| {
+            let now = at(hour);
+            let snapshot = crate::snapshot::Snapshot {
+                dir: out.join("raw"),
+                meta: crate::snapshot::SnapshotMeta {
+                    tool_version: "test".into(),
+                    call_plan_version: "test".into(),
+                    window: crate::window::Window::last_full_hour(now),
+                    collected_at: now,
+                    outcome: Default::default(),
+                },
+                records: vec![],
+            };
+            let pseudonyms = crate::pseudonym::Pseudonymizer::new(vec![3; 32], false);
+            crate::bundle::pack(&config, bytes, &pseudonyms, snapshot, false).unwrap();
+        };
+        pack("2026-11-21T03:05:00Z", &bytes);
+        assert!(!bundles().contains("Before you approve"), "nothing to warn of");
+        pack("2026-11-21T02:05:00Z", b"another config");
+        let page = bundles();
+        assert!(
+            page.contains("1 of 2 waiting bundle(s) were packed with an earlier config"),
+            "{page}"
+        );
+        assert!(
+            page.contains(r#"<li><a href="/bundles/qloudpulse-main-20261121T0100Z.tgz">"#)
+                && !page.contains(r#"<li><a href="/bundles/qloudpulse-main-20261121T0200Z.tgz">"#),
+            "{page}"
+        );
+        std::fs::write(out.join("qloudpulse-main-20261121T0300Z.tgz"), b"x").unwrap();
+        assert!(bundles().contains("1 of 3 waiting bundle(s) cannot be opened here"));
+        // One qloudpulse has already is not sent again, so it is not warned of.
+        let sent = out.join(".delivered.json");
+        std::fs::write(&sent, r#"{"qloudpulse-main-20261121T0100Z.tgz":["qloudpulse"]}"#).unwrap();
+        assert!(!bundles().contains("earlier config,"));
+        std::fs::remove_file(sent).unwrap();
+
         assert_eq!(call(app.clone(), post(&s.csrf)).status(), StatusCode::SEE_OTHER);
         assert!(out.join(crate::deliver::APPROVED).exists());
         let page = body(call(app, get("/bundles", "127.0.0.1:7781", Some(&s.token))));

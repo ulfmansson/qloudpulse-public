@@ -122,7 +122,65 @@ pub struct Deliverer<'a> {
     pub credentials: Option<&'a CredentialSource>,
 }
 
+/// How the bundles qloudpulse is owed compare with the config as it is now: what approving the first one would send.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Packed {
+    /// Every one of them.
+    pub owed: usize,
+    /// Packed with another config than the one now, oldest first, by name.
+    pub earlier: Vec<String>,
+    /// Those that cannot be told: only the encrypted copy is kept, or the manifest cannot be read.
+    pub unknown: usize,
+}
+
+impl Packed {
+    /// The warning before they are sent; empty when every one was packed with the config as it is.
+    pub fn warning(&self) -> String {
+        let mut said = Vec::new();
+        if !self.earlier.is_empty() {
+            said.push(format!(
+                "{} of {} waiting bundle(s) were packed with an earlier config, and are sent as they were packed: with \
+                 the rules and accounts of then, not the current ones",
+                self.earlier.len(),
+                self.owed
+            ));
+        }
+        if self.unknown > 0 {
+            said.push(format!(
+                "{} of {} waiting bundle(s) cannot be opened here, so whether their config was the current one is not \
+                 known",
+                self.unknown, self.owed
+            ));
+        }
+        said.join("; ")
+    }
+}
+
 impl Deliverer<'_> {
+    /// Compares the bundles qloudpulse is owed with `config_bytes`, the config file as it is now.
+    pub fn packed(&self, config_bytes: &[u8]) -> Result<Packed> {
+        use sha2::{Digest, Sha256};
+        let now = hex::encode(Sha256::digest(config_bytes));
+        let state = load_state(&self.config.output_dir);
+        let mut packed = Packed::default();
+        for path in bundles(&self.config.output_dir)? {
+            let name = path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            if state.get(&name).is_some_and(|d| d.contains("qloudpulse")) {
+                continue;
+            }
+            packed.owed += 1;
+            match crate::bundle::read_manifest(&path) {
+                Ok(m) if m.config_sha256 == now => {}
+                Ok(_) => packed.earlier.push(name),
+                Err(_) => packed.unknown += 1,
+            }
+        }
+        Ok(packed)
+    }
+
     /// Sends `bundle` to each of `only` (or every configured target) that does not have it yet.
     pub fn deliver(&self, bundle: &Path, only: Option<&[String]>) -> Result<()> {
         // Either name will do: the bundle, or the encrypted copy that may be all there is of it.

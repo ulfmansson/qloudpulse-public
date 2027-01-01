@@ -19,6 +19,10 @@ whose section has no date, or while Unreleased still has lines.
   client does not change a role: put what `qloudpulse-collect policy` prints now in the role, or deploy the
   organization's stack again with this release's template. Until then a run goes on without those settings, as before.
   [Get started](../../docs/collect.md#get-started).
+- **Approving the first bundle warns of bundles packed with an earlier config.** Approving sends every bundle that
+  waits, each as it was packed. The UI's Bundles page now lists, above the button, those packed before the config was
+  last changed, and says how many cannot be told. `qloudpulse-collect approve` says the same and, at a terminal, asks
+  before it sends anything. Without a terminal it goes on, as before.
 - **The UI's status strip links to the bundle that waits for approval.** When qloudpulse holds a bundle until an admin
   of the company confirms it, the last cycle reads `waiting for approval` instead of `delivery pending`, and **Open the
   bundle on qloudpulse** opens the page where it is confirmed. Before, that address was only in the log. The link to
