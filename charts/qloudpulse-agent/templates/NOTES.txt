@@ -48,8 +48,22 @@ which replaces where its metrics went before. Check that the pod runs:
 
   kubectl -n {{ .Release.Namespace }} get pods -l app.kubernetes.io/name=qloudpulse-agent-otlp
 
-Data whose pod is not certain is dropped without a word: from hostNetwork, or through a proxy or a Collector. Turn it
-off with --set jvm.enabled=false. docs/agent.md, "What a JVM uses of its memory", says more.
+Data whose pod is not certain is dropped without a word: from hostNetwork, or through a proxy or a Collector.
+{{- with include "qloudpulse-agent.otlp.collector" . | fromYaml }}
+
+The {{ $.Values.jvm.collector.kind }} {{ .name }} in namespace {{ .namespace }} may pass on the metrics of other pods (jvm.collector), to
+
+  http://{{ $.Release.Name }}-otlp.{{ $.Release.Namespace }}:4319/v1/metrics
+
+It needs a pipeline for that in its own config: docs/agent.md, "From a Collector of yours", has it. You trust it with
+which pod each figure is of. What any other pod sends to that port is dropped without a word, so check these names if
+nothing arrives.
+{{- else }}
+If your apps send to a Collector of yours already, jvm.collector lets it pass their metrics on: docs/agent.md, "From a
+Collector of yours".
+{{- end }}
+
+Turn it off with --set jvm.enabled=false. docs/agent.md, "What a JVM uses of its memory", says more.
 {{- end }}
 
 Profiles for Cost by code: {{ if .Values.profiles.enabled }}on{{ else }}off{{ end }} (profiles.enabled).

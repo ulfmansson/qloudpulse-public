@@ -27,7 +27,7 @@ public class DailyRequestBuilder extends BaseRequestBuilder {
      * @param requestAdapter The request adapter to use to execute the requests.
      */
     public DailyRequestBuilder(@jakarta.annotation.Nonnull final HashMap<String, Object> pathParameters, @jakarta.annotation.Nonnull final RequestAdapter requestAdapter) {
-        super(requestAdapter, "{+baseurl}/v1/allocation/daily?from={from}&to={to}&value={value}{&key*}", pathParameters);
+        super(requestAdapter, "{+baseurl}/v1/allocation/daily?from={from}&to={to}&value={value}{&cloud*,key*}", pathParameters);
     }
     /**
      * Instantiates a new {@link DailyRequestBuilder} and sets the default values.
@@ -35,10 +35,10 @@ public class DailyRequestBuilder extends BaseRequestBuilder {
      * @param requestAdapter The request adapter to use to execute the requests.
      */
     public DailyRequestBuilder(@jakarta.annotation.Nonnull final String rawUrl, @jakarta.annotation.Nonnull final RequestAdapter requestAdapter) {
-        super(requestAdapter, "{+baseurl}/v1/allocation/daily?from={from}&to={to}&value={value}{&key*}", rawUrl);
+        super(requestAdapter, "{+baseurl}/v1/allocation/daily?from={from}&to={to}&value={value}{&cloud*,key*}", rawUrl);
     }
     /**
-     * What one value of a tag key cost each day: its direct cost, its share of the key&apos;s shared costs and their sum, for a portal such as Backstage that draws days. A month&apos;s shares are the statement&apos;s (`GET /v1/allocation`), laid over the days the shared cost ran: a day&apos;s share is the value&apos;s fraction of the shared cost&apos;s month times what the shared cost took that day. A value&apos;s days in a month add up to its share in the statement exactly when the window holds the whole month. What rounding leaves over is on the last day of the month the report holds, so a window that ends mid-month can fall a few millionths short. This month&apos;s fractions are the projection&apos;s, so a past day of this month can change until the month ends. Each day the report holds is there, with zeros on a day the value had nothing, and `billStatus` says whether its figures can still change: the last complete day is the last that is not `run-rate`.
+     * What one value of a tag key cost each day: its direct cost, its share of the key&apos;s shared costs and their sum, for a portal such as Backstage that draws days. A month&apos;s shares are the statement&apos;s (`GET /v1/allocation`), laid over the days the shared cost ran: a day&apos;s share is the value&apos;s fraction of the shared cost&apos;s month times what the shared cost took that day. A value&apos;s days in a month add up to its share in the statement exactly when the window holds the whole month. What rounding leaves over is on the last day of the month the report holds, so a window that ends mid-month can fall a few millionths short. This month&apos;s fractions are the projection&apos;s, so a past day of this month can change until the month ends. Each day the report holds is there, with zeros on a day the value had nothing, and `billStatus` says whether its figures can still change: the last complete day is the last that is not `run-rate`. With `cloud`, a day is `final` only when every one of the clouds asked for says so, `run-rate` when one of them has an estimate for it, and null when one of them does not say.
      * @return a {@link AllocationDaily}
      * @throws Problem When receiving a 400 status code
      * @throws Problem When receiving a 401 status code
@@ -52,7 +52,7 @@ public class DailyRequestBuilder extends BaseRequestBuilder {
         return get(null);
     }
     /**
-     * What one value of a tag key cost each day: its direct cost, its share of the key&apos;s shared costs and their sum, for a portal such as Backstage that draws days. A month&apos;s shares are the statement&apos;s (`GET /v1/allocation`), laid over the days the shared cost ran: a day&apos;s share is the value&apos;s fraction of the shared cost&apos;s month times what the shared cost took that day. A value&apos;s days in a month add up to its share in the statement exactly when the window holds the whole month. What rounding leaves over is on the last day of the month the report holds, so a window that ends mid-month can fall a few millionths short. This month&apos;s fractions are the projection&apos;s, so a past day of this month can change until the month ends. Each day the report holds is there, with zeros on a day the value had nothing, and `billStatus` says whether its figures can still change: the last complete day is the last that is not `run-rate`.
+     * What one value of a tag key cost each day: its direct cost, its share of the key&apos;s shared costs and their sum, for a portal such as Backstage that draws days. A month&apos;s shares are the statement&apos;s (`GET /v1/allocation`), laid over the days the shared cost ran: a day&apos;s share is the value&apos;s fraction of the shared cost&apos;s month times what the shared cost took that day. A value&apos;s days in a month add up to its share in the statement exactly when the window holds the whole month. What rounding leaves over is on the last day of the month the report holds, so a window that ends mid-month can fall a few millionths short. This month&apos;s fractions are the projection&apos;s, so a past day of this month can change until the month ends. Each day the report holds is there, with zeros on a day the value had nothing, and `billStatus` says whether its figures can still change: the last complete day is the last that is not `run-rate`. With `cloud`, a day is `final` only when every one of the clouds asked for says so, `run-rate` when one of them has an estimate for it, and null when one of them does not say.
      * @param requestConfiguration Configuration for the request such as headers, query parameters, and middleware options.
      * @return a {@link AllocationDaily}
      * @throws Problem When receiving a 400 status code
@@ -75,7 +75,7 @@ public class DailyRequestBuilder extends BaseRequestBuilder {
         return this.requestAdapter.send(requestInfo, errorMapping, AllocationDaily::createFromDiscriminatorValue);
     }
     /**
-     * What one value of a tag key cost each day: its direct cost, its share of the key&apos;s shared costs and their sum, for a portal such as Backstage that draws days. A month&apos;s shares are the statement&apos;s (`GET /v1/allocation`), laid over the days the shared cost ran: a day&apos;s share is the value&apos;s fraction of the shared cost&apos;s month times what the shared cost took that day. A value&apos;s days in a month add up to its share in the statement exactly when the window holds the whole month. What rounding leaves over is on the last day of the month the report holds, so a window that ends mid-month can fall a few millionths short. This month&apos;s fractions are the projection&apos;s, so a past day of this month can change until the month ends. Each day the report holds is there, with zeros on a day the value had nothing, and `billStatus` says whether its figures can still change: the last complete day is the last that is not `run-rate`.
+     * What one value of a tag key cost each day: its direct cost, its share of the key&apos;s shared costs and their sum, for a portal such as Backstage that draws days. A month&apos;s shares are the statement&apos;s (`GET /v1/allocation`), laid over the days the shared cost ran: a day&apos;s share is the value&apos;s fraction of the shared cost&apos;s month times what the shared cost took that day. A value&apos;s days in a month add up to its share in the statement exactly when the window holds the whole month. What rounding leaves over is on the last day of the month the report holds, so a window that ends mid-month can fall a few millionths short. This month&apos;s fractions are the projection&apos;s, so a past day of this month can change until the month ends. Each day the report holds is there, with zeros on a day the value had nothing, and `billStatus` says whether its figures can still change: the last complete day is the last that is not `run-rate`. With `cloud`, a day is `final` only when every one of the clouds asked for says so, `run-rate` when one of them has an estimate for it, and null when one of them does not say.
      * @return a {@link RequestInformation}
      */
     @jakarta.annotation.Nonnull
@@ -83,7 +83,7 @@ public class DailyRequestBuilder extends BaseRequestBuilder {
         return toGetRequestInformation(null);
     }
     /**
-     * What one value of a tag key cost each day: its direct cost, its share of the key&apos;s shared costs and their sum, for a portal such as Backstage that draws days. A month&apos;s shares are the statement&apos;s (`GET /v1/allocation`), laid over the days the shared cost ran: a day&apos;s share is the value&apos;s fraction of the shared cost&apos;s month times what the shared cost took that day. A value&apos;s days in a month add up to its share in the statement exactly when the window holds the whole month. What rounding leaves over is on the last day of the month the report holds, so a window that ends mid-month can fall a few millionths short. This month&apos;s fractions are the projection&apos;s, so a past day of this month can change until the month ends. Each day the report holds is there, with zeros on a day the value had nothing, and `billStatus` says whether its figures can still change: the last complete day is the last that is not `run-rate`.
+     * What one value of a tag key cost each day: its direct cost, its share of the key&apos;s shared costs and their sum, for a portal such as Backstage that draws days. A month&apos;s shares are the statement&apos;s (`GET /v1/allocation`), laid over the days the shared cost ran: a day&apos;s share is the value&apos;s fraction of the shared cost&apos;s month times what the shared cost took that day. A value&apos;s days in a month add up to its share in the statement exactly when the window holds the whole month. What rounding leaves over is on the last day of the month the report holds, so a window that ends mid-month can fall a few millionths short. This month&apos;s fractions are the projection&apos;s, so a past day of this month can change until the month ends. Each day the report holds is there, with zeros on a day the value had nothing, and `billStatus` says whether its figures can still change: the last complete day is the last that is not `run-rate`. With `cloud`, a day is `final` only when every one of the clouds asked for says so, `run-rate` when one of them has an estimate for it, and null when one of them does not say.
      * @param requestConfiguration Configuration for the request such as headers, query parameters, and middleware options.
      * @return a {@link RequestInformation}
      */
@@ -105,10 +105,15 @@ public class DailyRequestBuilder extends BaseRequestBuilder {
         return new DailyRequestBuilder(rawUrl, requestAdapter);
     }
     /**
-     * What one value of a tag key cost each day: its direct cost, its share of the key&apos;s shared costs and their sum, for a portal such as Backstage that draws days. A month&apos;s shares are the statement&apos;s (`GET /v1/allocation`), laid over the days the shared cost ran: a day&apos;s share is the value&apos;s fraction of the shared cost&apos;s month times what the shared cost took that day. A value&apos;s days in a month add up to its share in the statement exactly when the window holds the whole month. What rounding leaves over is on the last day of the month the report holds, so a window that ends mid-month can fall a few millionths short. This month&apos;s fractions are the projection&apos;s, so a past day of this month can change until the month ends. Each day the report holds is there, with zeros on a day the value had nothing, and `billStatus` says whether its figures can still change: the last complete day is the last that is not `run-rate`.
+     * What one value of a tag key cost each day: its direct cost, its share of the key&apos;s shared costs and their sum, for a portal such as Backstage that draws days. A month&apos;s shares are the statement&apos;s (`GET /v1/allocation`), laid over the days the shared cost ran: a day&apos;s share is the value&apos;s fraction of the shared cost&apos;s month times what the shared cost took that day. A value&apos;s days in a month add up to its share in the statement exactly when the window holds the whole month. What rounding leaves over is on the last day of the month the report holds, so a window that ends mid-month can fall a few millionths short. This month&apos;s fractions are the projection&apos;s, so a past day of this month can change until the month ends. Each day the report holds is there, with zeros on a day the value had nothing, and `billStatus` says whether its figures can still change: the last complete day is the last that is not `run-rate`. With `cloud`, a day is `final` only when every one of the clouds asked for says so, `run-rate` when one of them has an estimate for it, and null when one of them does not say.
      */
     @jakarta.annotation.Generated("com.microsoft.kiota")
     public class GetQueryParameters implements QueryParameters {
+        /**
+         * `all` for every cloud&apos;s cost, or one cloud&apos;s key, such as `azure`. Without it, AWS&apos;s alone, as before this parameter was added. A cloud from an uploaded bill that `/v1/connections` has no key for is counted in `all` only. In work: cost from clouds other than AWS is not read here yet. Until it is, `all` gives AWS&apos;s figures alone, and another cloud&apos;s key gives no cost.
+         */
+        @jakarta.annotation.Nullable
+        public String cloud;
         /**
          * The first day, in UTC.
          */
@@ -136,6 +141,7 @@ public class DailyRequestBuilder extends BaseRequestBuilder {
         @jakarta.annotation.Nonnull
         public Map<String, Object> toQueryParameters() {
             final Map<String, Object> allQueryParams = new HashMap();
+            allQueryParams.put("cloud", cloud);
             allQueryParams.put("from", from);
             allQueryParams.put("key", key);
             allQueryParams.put("to", to);

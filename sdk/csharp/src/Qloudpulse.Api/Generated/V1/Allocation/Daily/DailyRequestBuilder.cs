@@ -22,7 +22,7 @@ namespace Qloudpulse.Api.Generated.V1.Allocation.Daily
         /// </summary>
         /// <param name="pathParameters">Path parameters for the request</param>
         /// <param name="requestAdapter">The request adapter to use to execute the requests.</param>
-        public DailyRequestBuilder(Dictionary<string, object> pathParameters, IRequestAdapter requestAdapter) : base(requestAdapter, "{+baseurl}/v1/allocation/daily?from={from}&to={to}&value={value}{&key*}", pathParameters)
+        public DailyRequestBuilder(Dictionary<string, object> pathParameters, IRequestAdapter requestAdapter) : base(requestAdapter, "{+baseurl}/v1/allocation/daily?from={from}&to={to}&value={value}{&cloud*,key*}", pathParameters)
         {
         }
         /// <summary>
@@ -30,11 +30,11 @@ namespace Qloudpulse.Api.Generated.V1.Allocation.Daily
         /// </summary>
         /// <param name="rawUrl">The raw URL to use for the request builder.</param>
         /// <param name="requestAdapter">The request adapter to use to execute the requests.</param>
-        public DailyRequestBuilder(string rawUrl, IRequestAdapter requestAdapter) : base(requestAdapter, "{+baseurl}/v1/allocation/daily?from={from}&to={to}&value={value}{&key*}", rawUrl)
+        public DailyRequestBuilder(string rawUrl, IRequestAdapter requestAdapter) : base(requestAdapter, "{+baseurl}/v1/allocation/daily?from={from}&to={to}&value={value}{&cloud*,key*}", rawUrl)
         {
         }
         /// <summary>
-        /// What one value of a tag key cost each day: its direct cost, its share of the key&apos;s shared costs and their sum, for a portal such as Backstage that draws days. A month&apos;s shares are the statement&apos;s (`GET /v1/allocation`), laid over the days the shared cost ran: a day&apos;s share is the value&apos;s fraction of the shared cost&apos;s month times what the shared cost took that day. A value&apos;s days in a month add up to its share in the statement exactly when the window holds the whole month. What rounding leaves over is on the last day of the month the report holds, so a window that ends mid-month can fall a few millionths short. This month&apos;s fractions are the projection&apos;s, so a past day of this month can change until the month ends. Each day the report holds is there, with zeros on a day the value had nothing, and `billStatus` says whether its figures can still change: the last complete day is the last that is not `run-rate`.
+        /// What one value of a tag key cost each day: its direct cost, its share of the key&apos;s shared costs and their sum, for a portal such as Backstage that draws days. A month&apos;s shares are the statement&apos;s (`GET /v1/allocation`), laid over the days the shared cost ran: a day&apos;s share is the value&apos;s fraction of the shared cost&apos;s month times what the shared cost took that day. A value&apos;s days in a month add up to its share in the statement exactly when the window holds the whole month. What rounding leaves over is on the last day of the month the report holds, so a window that ends mid-month can fall a few millionths short. This month&apos;s fractions are the projection&apos;s, so a past day of this month can change until the month ends. Each day the report holds is there, with zeros on a day the value had nothing, and `billStatus` says whether its figures can still change: the last complete day is the last that is not `run-rate`. With `cloud`, a day is `final` only when every one of the clouds asked for says so, `run-rate` when one of them has an estimate for it, and null when one of them does not say.
         /// </summary>
         /// <returns>A <see cref="global::Qloudpulse.Api.Generated.Models.AllocationDaily"/></returns>
         /// <param name="cancellationToken">Cancellation token to use when cancelling requests</param>
@@ -67,7 +67,7 @@ namespace Qloudpulse.Api.Generated.V1.Allocation.Daily
             return await RequestAdapter.SendAsync<global::Qloudpulse.Api.Generated.Models.AllocationDaily>(requestInfo, global::Qloudpulse.Api.Generated.Models.AllocationDaily.CreateFromDiscriminatorValue, errorMapping, cancellationToken).ConfigureAwait(false);
         }
         /// <summary>
-        /// What one value of a tag key cost each day: its direct cost, its share of the key&apos;s shared costs and their sum, for a portal such as Backstage that draws days. A month&apos;s shares are the statement&apos;s (`GET /v1/allocation`), laid over the days the shared cost ran: a day&apos;s share is the value&apos;s fraction of the shared cost&apos;s month times what the shared cost took that day. A value&apos;s days in a month add up to its share in the statement exactly when the window holds the whole month. What rounding leaves over is on the last day of the month the report holds, so a window that ends mid-month can fall a few millionths short. This month&apos;s fractions are the projection&apos;s, so a past day of this month can change until the month ends. Each day the report holds is there, with zeros on a day the value had nothing, and `billStatus` says whether its figures can still change: the last complete day is the last that is not `run-rate`.
+        /// What one value of a tag key cost each day: its direct cost, its share of the key&apos;s shared costs and their sum, for a portal such as Backstage that draws days. A month&apos;s shares are the statement&apos;s (`GET /v1/allocation`), laid over the days the shared cost ran: a day&apos;s share is the value&apos;s fraction of the shared cost&apos;s month times what the shared cost took that day. A value&apos;s days in a month add up to its share in the statement exactly when the window holds the whole month. What rounding leaves over is on the last day of the month the report holds, so a window that ends mid-month can fall a few millionths short. This month&apos;s fractions are the projection&apos;s, so a past day of this month can change until the month ends. Each day the report holds is there, with zeros on a day the value had nothing, and `billStatus` says whether its figures can still change: the last complete day is the last that is not `run-rate`. With `cloud`, a day is `final` only when every one of the clouds asked for says so, `run-rate` when one of them has an estimate for it, and null when one of them does not say.
         /// </summary>
         /// <returns>A <see cref="RequestInformation"/></returns>
         /// <param name="requestConfiguration">Configuration for the request such as headers, query parameters, and middleware options.</param>
@@ -95,11 +95,21 @@ namespace Qloudpulse.Api.Generated.V1.Allocation.Daily
             return new global::Qloudpulse.Api.Generated.V1.Allocation.Daily.DailyRequestBuilder(rawUrl, RequestAdapter);
         }
         /// <summary>
-        /// What one value of a tag key cost each day: its direct cost, its share of the key&apos;s shared costs and their sum, for a portal such as Backstage that draws days. A month&apos;s shares are the statement&apos;s (`GET /v1/allocation`), laid over the days the shared cost ran: a day&apos;s share is the value&apos;s fraction of the shared cost&apos;s month times what the shared cost took that day. A value&apos;s days in a month add up to its share in the statement exactly when the window holds the whole month. What rounding leaves over is on the last day of the month the report holds, so a window that ends mid-month can fall a few millionths short. This month&apos;s fractions are the projection&apos;s, so a past day of this month can change until the month ends. Each day the report holds is there, with zeros on a day the value had nothing, and `billStatus` says whether its figures can still change: the last complete day is the last that is not `run-rate`.
+        /// What one value of a tag key cost each day: its direct cost, its share of the key&apos;s shared costs and their sum, for a portal such as Backstage that draws days. A month&apos;s shares are the statement&apos;s (`GET /v1/allocation`), laid over the days the shared cost ran: a day&apos;s share is the value&apos;s fraction of the shared cost&apos;s month times what the shared cost took that day. A value&apos;s days in a month add up to its share in the statement exactly when the window holds the whole month. What rounding leaves over is on the last day of the month the report holds, so a window that ends mid-month can fall a few millionths short. This month&apos;s fractions are the projection&apos;s, so a past day of this month can change until the month ends. Each day the report holds is there, with zeros on a day the value had nothing, and `billStatus` says whether its figures can still change: the last complete day is the last that is not `run-rate`. With `cloud`, a day is `final` only when every one of the clouds asked for says so, `run-rate` when one of them has an estimate for it, and null when one of them does not say.
         /// </summary>
         [global::System.CodeDom.Compiler.GeneratedCode("Kiota", "1.0.0")]
         public partial class DailyRequestBuilderGetQueryParameters 
         {
+            /// <summary>`all` for every cloud&apos;s cost, or one cloud&apos;s key, such as `azure`. Without it, AWS&apos;s alone, as before this parameter was added. A cloud from an uploaded bill that `/v1/connections` has no key for is counted in `all` only. In work: cost from clouds other than AWS is not read here yet. Until it is, `all` gives AWS&apos;s figures alone, and another cloud&apos;s key gives no cost.</summary>
+#if NETSTANDARD2_1_OR_GREATER || NETCOREAPP3_1_OR_GREATER
+#nullable enable
+            [QueryParameter("cloud")]
+            public string? Cloud { get; set; }
+#nullable restore
+#else
+            [QueryParameter("cloud")]
+            public string Cloud { get; set; }
+#endif
             /// <summary>The first day, in UTC.</summary>
             [QueryParameter("from")]
             public Date? From { get; set; }

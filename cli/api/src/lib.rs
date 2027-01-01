@@ -233,12 +233,17 @@ impl Ctx {
                     (None, Ok(_)) => bail!("the API answered the CSV request with JSON"),
                 }
             }
-            Command::Allocation(Allocation::Statement { key, month }) => {
-                self.answer(allocation_api::allocation_statement(c, key.as_deref(), month.as_deref()).await)
-            }
-            Command::Allocation(Allocation::Daily { key, value, from, to }) => {
-                self.answer(allocation_api::allocation_daily(c, &value, from, to, key.as_deref()).await)
-            }
+            Command::Allocation(Allocation::Statement { key, month, cloud }) => self.answer(
+                allocation_api::allocation_statement(c, key.as_deref(), month.as_deref(), cloud.as_deref()).await,
+            ),
+            Command::Allocation(Allocation::Daily {
+                key,
+                value,
+                from,
+                to,
+                cloud,
+            }) => self
+                .answer(allocation_api::allocation_daily(c, &value, from, to, key.as_deref(), cloud.as_deref()).await),
             Command::Costs(Costs::Get(a)) => self.answer(
                 costs_api::costs(
                     c,

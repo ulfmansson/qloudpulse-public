@@ -12,6 +12,9 @@ module QloudpulseApi
         # Stores additional data not described in the OpenAPI description found when deserializing. Can be used for serialization as well.
         attr_accessor :additional_data
 
+        # Only with `cloud`. The clouds with cost in the month; for a partial key, those its values have cost of their own on. Their `untagged` adds up to the statement's.
+        attr_accessor :clouds
+
         # What every amount is in, as ISO 4217.
         attr_accessor :currency
 
@@ -29,6 +32,9 @@ module QloudpulseApi
 
         # The months a statement can be read for, newest first.
         attr_accessor :months
+
+        # Only with `cloud`. Clouds with cost in the month that is in no figure, since their bill gives no amount for it in `currency`. Empty for a partial key.
+        attr_accessor :not_counted
 
         # Whether the report holds any cost in the month.
         attr_accessor :observed
@@ -76,12 +82,14 @@ module QloudpulseApi
         # @return a i_dictionary
         def get_field_deserializers
           {
+            "clouds" => ->(n) { @clouds = n.get_collection_of_object_values(->(pn) { QloudpulseApi::Generated::Models::AllocationStatementClouds.create_from_discriminator_value(pn) }) },
             "currency" => ->(n) { @currency = n.get_string_value },
             "key" => ->(n) { @key = n.get_string_value },
             "keys" => ->(n) { @keys = n.get_collection_of_primitive_values(String) },
             "lines" => ->(n) { @lines = n.get_collection_of_object_values(->(pn) { QloudpulseApi::Generated::Models::AllocationStatementLines.create_from_discriminator_value(pn) }) },
             "month" => ->(n) { @month = n.get_string_value },
             "months" => ->(n) { @months = n.get_collection_of_primitive_values(String) },
+            "notCounted" => ->(n) { @not_counted = n.get_collection_of_object_values(->(pn) { QloudpulseApi::Generated::Models::AllocationStatementNotCounted.create_from_discriminator_value(pn) }) },
             "observed" => ->(n) { @observed = n.get_boolean_value },
             "partial" => ->(n) { @partial = n.get_boolean_value },
             "projected" => ->(n) { @projected = n.get_boolean_value },
@@ -100,12 +108,14 @@ module QloudpulseApi
         def serialize(writer)
           raise StandardError, "writer cannot be null" if writer.nil?
 
+          writer.write_collection_of_object_values("clouds", @clouds)
           writer.write_string_value("currency", @currency)
           writer.write_string_value("key", @key)
           writer.write_collection_of_primitive_values("keys", @keys)
           writer.write_collection_of_object_values("lines", @lines)
           writer.write_string_value("month", @month)
           writer.write_collection_of_primitive_values("months", @months)
+          writer.write_collection_of_object_values("notCounted", @not_counted)
           writer.write_boolean_value("observed", @observed)
           writer.write_boolean_value("partial", @partial)
           writer.write_boolean_value("projected", @projected)

@@ -54,6 +54,10 @@ export interface AllocationDaily_days extends AdditionalDataHolder, Parsable {
 }
 export interface AllocationStatement extends AdditionalDataHolder, Parsable {
     /**
+     * Only with `cloud`. The clouds with cost in the month; for a partial key, those its values have cost of their own on. Their `untagged` adds up to the statement's.
+     */
+    clouds?: AllocationStatement_clouds[] | null;
+    /**
      * What every amount is in, as ISO 4217.
      */
     currency?: string | null;
@@ -77,6 +81,10 @@ export interface AllocationStatement extends AdditionalDataHolder, Parsable {
      * The months a statement can be read for, newest first.
      */
     months?: string[] | null;
+    /**
+     * Only with `cloud`. Clouds with cost in the month that is in no figure, since their bill gives no amount for it in `currency`. Empty for a partial key.
+     */
+    notCounted?: AllocationStatement_notCounted[] | null;
     /**
      * Whether the report holds any cost in the month.
      */
@@ -114,6 +122,24 @@ export interface AllocationStatement extends AdditionalDataHolder, Parsable {
      */
     untagged?: string | null;
 }
+export interface AllocationStatement_clouds extends AdditionalDataHolder, Parsable {
+    /**
+     * As its bill names it, as in `GET /v1/costs`: `AWS`, `Microsoft`.
+     */
+    provider?: string | null;
+    /**
+     * Where its own bill of the month stands. More values may be added in /v1: treat one you do not know as `preliminary`.
+     */
+    state?: string | null;
+    /**
+     * Whether any of its cost carries a value of the key. False when its bill has no tags: then all of its cost is untagged.
+     */
+    tagged?: boolean | null;
+    /**
+     * Its untagged cost no shared cost took. A decimal string, never rounded. Null for a partial key.
+     */
+    untagged?: string | null;
+}
 export interface AllocationStatement_lines extends AdditionalDataHolder, Parsable {
     /**
      * A decimal string, never rounded.
@@ -136,6 +162,16 @@ export interface AllocationStatement_lines extends AdditionalDataHolder, Parsabl
  * Its share of each shared cost, by the shared cost's id: only those that gave it one.
  */
 export interface AllocationStatement_lines_shares extends AdditionalDataHolder, Parsable {
+}
+export interface AllocationStatement_notCounted extends AdditionalDataHolder, Parsable {
+    /**
+     * What the bill is in, as ISO 4217.
+     */
+    currency?: string | null;
+    /**
+     * As its bill names it.
+     */
+    provider?: string | null;
 }
 export interface AllocationStatement_sharedCosts extends AdditionalDataHolder, Parsable {
     /**
@@ -387,6 +423,15 @@ export function createAllocationDailyFromDiscriminatorValue(parseNode: ParseNode
 /**
  * Creates a new instance of the appropriate class based on discriminator value
  * @param parseNode The parse node to use to read the discriminator value and create the object
+ * @returns {AllocationStatement_clouds}
+ */
+// @ts-ignore
+export function createAllocationStatement_cloudsFromDiscriminatorValue(parseNode: ParseNode | undefined) : ((instance?: Parsable) => Record<string, (node: ParseNode) => void>) {
+    return deserializeIntoAllocationStatement_clouds;
+}
+/**
+ * Creates a new instance of the appropriate class based on discriminator value
+ * @param parseNode The parse node to use to read the discriminator value and create the object
  * @returns {AllocationStatement_lines_shares}
  */
 // @ts-ignore
@@ -401,6 +446,15 @@ export function createAllocationStatement_lines_sharesFromDiscriminatorValue(par
 // @ts-ignore
 export function createAllocationStatement_linesFromDiscriminatorValue(parseNode: ParseNode | undefined) : ((instance?: Parsable) => Record<string, (node: ParseNode) => void>) {
     return deserializeIntoAllocationStatement_lines;
+}
+/**
+ * Creates a new instance of the appropriate class based on discriminator value
+ * @param parseNode The parse node to use to read the discriminator value and create the object
+ * @returns {AllocationStatement_notCounted}
+ */
+// @ts-ignore
+export function createAllocationStatement_notCountedFromDiscriminatorValue(parseNode: ParseNode | undefined) : ((instance?: Parsable) => Record<string, (node: ParseNode) => void>) {
+    return deserializeIntoAllocationStatement_notCounted;
 }
 /**
  * Creates a new instance of the appropriate class based on discriminator value
@@ -774,12 +828,14 @@ export function deserializeIntoAllocationDaily_days(allocationDaily_days: Partia
 // @ts-ignore
 export function deserializeIntoAllocationStatement(allocationStatement: Partial<AllocationStatement> | undefined = {}) : Record<string, (node: ParseNode) => void> {
     return {
+        "clouds": n => { allocationStatement.clouds = n.getCollectionOfObjectValues<AllocationStatement_clouds>(createAllocationStatement_cloudsFromDiscriminatorValue); },
         "currency": n => { allocationStatement.currency = n.getStringValue(); },
         "key": n => { allocationStatement.key = n.getStringValue(); },
         "keys": n => { allocationStatement.keys = n.getCollectionOfPrimitiveValues<string>("string"); },
         "lines": n => { allocationStatement.lines = n.getCollectionOfObjectValues<AllocationStatement_lines>(createAllocationStatement_linesFromDiscriminatorValue); },
         "month": n => { allocationStatement.month = n.getStringValue(); },
         "months": n => { allocationStatement.months = n.getCollectionOfPrimitiveValues<string>("string"); },
+        "notCounted": n => { allocationStatement.notCounted = n.getCollectionOfObjectValues<AllocationStatement_notCounted>(createAllocationStatement_notCountedFromDiscriminatorValue); },
         "observed": n => { allocationStatement.observed = n.getBooleanValue(); },
         "partial": n => { allocationStatement.partial = n.getBooleanValue(); },
         "projected": n => { allocationStatement.projected = n.getBooleanValue(); },
@@ -789,6 +845,20 @@ export function deserializeIntoAllocationStatement(allocationStatement: Partial<
         "tagged": n => { allocationStatement.tagged = n.getStringValue(); },
         "total": n => { allocationStatement.total = n.getStringValue(); },
         "untagged": n => { allocationStatement.untagged = n.getStringValue(); },
+    }
+}
+/**
+ * The deserialization information for the current model
+ * @param AllocationStatement_clouds The instance to deserialize into.
+ * @returns {Record<string, (node: ParseNode) => void>}
+ */
+// @ts-ignore
+export function deserializeIntoAllocationStatement_clouds(allocationStatement_clouds: Partial<AllocationStatement_clouds> | undefined = {}) : Record<string, (node: ParseNode) => void> {
+    return {
+        "provider": n => { allocationStatement_clouds.provider = n.getStringValue(); },
+        "state": n => { allocationStatement_clouds.state = n.getStringValue(); },
+        "tagged": n => { allocationStatement_clouds.tagged = n.getBooleanValue(); },
+        "untagged": n => { allocationStatement_clouds.untagged = n.getStringValue(); },
     }
 }
 /**
@@ -813,6 +883,18 @@ export function deserializeIntoAllocationStatement_lines(allocationStatement_lin
 // @ts-ignore
 export function deserializeIntoAllocationStatement_lines_shares(allocationStatement_lines_shares: Partial<AllocationStatement_lines_shares> | undefined = {}) : Record<string, (node: ParseNode) => void> {
     return {
+    }
+}
+/**
+ * The deserialization information for the current model
+ * @param AllocationStatement_notCounted The instance to deserialize into.
+ * @returns {Record<string, (node: ParseNode) => void>}
+ */
+// @ts-ignore
+export function deserializeIntoAllocationStatement_notCounted(allocationStatement_notCounted: Partial<AllocationStatement_notCounted> | undefined = {}) : Record<string, (node: ParseNode) => void> {
+    return {
+        "currency": n => { allocationStatement_notCounted.currency = n.getStringValue(); },
+        "provider": n => { allocationStatement_notCounted.provider = n.getStringValue(); },
     }
 }
 /**
@@ -1951,12 +2033,14 @@ export function serializeAllocationDaily_days(writer: SerializationWriter, alloc
 // @ts-ignore
 export function serializeAllocationStatement(writer: SerializationWriter, allocationStatement: Partial<AllocationStatement> | undefined | null = {}, isSerializingDerivedType: boolean = false) : void {
     if (!allocationStatement || isSerializingDerivedType) { return; }
+    writer.writeCollectionOfObjectValues<AllocationStatement_clouds>("clouds", allocationStatement.clouds, serializeAllocationStatement_clouds);
     writer.writeStringValue("currency", allocationStatement.currency);
     writer.writeStringValue("key", allocationStatement.key);
     writer.writeCollectionOfPrimitiveValues<string>("keys", allocationStatement.keys);
     writer.writeCollectionOfObjectValues<AllocationStatement_lines>("lines", allocationStatement.lines, serializeAllocationStatement_lines);
     writer.writeStringValue("month", allocationStatement.month);
     writer.writeCollectionOfPrimitiveValues<string>("months", allocationStatement.months);
+    writer.writeCollectionOfObjectValues<AllocationStatement_notCounted>("notCounted", allocationStatement.notCounted, serializeAllocationStatement_notCounted);
     writer.writeBooleanValue("observed", allocationStatement.observed);
     writer.writeBooleanValue("partial", allocationStatement.partial);
     writer.writeBooleanValue("projected", allocationStatement.projected);
@@ -1967,6 +2051,21 @@ export function serializeAllocationStatement(writer: SerializationWriter, alloca
     writer.writeStringValue("total", allocationStatement.total);
     writer.writeStringValue("untagged", allocationStatement.untagged);
     writer.writeAdditionalData(allocationStatement.additionalData);
+}
+/**
+ * Serializes information the current object
+ * @param AllocationStatement_clouds The instance to serialize from.
+ * @param isSerializingDerivedType A boolean indicating whether the serialization is for a derived type.
+ * @param writer Serialization writer to use to serialize this model
+ */
+// @ts-ignore
+export function serializeAllocationStatement_clouds(writer: SerializationWriter, allocationStatement_clouds: Partial<AllocationStatement_clouds> | undefined | null = {}, isSerializingDerivedType: boolean = false) : void {
+    if (!allocationStatement_clouds || isSerializingDerivedType) { return; }
+    writer.writeStringValue("provider", allocationStatement_clouds.provider);
+    writer.writeStringValue("state", allocationStatement_clouds.state);
+    writer.writeBooleanValue("tagged", allocationStatement_clouds.tagged);
+    writer.writeStringValue("untagged", allocationStatement_clouds.untagged);
+    writer.writeAdditionalData(allocationStatement_clouds.additionalData);
 }
 /**
  * Serializes information the current object
@@ -1993,6 +2092,19 @@ export function serializeAllocationStatement_lines(writer: SerializationWriter, 
 export function serializeAllocationStatement_lines_shares(writer: SerializationWriter, allocationStatement_lines_shares: Partial<AllocationStatement_lines_shares> | undefined | null = {}, isSerializingDerivedType: boolean = false) : void {
     if (!allocationStatement_lines_shares || isSerializingDerivedType) { return; }
     writer.writeAdditionalData(allocationStatement_lines_shares.additionalData);
+}
+/**
+ * Serializes information the current object
+ * @param AllocationStatement_notCounted The instance to serialize from.
+ * @param isSerializingDerivedType A boolean indicating whether the serialization is for a derived type.
+ * @param writer Serialization writer to use to serialize this model
+ */
+// @ts-ignore
+export function serializeAllocationStatement_notCounted(writer: SerializationWriter, allocationStatement_notCounted: Partial<AllocationStatement_notCounted> | undefined | null = {}, isSerializingDerivedType: boolean = false) : void {
+    if (!allocationStatement_notCounted || isSerializingDerivedType) { return; }
+    writer.writeStringValue("currency", allocationStatement_notCounted.currency);
+    writer.writeStringValue("provider", allocationStatement_notCounted.provider);
+    writer.writeAdditionalData(allocationStatement_notCounted.additionalData);
 }
 /**
  * Serializes information the current object

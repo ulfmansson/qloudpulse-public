@@ -14,6 +14,14 @@ namespace Qloudpulse.Api.Generated.Models
     {
         /// <summary>Stores additional data not described in the OpenAPI description found when deserializing. Can be used for serialization as well.</summary>
         public IDictionary<string, object> AdditionalData { get; set; }
+        /// <summary>Only with `cloud`. The clouds with cost in the month; for a partial key, those its values have cost of their own on. Their `untagged` adds up to the statement&apos;s.</summary>
+#if NETSTANDARD2_1_OR_GREATER || NETCOREAPP3_1_OR_GREATER
+#nullable enable
+        public List<global::Qloudpulse.Api.Generated.Models.AllocationStatement_clouds>? Clouds { get; set; }
+#nullable restore
+#else
+        public List<global::Qloudpulse.Api.Generated.Models.AllocationStatement_clouds> Clouds { get; set; }
+#endif
         /// <summary>What every amount is in, as ISO 4217.</summary>
 #if NETSTANDARD2_1_OR_GREATER || NETCOREAPP3_1_OR_GREATER
 #nullable enable
@@ -61,6 +69,14 @@ namespace Qloudpulse.Api.Generated.Models
 #nullable restore
 #else
         public List<string> Months { get; set; }
+#endif
+        /// <summary>Only with `cloud`. Clouds with cost in the month that is in no figure, since their bill gives no amount for it in `currency`. Empty for a partial key.</summary>
+#if NETSTANDARD2_1_OR_GREATER || NETCOREAPP3_1_OR_GREATER
+#nullable enable
+        public List<global::Qloudpulse.Api.Generated.Models.AllocationStatement_notCounted>? NotCounted { get; set; }
+#nullable restore
+#else
+        public List<global::Qloudpulse.Api.Generated.Models.AllocationStatement_notCounted> NotCounted { get; set; }
 #endif
         /// <summary>Whether the report holds any cost in the month.</summary>
         public bool? Observed { get; set; }
@@ -141,12 +157,14 @@ namespace Qloudpulse.Api.Generated.Models
         {
             return new Dictionary<string, Action<IParseNode>>
             {
+                { "clouds", n => { Clouds = n.GetCollectionOfObjectValues<global::Qloudpulse.Api.Generated.Models.AllocationStatement_clouds>(global::Qloudpulse.Api.Generated.Models.AllocationStatement_clouds.CreateFromDiscriminatorValue)?.AsList(); } },
                 { "currency", n => { Currency = n.GetStringValue(); } },
                 { "key", n => { Key = n.GetStringValue(); } },
                 { "keys", n => { Keys = n.GetCollectionOfPrimitiveValues<string>()?.AsList(); } },
                 { "lines", n => { Lines = n.GetCollectionOfObjectValues<global::Qloudpulse.Api.Generated.Models.AllocationStatement_lines>(global::Qloudpulse.Api.Generated.Models.AllocationStatement_lines.CreateFromDiscriminatorValue)?.AsList(); } },
                 { "month", n => { Month = n.GetStringValue(); } },
                 { "months", n => { Months = n.GetCollectionOfPrimitiveValues<string>()?.AsList(); } },
+                { "notCounted", n => { NotCounted = n.GetCollectionOfObjectValues<global::Qloudpulse.Api.Generated.Models.AllocationStatement_notCounted>(global::Qloudpulse.Api.Generated.Models.AllocationStatement_notCounted.CreateFromDiscriminatorValue)?.AsList(); } },
                 { "observed", n => { Observed = n.GetBoolValue(); } },
                 { "partial", n => { Partial = n.GetBoolValue(); } },
                 { "projected", n => { Projected = n.GetBoolValue(); } },
@@ -165,12 +183,14 @@ namespace Qloudpulse.Api.Generated.Models
         public virtual void Serialize(ISerializationWriter writer)
         {
             if(ReferenceEquals(writer, null)) throw new ArgumentNullException(nameof(writer));
+            writer.WriteCollectionOfObjectValues<global::Qloudpulse.Api.Generated.Models.AllocationStatement_clouds>("clouds", Clouds);
             writer.WriteStringValue("currency", Currency);
             writer.WriteStringValue("key", Key);
             writer.WriteCollectionOfPrimitiveValues<string>("keys", Keys);
             writer.WriteCollectionOfObjectValues<global::Qloudpulse.Api.Generated.Models.AllocationStatement_lines>("lines", Lines);
             writer.WriteStringValue("month", Month);
             writer.WriteCollectionOfPrimitiveValues<string>("months", Months);
+            writer.WriteCollectionOfObjectValues<global::Qloudpulse.Api.Generated.Models.AllocationStatement_notCounted>("notCounted", NotCounted);
             writer.WriteBoolValue("observed", Observed);
             writer.WriteBoolValue("partial", Partial);
             writer.WriteBoolValue("projected", Projected);

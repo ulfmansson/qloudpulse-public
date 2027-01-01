@@ -3,7 +3,8 @@
 
   scripts/check-jvm-metrics.py <file>...      each file is what `helm template qloudpulse-agent` wrote
   scripts/check-jvm-metrics.py --self-test <file>
-                                              the file has jvm.enabled and networkPolicy.enabled on: breaks it in each
+                                              the file has jvm.enabled and networkPolicy.enabled on, with jvm.collector
+                                              or without: breaks it in each
                                               way the rules below forbid, and fails if one of the broken ones passes, or
                                               is refused by another rule than the one it breaks
 
@@ -24,6 +25,11 @@ A company's own apps send to the receiver, and any pod in the cluster can. The r
   7. The receiver's pod is apart from the agent's: the port and the Service lead to it alone, it has a limit on CPU and
      memory, its role reads pods and no more (namespaces too with environmentNamespaceLabel), and the agent's own
      config has no receiver that anything connects to. Its NetworkPolicy, when there is one, lets in the one port.
+  8. Without jvm.collector there is no second way in. With it there is one, metrics/collector, on a port of its own, in
+     exactly the steps of PASSED_ON, none of which runs OTTL. Of what comes in there only the three attributes and a pod's
+     uid in the form of one are kept. The pod that sends is found by the connection's address, in the named namespace
+     alone, and has to be of the named workload. The pod the figures are of is found by the uid, and has to be there. The
+     rules above hold for port 4318 as they do without it.
 
 A config this does not understand fails; it is never passed over.
 
@@ -40,7 +46,7 @@ import sys
 import tempfile
 
 AGENT, OTLP = "qloudpulse-agent", "qloudpulse-agent-otlp"
-PORT = 4318
+PORT, COLLECTOR_PORT = 4318, 4319
 LARGEST_REQUEST = 4 << 20
 MEMORY = ["jvm.memory.used", "jvm.memory.committed", "jvm.memory.limit", "jvm.memory.used_after_last_gc"]
 PAUSES = "jvm.gc.duration"
@@ -56,6 +62,15 @@ CONNECTOR = "signal_to_metrics/listed_metrics"
 RECEIVED = ["memory_limiter", "filter/listed_metrics", "redaction/listed_attributes", "resource/claims",
             "redaction/claims", "k8s_attributes", "metrics_transform/tag"]
 SENT = ["transform/pod", "filter/unsure", "transform/temporality", "delta_to_cumulative", "transform/labels", "interval"]
+PASSED_ON = ["memory_limiter", "filter/listed_metrics", "redaction/collector_attributes", "k8s_attributes/sender",
+             "resource/sender", "k8s_attributes/named", "metrics_transform/tag"]
+OF_THE_COLLECTOR = {"redaction/collector_attributes", "k8s_attributes/sender", "resource/sender", "k8s_attributes/named"}
+WORKLOADS = ["k8s.deployment.name", "k8s.daemonset.name", "k8s.statefulset.name"]
+UID = "^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$"
+# The statement that lets in what the named collector passed on: its namespace, its workload's attribute and name.
+TRUSTED = re.compile(r'set\(attributes\["pod\.confirmed"\], true\) where attributes\["sender\.k8s\.namespace\.name"\] == '
+                     r'"([a-z0-9-]+)" and attributes\["sender\.(k8s\.[a-z]+\.name)"\] == "([a-z0-9.-]+)" and '
+                     r'attributes\["k8s\.pod\.name"\] != nil')
 EVERYTHING = ["(?s)^.*$"]
 # The names real JVMs gave their pools and collectors: Temurin 21 and 25 with each collector, Semeru 21 (OpenJ9) with
 # each policy, asked through the beans the Java agent reads. Those of older JVMs and of GraalVM are from their sources.
@@ -121,6 +136,27 @@ def is_on(objects):
     return config_in(objects, f"{OTLP}-config") is not None
 
 
+def collector_in(config):
+    """The collector that jvm.collector names: its namespace, its workload's attribute and its name. None without one."""
+    groups = (config["processors"].get("transform/pod") or {}).get("metric_statements") or [{}]
+    held = [TRUSTED.fullmatch(one) for group in groups for one in group.get("statements") or []]
+    held = [one.groups() for one in held if one and one[2] in WORKLOADS]
+    return held[0] if len(held) == 1 else None
+
+
+def pod_statements(config):
+    collector = collector_in(config)
+    if not collector:
+        return POD_STATEMENTS
+    scope, resource = POD_STATEMENTS
+    namespace, attribute, name = collector
+    return [scope, {**resource, "statements": [
+        *resource["statements"],
+        f'set(attributes["pod.confirmed"], true) where attributes["sender.k8s.namespace.name"] == "{namespace}" and '
+        f'attributes["sender.{attribute}"] == "{name}" and attributes["k8s.pod.name"] != nil',
+        'delete_matching_keys(attributes, "^sender[.]")']}]
+
+
 def problems(objects):
     """What is wrong with the rendered objects, as a list of sentences. Empty when nothing is."""
     if not is_on(objects):
@@ -131,16 +167,36 @@ def problems(objects):
                         if word in said.replace("OTLP", "otlp")]
     config = config_in(objects, f"{OTLP}-config")
     return [*received_problems(config), *listed_problems(config), *pod_problems(config), *connector_problems(config),
-            *sent_problems(config), *apart_problems(objects)]
+            *sent_problems(config), *apart_problems(objects), *collector_problems(config)]
+
+
+def port_problems(rule, receiver, port):
+    """What is wrong with an OTLP receiver, whoever sends to it."""
+    found = []
+    http = (receiver or {}).get("protocols") or {}
+    if set(http) != {"http"}:
+        found.append(f"{rule}: the receiver speaks {sorted(http)}, not HTTP alone")
+    http = http.get("http") or {}
+    if http.get("endpoint") != f"${{env:MY_POD_IP}}:{port}":
+        found.append(f"{rule}: the receiver listens on {http.get('endpoint')}")
+    if not 0 < int(http.get("max_request_body_size", 0)) <= LARGEST_REQUEST:
+        found.append(f"{rule}: a request may hold {http.get('max_request_body_size', 'what it likes')} bytes")
+    if http.get("compression_algorithms") != ["", "gzip"] or not {"read_header_timeout", "read_timeout"} <= set(http):
+        found.append(f"{rule}: the receiver unpacks more than gzip, or waits for a request without end")
+    if http.get("include_metadata") or "auth" in http or "cors" in http:
+        found.append(f"{rule}: the receiver does more than take a request in: {sorted(http)}")
+    return found
 
 
 def received_problems(config):
     found = []
     pipelines = config["service"]["pipelines"]
-    if set(pipelines) != {"metrics/received", "metrics/sent"}:
+    collector = collector_in(config)
+    if set(pipelines) != {"metrics/received", "metrics/sent", *(["metrics/collector"] if collector else [])}:
         found.append(f"rule 2: the pipelines are {sorted(pipelines)}")
     received = pipelines.get("metrics/received") or {}
-    if received.get("receivers") != ["otlp"] or set(config["receivers"]) != {"otlp"}:
+    if received.get("receivers") != ["otlp"] or set(config["receivers"]) != {
+            "otlp", *(["otlp/collector"] if collector else [])}:
         found.append(f"rule 2: it receives from {sorted(config['receivers'])}, not from otlp alone")
     if received.get("exporters") != [CONNECTOR] or set(config.get("connectors") or {}) != {CONNECTOR}:
         found.append(f"rule 2: metrics/received ends in {received.get('exporters')}, not in {CONNECTOR} alone")
@@ -151,16 +207,7 @@ def received_problems(config):
             "metrics": {"include": {"match_type": "strict", "metric_names": METRICS}}}:
         found.append("rule 2: filter/listed_metrics is not a list of the five names alone: "
                      f"{config['processors'].get('filter/listed_metrics')}")
-    http = (config["receivers"].get("otlp") or {}).get("protocols") or {}
-    if set(http) != {"http"}:
-        found.append(f"rule 2: the receiver speaks {sorted(http)}, not HTTP alone")
-    http = http.get("http") or {}
-    if not 0 < int(http.get("max_request_body_size", 0)) <= LARGEST_REQUEST:
-        found.append(f"rule 2: a request may hold {http.get('max_request_body_size', 'what it likes')} bytes")
-    if http.get("compression_algorithms") != ["", "gzip"] or not {"read_header_timeout", "read_timeout"} <= set(http):
-        found.append("rule 2: the receiver unpacks more than gzip, or waits for a request without end")
-    if http.get("include_metadata") or "auth" in http or "cors" in http:
-        found.append(f"rule 2: the receiver does more than take a request in: {sorted(http)}")
+    found += port_problems("rule 2", config["receivers"].get("otlp"), PORT)
     limiter = config["processors"].get("memory_limiter") or {}
     if not limiter.get("limit_percentage") or not limiter.get("check_interval"):
         found.append("rule 2: memory_limiter has no limit")
@@ -217,7 +264,7 @@ def pod_problems(config):
             "allow_all_keys": False, "allowed_keys": CLAIMED, "ignored_keys": LABELS, "blocked_values": EVERYTHING,
             "hash_function": "sha1", "redact_all_types": True, "summary": "silent"}:
         found.append(f"rule 4: what the app says it is is not hashed: {processors.get('redaction/claims')}")
-    if processors.get("transform/pod") != {"error_mode": "silent", "metric_statements": POD_STATEMENTS}:
+    if processors.get("transform/pod") != {"error_mode": "silent", "metric_statements": pod_statements(config)}:
         found.append("rule 4: transform/pod does not compare what the app says with the pod that was found, and no more")
     unsure = copy.deepcopy(processors.get("filter/unsure") or {})
     conditions = (unsure.get("metrics") or {}).get("datapoint") or []
@@ -232,9 +279,13 @@ def connector_problems(config):
     if set(connector) != {"error_mode", "datapoints"} or connector["error_mode"] != "silent":
         return [f"rule 5: {CONNECTOR} makes metrics of more than data points, or says so in the log for each"]
 
+    collector = collector_in(config)
+    sender = ["sender.k8s.namespace.name", f"sender.{collector[1]}"] if collector else []
+
     def made(name, unit, source, labels, what):
         return {"name": name, "unit": unit,
-                "include_resource_attributes": [{"key": key} for key in [*OF_THE_POD, "qloudpulse.environment", *CLAIMED]],
+                "include_resource_attributes": [{"key": key} for key in [
+                    *OF_THE_POD, "qloudpulse.environment", *CLAIMED, *sender]],
                 "attributes": [{"key": f"is.{source}"}, *({"key": label} for label in labels)], **what}
     total = {"keys_expression": 'Split(Concat(["temporality", String(metric.aggregation_temporality)], "."), " ")',
              "default_value": "1"}
@@ -277,18 +328,59 @@ def sent_problems(config):
         found.append(f"rule 6: delta_to_cumulative keeps what it gets without end: {totals}")
     if set(processors.get("interval") or {}) != {"interval"}:
         found.append(f"rule 6: interval lets samples pass as they come: {processors.get('interval')}")
-    if set(processors) != {*RECEIVED, *SENT}:
-        found.append(f"rule 6: there are processors in no pipeline: {sorted(set(processors) - {*RECEIVED, *SENT})}")
+    used = {*RECEIVED, *SENT, *(OF_THE_COLLECTOR if collector_in(config) else [])}
+    if set(processors) != used:
+        found.append(f"rule 6: there are processors in no pipeline: {sorted(set(processors) ^ used)}")
     telemetry = config["service"].get("telemetry") or {}
     if telemetry != {"logs": {"level": "info"}, "metrics": {"level": "none"}}:
         found.append(f"rule 6: the receiver says more of itself than its log at level info: {telemetry}")
     return found
 
 
+def collector_problems(config):
+    collector = collector_in(config)
+    if not collector:
+        return [f"rule 8: no collector is named, and the config has {word}" for word in
+                ("otlp/collector", "metrics/collector", str(COLLECTOR_PORT), "sender") if word in json.dumps(config)]
+    namespace, attribute, _ = collector
+    processors = config["processors"]
+    found = port_problems("rule 8", config["receivers"].get("otlp/collector"), COLLECTOR_PORT)
+    if config["service"]["pipelines"].get("metrics/collector") != {
+            "receivers": ["otlp/collector"], "processors": PASSED_ON, "exporters": [CONNECTOR]}:
+        found.append("rule 8: metrics/collector is not from otlp/collector to the connector, in the steps of PASSED_ON: "
+                     f"{config['service']['pipelines'].get('metrics/collector')}")
+    direct = processors.get("redaction/listed_attributes") or {}
+    if processors.get("redaction/collector_attributes") != {
+            "allow_all_keys": False, "allowed_keys": [*LABELS, "k8s.pod.uid"],
+            "allowed_values": [*(direct.get("allowed_values") or []), UID], "blocked_values": EVERYTHING,
+            "redact_all_types": True, "summary": "silent"}:
+        found.append("rule 8: more is kept of what the collector passes on than the three attributes and a uid: "
+                     f"{processors.get('redaction/collector_attributes')}")
+    alike = {"auth_type": "serviceAccount", "passthrough": False, "wait_for_metadata": True, "wait_for_metadata_timeout": "60s"}
+    if processors.get("k8s_attributes/sender") != {
+            **alike, "filter": {"namespace": namespace}, "pod_association": [{"sources": [{"from": "connection"}]}],
+            "extract": {"metadata": ["k8s.namespace.name", attribute]}}:
+        found.append("rule 8: the pod that sends is not found by the connection's address, in the named namespace alone: "
+                     f"{processors.get('k8s_attributes/sender')}")
+    moved = [one for key in ("k8s.namespace.name", attribute) for one in (
+        {"action": "insert", "key": f"sender.{key}", "from_attribute": key}, {"action": "delete", "key": key})]
+    if processors.get("resource/sender") != {"attributes": [*moved, {"action": "delete", "key": "k8s.pod.ip"}]}:
+        found.append("rule 8: the sender's names stay where the other pod's go")
+    if processors.get("k8s_attributes/named") != {
+            **alike, "pod_association": [{"sources": [{"from": "resource_attribute", "name": "k8s.pod.uid"}]}],
+            "extract": (processors.get("k8s_attributes") or {}).get("extract")}:
+        found.append("rule 8: the pod the figures are of is not found by its uid alone, or is called something else than "
+                     f"on port {PORT}: {processors.get('k8s_attributes/named')}")
+    return found
+
+
 def apart_problems(objects):
     found = []
+    collector = collector_in(config_in(objects, f"{OTLP}-config"))
+    ports = [PORT, COLLECTOR_PORT] if collector else [PORT]
     agent = config_in(objects, f"{AGENT}-config") or {}
-    if any(name.split("/")[0] == "otlp" for name in agent.get("receivers") or {}) or str(PORT) in json.dumps(agent):
+    if any(name.split("/")[0] == "otlp" for name in agent.get("receivers") or {}) or any(
+            str(port) in json.dumps(agent) for port in (PORT, COLLECTOR_PORT)):
         found.append("rule 7: the agent's own config takes data in")
     service, pod, own = (named(objects, "Service", OTLP), named(objects, "Deployment", OTLP),
                          named(objects, "Deployment", AGENT))
@@ -296,8 +388,8 @@ def apart_problems(objects):
         return [*found, "rule 7: there is not one Service and one Deployment of the receiver beside the agent's"]
     labels = pod["spec"]["template"]["metadata"]["labels"]
     others = own["spec"]["template"]["metadata"]["labels"]
-    if service["spec"].get("type") != "ClusterIP" or [one["port"] for one in service["spec"]["ports"]] != [PORT]:
-        found.append(f"rule 7: the Service is not on {PORT}, inside the cluster alone: {service['spec']}")
+    if service["spec"].get("type") != "ClusterIP" or [one["port"] for one in service["spec"]["ports"]] != ports:
+        found.append(f"rule 7: the Service is not on {ports}, inside the cluster alone: {service['spec']}")
 
     def leads(selector, to):
         return selector.items() <= to.items()
@@ -312,6 +404,8 @@ def apart_problems(objects):
         found.append("rule 7: the receiver is not one pod of one container on a network of its own")
     if not {"cpu", "memory"} <= set((spec["containers"][0].get("resources") or {}).get("limits") or {}):
         found.append("rule 7: the receiver's pod has no limit on its CPU or its memory")
+    if [one["containerPort"] for one in spec["containers"][0]["ports"]] != [*ports, 13133]:
+        found.append(f"rule 7: the receiver's pod has other ports than {ports} and the one of its health")
     if any(one.get("containerPort") == PORT for container in own["spec"]["template"]["spec"]["containers"]
            for one in container.get("ports") or []):
         found.append(f"rule 7: the agent's own pod has the port {PORT}")
@@ -326,6 +420,9 @@ def apart_problems(objects):
     if named(objects, "NetworkPolicy", AGENT):
         policy = named(objects, "NetworkPolicy", OTLP)
         want = [{"from": [{"namespaceSelector": {}}], "ports": [{"protocol": "TCP", "port": PORT}]}]
+        if collector:
+            want.append({"from": [{"namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": collector[0]}}}],
+                         "ports": [{"protocol": "TCP", "port": COLLECTOR_PORT}]})
         if not policy or policy["spec"].get("ingress") != want or not leads(
                 policy["spec"]["podSelector"]["matchLabels"], labels) or not policy["spec"].get("egress"):
             found.append("rule 7: the receiver's NetworkPolicy does not let in the cluster's pods, on the one port alone")
@@ -415,6 +512,7 @@ def broken(objects):
     yield broke("rule 2: a request without end", lambda _, config: config["receivers"]["otlp"]["protocols"]["http"].pop(
         "read_timeout"))
     yield configured("rule 2: every way to pack", *http, "compression_algorithms", value=["", "gzip", "zstd", "snappy"])
+    yield configured("rule 2: another port", *http, "endpoint", value="0.0.0.0:4318")
     yield configured("rule 3: one attribute more", *listed, "allowed_keys", value=lambda old: [*old, "process.command_args"])
     yield configured("rule 3: every attribute", *listed, "allow_all_keys", value=True)
     yield configured("rule 3: any value", *listed, "allowed_values", value=lambda old: [*old, ".*"])
@@ -495,6 +593,52 @@ def broken(objects):
     yield object_("rule 7: a way into the agent's pod", "NetworkPolicy", AGENT, lambda one: one["spec"].__setitem__(
         "ingress", [{}]))
     yield broke("rule 7: no NetworkPolicy of its own", lambda changed, _: changed.remove(named(changed, "NetworkPolicy", OTLP)))
+    if not collector_in(config_in(objects, f"{OTLP}-config")):
+        yield broke("rule 8: a second way in, and no collector named", lambda _, config: config["receivers"].__setitem__(
+            "otlp/collector", config["receivers"]["otlp"]))
+        yield object_("rule 7: the collector's port, and no collector named", "Service", OTLP, lambda one: one["spec"][
+            "ports"].append({"port": COLLECTOR_PORT}))
+        return
+    passed = ("service", "pipelines", "metrics/collector")
+    kept, sender, subject = (("processors", name) for name in (
+        "redaction/collector_attributes", "k8s_attributes/sender", "k8s_attributes/named"))
+    http = ("receivers", "otlp/collector", "protocols", "http")
+    statements = ("processors", "transform/pod", "metric_statements", 1, "statements")
+    yield configured("rule 8: the sender compared before the connector", *passed, "processors", value=lambda old: [
+        *old, "transform/pod"])
+    yield configured("rule 8: the pod before the sender", *passed, "processors", value=lambda old: [
+        *old[:3], "k8s_attributes/named", "k8s_attributes/sender", "resource/sender", old[-1]])
+    yield configured("rule 8: the attributes after the pods", *passed, "processors", value=lambda old: [
+        *old[:2], *old[3:], old[2]])
+    yield configured("rule 8: the sender is not asked for", *passed, "processors", value=lambda old: [
+        one for one in old if one != "k8s_attributes/sender"])
+    yield configured("rule 8: the direct port goes the collector's way", *passed, "receivers", value=["otlp/collector", "otlp"])
+    yield configured("rule 8: past the connector", *passed, "exporters", value=[remote])
+    yield configured("rule 8: no limit on a request", *http, "max_request_body_size", value=0)
+    yield configured("rule 8: a pod's name of the metrics' own", *kept, "allowed_keys", value=lambda old: [*old, "k8s.pod.name"])
+    yield configured("rule 8: a sender of the metrics' own", *kept, "allowed_keys", value=lambda old: [
+        *old, "sender.k8s.namespace.name"])
+    yield configured("rule 8: any text for a uid", *kept, "allowed_values", value=lambda old: [*old[:-1], ".*"])
+    yield configured("rule 8: a uid that is not looked at", *kept, "ignored_keys", value=["k8s.pod.uid"])
+    yield configured("rule 8: the sender the metrics name", *sender, "pod_association", value=lambda old: [
+        *old, {"sources": [{"from": "resource_attribute", "name": "k8s.pod.uid"}]}])
+    yield configured("rule 8: a sender of any namespace", *sender, "filter", value={})
+    yield configured("rule 8: the sender's names stay", "processors", "resource/sender", "attributes", value=lambda old: [
+        one for one in old if one["action"] != "delete"])
+    yield configured("rule 8: the pod that sends, for the pod it is about", *subject, "pod_association", value=lambda old: [
+        *old, {"sources": [{"from": "connection"}]}])
+    yield configured("rule 8: the pod by its name", *subject, "pod_association", value=[
+        {"sources": [{"from": "resource_attribute", "name": "k8s.pod.name"}]}])
+    yield configured("rule 8: before the pods are known", *subject, "wait_for_metadata", value=False)
+    yield configured("rule 4: a pod that is not there", *statements, value=lambda old: [
+        one.replace(' and attributes["k8s.pod.name"] != nil', "") for one in old])
+    yield configured("rule 4: any workload of the namespace", *statements, value=lambda old: [
+        re.sub(r' and attributes\["sender\.k8s\.[a-z]+\.name"\] == "[^"]*"', "", one) for one in old])
+    yield configured("rule 5: the sender does not reach the statement", *made, 0, "include_resource_attributes",
+                     value=lambda old: old[:-1])
+    yield object_("rule 7: the collector's port from every namespace", "NetworkPolicy", OTLP, lambda one: one["spec"][
+        "ingress"][1].__setitem__("from", [{"namespaceSelector": {}}]))
+    yield object_("rule 7: no port for the collector", "Service", OTLP, lambda one: one["spec"]["ports"].pop())
 
 
 def main(arguments):
