@@ -633,11 +633,13 @@ the day and whether it is done.
 - **It is not done when the cycle could read no account at all**, as without a network or with an expired sign-in. No
   query was started, so the next cycle tries again.
 - **A client that is killed in the middle** tries again as it starts, at most three times a day. Then the log says
-  `daily part given up until tomorrow`.
+  `daily part given up until tomorrow`. Most often it was killed for the memory it used, since reading the bill takes
+  the most: raise the limit ([in a pod](#memory-in-a-pod)), then read the day again as below.
 - **The first start** reads the daily part at once when `daily_hour` has passed, and waits for it when it has not. A day
   that ended without a daily part is not made up for before the next `daily_hour`.
 - **To read it again the same day**, such as after you changed a role, delete `output_dir/.last-daily`: the next cycle
-  that collects reads it, at the price of the query.
+  that collects reads it, at the price of the query. Or run `qloudpulse-collect collect --daily`, which reads it
+  whatever the file says, and then `qloudpulse-collect upload`, which packs and sends it. The file stays as it is.
 - **An hour that is collected again does not read it again**, since the day has had it, and the hour whose bundle
   holds it is not collected again at all: see [Every hour](#every-hour). An account that is read for the first time
   in the middle of a day gets its hourly reads at once, or from the next hour when the change falls in that hour. The
@@ -1118,6 +1120,8 @@ pod starts. Whoever may read the pod's log and port-forward to it in the namespa
 kubectl -n qloudpulse rollout restart deploy/qloudpulse-collect
 ```
 
+- **A pod that is killed while it reads the bill** has most likely run out of memory:
+  [Memory in a pod](#memory-in-a-pod).
 - **A Service or an Ingress**: start it with `--ui-bind 0.0.0.0:7781 --ui-allow-host collect.example.com` (one
   `--ui-allow-host` per name the browser will use, such as the Ingress host or `qloudpulse-collect.qloudpulse.svc`),
   with the chart as `--set 'extraArgs={--ui-bind,0.0.0.0:7781,--ui-allow-host,collect.example.com}'`. The chart's
@@ -1135,6 +1139,48 @@ kubectl -n qloudpulse create configmap qloudpulse-collect --from-file=qloudpulse
 - **Removing it.** `helm uninstall qloudpulse-collect --namespace qloudpulse` leaves the volume, and with it any
   bundle not yet delivered; delete the claim `qloudpulse-collect` once you are done with them. `kubectl delete -f` on
   the plain YAML deletes the volume with the rest.
+
+#### Memory in a pod
+
+The cycle that reads the day's bill takes the most memory, and how much follows from the number of rows of the bill
+query, which the log has as `bill read rows=…`. This is the most the process took, measured with made-up bills of about
+700 bytes a row in one account and one region:
+
+| Rows | Client 0.6.1 and earlier | Later clients |
+|---|---|---|
+| 100,000 | about 2 GiB | 144 MiB |
+| 500,000 | about 9.5 GiB | 511 MiB |
+| 1,000,000 | about 19 GiB | 1,045 MiB |
+
+The figures are from macOS, and those of the earlier clients are what they held on the heap. A bill with long resource
+names or many `scope_tag_keys` takes more a row, and so do many accounts and regions. Opening that day's bundle in the
+UI took 726 MiB at 500,000 rows, on top of what a cycle holds at that moment.
+
+The chart and the plain YAML set a limit of 2Gi. Kubernetes kills a pod that goes over it, without a line in the log:
+the last one is most often `reading the bill`. `OOMKilled` under `Last State` says that it was the memory:
+
+```bash
+kubectl -n qloudpulse describe pod -l app.kubernetes.io/instance=qloudpulse-collect
+```
+
+To raise the limit, add `--set resources.limits.memory=4Gi` to the `helm upgrade` you install with, or change
+`resources.limits.memory` in the plain YAML and apply it again. The pod restarts with it.
+
+After three such ends the client leaves the bill until the next day, also with a higher limit: the log says
+`daily part given up until tomorrow`. To have that day's bill anyway, at the price of one more query, run these two in
+the pod, which has no shell to delete `.last-daily` with. They are for delivery to qloudpulse, once the hour's own
+bundle has been delivered:
+
+```bash
+kubectl -n qloudpulse exec deploy/qloudpulse-collect -- qloudpulse-collect collect --daily
+```
+
+```bash
+kubectl -n qloudpulse exec deploy/qloudpulse-collect -- qloudpulse-collect upload
+```
+
+A large bill takes room on the volume too. Until it is packed, the raw snapshot is there: 401 MB at 500,000 rows, where
+the volume has 1Gi unless you set `persistence.size`.
 
 ## Delivery
 
