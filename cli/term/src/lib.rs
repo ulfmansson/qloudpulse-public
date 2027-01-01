@@ -5,6 +5,7 @@ pub mod costs;
 pub mod demo;
 pub mod format;
 pub mod model;
+pub mod reports;
 pub mod screens;
 pub mod source;
 pub mod text;

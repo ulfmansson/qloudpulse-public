@@ -956,7 +956,8 @@
       "collector": "aws-infra-collect",
       "service": "wafv2",
       "name": "GetWebACLForResource",
-      "iam_action": "wafv2:GetWebACLForResource"
+      "iam_action": "wafv2:GetWebACLForResource",
+      "also_iam_actions": ["wafv2:GetWebACL"]
     },
     {
       "collector": "aws-infra-collect",
@@ -1118,7 +1119,7 @@
       "collector": "aws-infra-collect",
       "service": "cloudcontrol",
       "name": "ListResources",
-      "iam_action": "cloudcontrol:ListResources",
+      "iam_action": "cloudformation:ListResources",
       "paging": {
         "input_token": "NextToken",
         "output_token": "NextToken"
@@ -1128,7 +1129,7 @@
       "collector": "aws-infra-collect",
       "service": "cloudcontrol",
       "name": "GetResource",
-      "iam_action": "cloudcontrol:GetResource"
+      "iam_action": "cloudformation:GetResource"
     }
   ]
 }
