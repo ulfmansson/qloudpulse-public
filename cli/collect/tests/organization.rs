@@ -299,7 +299,7 @@ fn reads_the_hub_and_each_member_through_its_role_and_counts_the_one_without() {
 
     // Packed: the listing goes with the bundle, without email addresses, names kept beside kept IDs.
     let pseudonyms = Pseudonymizer::new(vec![3; 32], false);
-    let path = bundle::pack(&client.config, text.as_bytes(), &pseudonyms, &snapshot, false).unwrap();
+    let path = bundle::pack(&client.config, text.as_bytes(), &pseudonyms, snapshot.clone(), false).unwrap();
     let opened = bundle::open(&path).unwrap();
     assert!(
         opened
@@ -359,7 +359,7 @@ fn pseudonymized_ids_drop_the_names_and_hide_the_listing() {
         let dir = tempfile::tempdir().unwrap();
         let (client, text) = client(dir.path(), "pseudonymize", scenario, Arc::default());
         let snapshot: Snapshot = client.collect("2026-12-11T07:05:00Z".parse().unwrap()).unwrap();
-        let path = bundle::pack(&client.config, text.as_bytes(), &pseudonyms, &snapshot, false).unwrap();
+        let path = bundle::pack(&client.config, text.as_bytes(), &pseudonyms, snapshot.clone(), false).unwrap();
         bundle::open(&path).unwrap()
     };
 
@@ -439,7 +439,7 @@ fn a_member_role_is_assumed_by_the_runner_in_every_account_and_the_hub_only_list
     assert!(!snapshot.records.iter().any(|r| r.account == OTHER));
 
     let pseudonyms = Pseudonymizer::new(vec![3; 32], false);
-    let path = bundle::pack(&client.config, text.as_bytes(), &pseudonyms, &snapshot, false).unwrap();
+    let path = bundle::pack(&client.config, text.as_bytes(), &pseudonyms, snapshot.clone(), false).unwrap();
     let opened = bundle::open(&path).unwrap();
     assert_eq!(opened.manifest.organization.as_ref(), Some(org));
 }

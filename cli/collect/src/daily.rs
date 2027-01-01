@@ -52,6 +52,33 @@ fn utc_day(now: Timestamp) -> String {
     now.to_zoned_datetime(jiff::tz::TimeZone::UTC).date().to_string()
 }
 
+/// Reading the bill is what takes the most memory, and a process killed for that gets no chance to say so.
+const GIVEN_UP: &str = "daily part given up until tomorrow: the client was stopped in the middle of it each time, \
+                        most likely killed for the memory it used";
+
+/// What goes with [`GIVEN_UP`]: how to see that it was the memory, what to change, and how to have the day's all the
+/// same. A pod's image has no shell to delete the file with, so there it is the two commands.
+fn given_up(config: &Config, mark: &Mark) -> [(&'static str, String); 4] {
+    let file = path(config);
+    [
+        ("day", mark.day.clone()),
+        ("tries", mark.tries.to_string()),
+        (
+            "what_to_do",
+            "raise the memory limit; in Kubernetes `kubectl describe pod` shows OOMKilled, and the limit is \
+             resources.limits.memory"
+                .to_string(),
+        ),
+        (
+            "to_read_it_today",
+            format!(
+                "after that, delete {}, or run `qloudpulse-collect collect --daily` and then `qloudpulse-collect upload`",
+                file.display()
+            ),
+        ),
+    ]
+}
+
 /// Whether any cycle has started a daily part with this `output_dir`.
 pub fn known(config: &Config) -> bool {
     path(config).exists()
@@ -65,10 +92,7 @@ pub fn due(config: &Config, now: Timestamp) -> bool {
     match load(config).filter(|m| m.day == utc_day(now)) {
         Some(m) if m.read => false,
         Some(m) if m.tries >= TRIES => {
-            log::warn(
-                "daily part given up until tomorrow: the client ended in the middle of it each time",
-                &[("day", m.day), ("tries", m.tries.to_string())],
-            );
+            log::warn(GIVEN_UP, &given_up(config, &m));
             false
         }
         _ => true,
@@ -197,6 +221,20 @@ mod tests {
             let _ = start(&config, now).unwrap();
         }
         assert!(!due(&config, now), "given up for the day");
+        let said = given_up(&config, &load(&config).unwrap())
+            .map(|(k, v)| format!("{k}={v}"))
+            .join(" ");
+        assert!(GIVEN_UP.contains("memory"));
+        for part in [
+            "day=2026-12-17",
+            "tries=3",
+            "OOMKilled",
+            "resources.limits.memory",
+            "collect --daily",
+        ] {
+            assert!(said.contains(part), "{part}: {said}");
+        }
+        assert!(said.contains(&path(&config).display().to_string()), "{said}");
         let tomorrow = at("2026-12-18T00:05:00Z");
         assert!(due(&config, tomorrow));
         // A try that read nothing leaves the earlier day's mark.

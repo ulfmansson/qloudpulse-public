@@ -122,6 +122,8 @@ impl<'a> Redactor<'a> {
             if touched {
                 record.response.body = body.serialize();
             }
+            // A text that was written piece by piece can hold twice its length, and all of them are held together.
+            record.response.body.shrink_to_fit();
         }
         if !changed.is_empty() {
             for record in records.iter_mut() {

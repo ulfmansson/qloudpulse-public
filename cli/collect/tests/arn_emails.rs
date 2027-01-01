@@ -149,7 +149,7 @@ fn pack(dir: &std::path::Path, extra: &str) -> Result<Opened> {
     };
     client.config.check().unwrap();
     let snapshot = client.collect("2026-12-11T07:05:00Z".parse().unwrap()).unwrap();
-    bundle::open(&client.pack(&snapshot, false)?)
+    bundle::open(&client.pack(snapshot, false)?)
 }
 
 /// Answers from a bundle's recording, and notes what it does not hold.
@@ -186,7 +186,9 @@ fn the_bill_is_packed_without_addresses_and_its_tags_are_still_found() {
         .filter(|r| r.operation == "GetQueryResults")
         .map(|r| Body::parse(r.response.body.as_bytes()))
         .collect();
-    let rows = cur::bill_rows(&pages);
+    let mut rows = cur::BillRows::default();
+    pages.iter().for_each(|page| rows.page(page));
+    let rows = rows.into_rows();
     let pseudonyms = Pseudonymizer::new(vec![7; 32], false);
     let hidden: Vec<String> = resources()
         .iter()
@@ -195,7 +197,7 @@ fn the_bill_is_packed_without_addresses_and_its_tags_are_still_found() {
             None => id.clone(),
         })
         .collect();
-    let packed: Vec<&str> = rows.iter().map(|r| r.resource_id.as_str()).collect();
+    let packed: Vec<&str> = rows.iter().map(|r| &*r.resource_id).collect();
     assert_eq!(packed, hidden, "the rest of each ARN as it was");
     assert!(!hidden[..5].is_sorted(), "or the order below proves nothing");
 

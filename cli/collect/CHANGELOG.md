@@ -23,6 +23,12 @@ whose section has no date, or while Unreleased still has lines.
   of the company confirms it, the last cycle reads `waiting for approval` instead of `delivery pending`, and **Open the
   bundle on qloudpulse** opens the page where it is confirmed. Before, that address was only in the log. The link to
   Bundles for a first bundle not approved yet (`hold_first`) is now a button too, and both come first in the strip.
+- **A large bill takes about a twentieth of the memory.** The cycle that reads it kept every page of Athena's answer
+  parsed, twice. With 500,000 rows it held 9.5 GiB; it now holds 0.4 GiB, and takes about 1.1 MiB for every 1,000
+  rows. Packing no longer copies the records. The bundle is the same, byte for byte. The chart's and the plain YAML's
+  memory limit is now 2Gi (was 1Gi). [Memory in a pod](../../docs/collect.md#memory-in-a-pod).
+- **`daily part given up until tomorrow` says what to do**: the client was most likely killed for its memory, so raise
+  the limit, and how to read that day's bill all the same.
 
 ### Security
 
