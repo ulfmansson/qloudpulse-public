@@ -34,16 +34,21 @@ type Params = Query<HashMap<String, String>>;
 
 /// Binds `bind` and serves on a thread of its own. The address is checked before this returns, so a port in use is
 /// an error here, not a log line later.
-pub fn start(config_path: PathBuf, options: super::Options, run: Option<super::state::RunLog>) -> Result<Arc<Shared>> {
+pub fn start(
+    config_path: PathBuf,
+    mut options: super::Options,
+    run: Option<super::state::RunLog>,
+) -> Result<Arc<Shared>> {
     let bind = options.bind;
     let listener = std::net::TcpListener::bind(bind).with_context(|| format!("the UI cannot listen on {bind}"))?;
     listener.set_nonblocking(true)?;
-    let shared = Arc::new(Shared::new(
-        config_path,
-        listener.local_addr()?,
-        options.allow_hosts,
-        run,
-    ));
+    let chosen = options.take_token();
+    let mut shared = Shared::new(config_path, listener.local_addr()?, options.allow_hosts, run);
+    if let Some(token) = chosen {
+        shared.token = token;
+        shared.token_chosen = true;
+    }
+    let shared = Arc::new(shared);
     let app = router(shared.clone());
     std::thread::Builder::new().name("ui".into()).spawn(move || {
         let runtime = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
@@ -139,7 +144,7 @@ async fn guard(State(s): State<Arc<Shared>>, req: Request, next: Next) -> Respon
             .map(|(_, v)| v.into_owned())
     }) {
         if !same(&token, &s.token) {
-            return secure(unauthorized());
+            return secure(unauthorized(&s));
         }
         // The token leaves the address bar at once: it lives on as a cookie only this server reads.
         let mut resp = Redirect::to(&path).into_response();
@@ -160,7 +165,7 @@ async fn guard(State(s): State<Arc<Shared>>, req: Request, next: Next) -> Respon
         return secure(resp);
     }
     if !cookie(req.headers()).is_some_and(|c| same(&c, &s.token)) {
-        return secure(unauthorized());
+        return secure(unauthorized(&s));
     }
     if req.method() != Method::GET && req.method() != Method::HEAD {
         let origin = req.headers().get(header::ORIGIN).and_then(|o| o.to_str().ok());
@@ -193,16 +198,21 @@ fn cookie(headers: &HeaderMap) -> Option<String> {
         .map(|(_, v)| v.to_string())
 }
 
-fn unauthorized() -> Response {
-    (
-        StatusCode::UNAUTHORIZED,
-        Html(pages::message(
+fn unauthorized(s: &Shared) -> Response {
+    let (title, text) = if s.token_chosen {
+        (
+            "Open this UI with its token",
+            "This page needs the token the UI was started with (--ui-token or QLOUDPULSE_COLLECT_UI_TOKEN): add \
+             /?token=<the token> to this UI's address.",
+        )
+    } else {
+        (
             "Open the address the client printed",
             "This page needs the session token. qloudpulse-collect printed an address with it when the UI started: \
              open that one. The token changes every time the UI starts.",
-        )),
-    )
-        .into_response()
+        )
+    };
+    (StatusCode::UNAUTHORIZED, Html(pages::message(title, text))).into_response()
 }
 
 fn secure(mut resp: Response) -> Response {
@@ -441,6 +451,26 @@ mod tests {
         assert_eq!(r.headers()[header::X_FRAME_OPTIONS], "DENY");
         let r = call(app, get("/assets/app.css", "127.0.0.1:7781", None));
         assert_eq!(r.status(), StatusCode::OK, "assets need no session");
+    }
+
+    #[test]
+    fn a_chosen_token_opens_the_ui_and_is_never_printed() {
+        let mut s = Shared::new("c.toml".into(), "127.0.0.1:7781".parse().unwrap(), vec![], None);
+        assert!(
+            super::super::address(&s, "x").contains(&s.token),
+            "a new token is printed"
+        );
+        s.token = "chosen-".repeat(6);
+        s.token_chosen = true;
+        assert!(!super::super::address(&s, "x").contains(&s.token));
+        let s = Arc::new(s);
+        let app = router(s.clone());
+        let r = call(app.clone(), get("/runs", "127.0.0.1:7781", None));
+        assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
+        let page = body(r);
+        assert!(page.contains("--ui-token") && !page.contains(&s.token), "{page}");
+        let r = call(app, get(&format!("/runs?token={}", s.token), "127.0.0.1:7781", None));
+        assert_eq!(r.status(), StatusCode::SEE_OTHER);
     }
 
     fn body(r: Response) -> String {

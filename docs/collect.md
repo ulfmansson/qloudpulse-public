@@ -854,6 +854,11 @@ qloudpulse-collect run --ui
 
 - `ui` serves a web page on `127.0.0.1:7781` and prints its address with a session token. Open that address; the
   token is new each time. `run --ui` does the same next to the hourly loop, and shows each cycle as it happens.
+- **A token of your own**, which stays the same when the UI restarts: set `QLOUDPULSE_COLLECT_UI_TOKEN`, or give
+  `--ui-token <token>` to `ui` or `run --ui` (the option wins). It takes 32 or more letters, digits, `-`, `.`, `_` and
+  `~`; `openssl rand -hex 32` makes one. Open `http://127.0.0.1:7781/?token=<the token>`: the client does not print a
+  token you chose. Prefer the variable, since other users of the machine can read an argument in the process list. To
+  shut out whoever has the token, start the UI with another.
 - **The status strip** under the header, on every page, says what the client is doing now: which account and region
   it is reading (x of y) and how many answers it has so far, then reading the bill, packing, delivering. While it
   waits, the strip shows how the last cycle went, with its bundle, and the next run in UTC and in your browser's
@@ -1102,6 +1107,24 @@ kubectl -n qloudpulse port-forward deploy/qloudpulse-collect 8080:7781
 
 Then open the printed address with your local port, `http://localhost:8080/?token=…`. The token is new each time the
 pod starts. Whoever may read the pod's log and port-forward to it in the namespace can open the UI.
+
+For a token that stays the same and is not in the log, keep [one of your own](#the-local-ui) in a Secret. It needs a
+client newer than 0.6.1:
+
+```bash
+kubectl -n qloudpulse create secret generic qloudpulse-collect-ui --from-literal=token="$(openssl rand -hex 32)"
+```
+
+and give it to the pod in your values file:
+
+```yaml
+extraEnv:
+  - name: QLOUDPULSE_COLLECT_UI_TOKEN
+    valueFrom:
+      secretKeyRef:
+        name: qloudpulse-collect-ui
+        key: token
+```
 
 - **Stopping.** SIGTERM, which Kubernetes sends when it deletes or replaces the pod, stops `run` at once while it waits
   for its next cycle. A cycle that is running finishes first, so its bundle is packed and delivered. The chart gives

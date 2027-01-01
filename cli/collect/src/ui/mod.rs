@@ -2,7 +2,7 @@
 //! `docs/offline-collection.md`.
 //!
 //! It exists so people can see what leaves before it leaves: what the client reads, what the rules do with it, every
-//! bundle it wrote and every run. It listens on 127.0.0.1 unless told otherwise, needs the token it prints, and
+//! bundle it wrote and every run. It listens on 127.0.0.1 unless told otherwise, needs its token, and
 //! renders every page on the server; the little script it has only refreshes the rules preview and the status
 //! strip. The raw sample is held in memory and never written to disk.
 
@@ -31,7 +31,7 @@ use std::sync::Arc;
 /// 127.0.0.1 and a fixed port, so a bookmark keeps working. Another address needs `--ui-bind`.
 pub const DEFAULT_BIND: &str = "127.0.0.1:7781";
 
-/// Starts the UI and prints its address with the session token.
+/// Starts the UI and prints its address: with the session token, unless whoever starts it chose the token.
 pub fn start(config_path: PathBuf, options: Options, run: Option<RunLog>) -> Result<Arc<Shared>> {
     let shared = server::start(config_path, options, run)?;
     let shown = if shared.bind.ip().is_unspecified() {
@@ -39,8 +39,7 @@ pub fn start(config_path: PathBuf, options: Options, run: Option<RunLog>) -> Res
     } else {
         shared.bind.to_string()
     };
-    println!("qloudpulse-collect UI: http://{shown}/?token={}", shared.token);
-    println!("The token is new each time the UI starts; keep it to yourself.");
+    println!("{}", address(&shared, &shown));
     if !shared.bind.ip().is_loopback() {
         println!(
             "Listening on {}: other machines can reach this UI. They still need the token.",
@@ -61,6 +60,22 @@ pub fn start(config_path: PathBuf, options: Options, run: Option<RunLog>) -> Res
         );
     }
     Ok(shared)
+}
+
+/// What is printed about opening the UI at `shown`. A chosen token is not in it ([`Shared::token_chosen`]).
+fn address(shared: &Shared, shown: &str) -> String {
+    if shared.token_chosen {
+        format!(
+            "qloudpulse-collect UI: http://{shown}/\n\
+             Open it with the token you started it with: add ?token=<the token> to that address."
+        )
+    } else {
+        format!(
+            "qloudpulse-collect UI: http://{shown}/?token={}\n\
+             The token is new each time the UI starts; keep it to yourself.",
+            shared.token
+        )
+    }
 }
 
 /// `qloudpulse-collect ui`: the UI alone, until [`crate::stop::STOP`] is asked. `newer`, when given, says whether a

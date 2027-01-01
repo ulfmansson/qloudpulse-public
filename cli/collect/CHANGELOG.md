@@ -10,6 +10,13 @@ whose section has no date, or while Unreleased still has lines.
 
 ## [Unreleased]
 
+### Added
+
+- **A UI token of your own**: `--ui-token <token>` for `ui` and `run --ui`, or `QLOUDPULSE_COLLECT_UI_TOKEN`, which
+  keeps the token out of the process list. The UI then opens with the same token after every restart. It takes 32 or
+  more letters, digits, `-`, `.`, `_` and `~`, and is not printed. Without one, the UI makes and prints a new token at
+  each start, as before.
+
 ## [0.6.1] - 2026-12-31
 
 - **Coming from 0.5.1 or earlier, try your config with this version before you update a collector that runs
