@@ -58,6 +58,12 @@ pub struct AllocationStatement {
     /// One per value with direct cost or a share, the largest total first.
     #[serde(rename = "lines")]
     pub lines: Vec<models::AllocationStatementLinesInner>,
+    /// Only with `cloud`. The clouds with cost in the month; for a partial key, those its values have cost of their own on. Their `untagged` adds up to the statement's.
+    #[serde(rename = "clouds", skip_serializing_if = "Option::is_none")]
+    pub clouds: Option<Vec<models::AllocationStatementCloudsInner>>,
+    /// Only with `cloud`. Clouds with cost in the month that is in no figure, since their bill gives no amount for it in `currency`. Empty for a partial key.
+    #[serde(rename = "notCounted", skip_serializing_if = "Option::is_none")]
+    pub not_counted: Option<Vec<models::AllocationStatementNotCountedInner>>,
 }
 
 impl AllocationStatement {
@@ -78,6 +84,8 @@ impl AllocationStatement {
             shared: None,
             shared_costs,
             lines,
+            clouds: None,
+            not_counted: None,
         }
     }
 }

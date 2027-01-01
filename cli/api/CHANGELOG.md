@@ -5,6 +5,12 @@ and versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- `--cloud` for `allocation statement` and `allocation daily`, as the API now takes it: `all` for every cloud's cost,
+  or one cloud's key, such as `azure`. Without it, AWS's alone, as before. The API does not read other clouds' cost
+  here yet: until it does, `all` gives AWS's figures and another cloud's key no cost.
+
 ### Changed
 
 - With no token set, the error names the page where an admin makes an event source's token as qloudpulse does now:

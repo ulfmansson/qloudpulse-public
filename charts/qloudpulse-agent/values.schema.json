@@ -97,6 +97,16 @@
         "enabled": {
           "type": "boolean",
           "description": "Takes in five metrics that Java apps send over OTLP about their own memory and garbage collection, in a pod of its own with a Service on port 4318. Everything else an app sends is dropped. Off unless you turn it on."
+        },
+        "collector": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "One OpenTelemetry Collector that may pass on the metrics of other pods, on port 4319. All three or none.",
+          "properties": {
+            "namespace": { "type": "string", "pattern": "^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)?$" },
+            "kind": { "type": "string", "enum": ["", "Deployment", "DaemonSet", "StatefulSet"] },
+            "name": { "type": "string", "pattern": "^([a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?)?$" }
+          }
         }
       }
     },

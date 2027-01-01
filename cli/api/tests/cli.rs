@@ -259,6 +259,7 @@ async fn costs_and_allocation_send_their_flags() {
         .and(path("/v1/allocation"))
         .and(query_param("key", "Team"))
         .and(query_param("month", "2026-11"))
+        .and(query_param("cloud", "all"))
         .respond_with(json_ok(r#"{"lines":[]}"#))
         .expect(1)
         .mount(&server)
@@ -268,6 +269,7 @@ async fn costs_and_allocation_send_their_flags() {
         .and(query_param("value", "(untagged)"))
         .and(query_param("from", "2026-11-01"))
         .and(query_param("to", "2026-11-08"))
+        .and(query_param("cloud", "azure"))
         .respond_with(json_ok(r#"{"days":[]}"#))
         .expect(1)
         .mount(&server)
@@ -286,7 +288,16 @@ async fn costs_and_allocation_send_their_flags() {
             "--grain",
             "month",
         ][..],
-        &["allocation", "statement", "--key", "Team", "--month", "2026-11"][..],
+        &[
+            "allocation",
+            "statement",
+            "--key",
+            "Team",
+            "--month",
+            "2026-11",
+            "--cloud",
+            "all",
+        ][..],
         &[
             "allocation",
             "daily",
@@ -296,6 +307,8 @@ async fn costs_and_allocation_send_their_flags() {
             "2026-11-01",
             "--to",
             "2026-11-08",
+            "--cloud",
+            "azure",
         ][..],
     ] {
         let out = Run::new(&server).args(args).await;

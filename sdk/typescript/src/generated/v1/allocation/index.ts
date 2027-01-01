@@ -17,7 +17,7 @@ export interface AllocationRequestBuilder extends BaseRequestBuilder<AllocationR
      */
     get daily(): DailyRequestBuilder;
     /**
-     * The month's showback statement for one of your tag keys (docs/adr/0113): each value's direct cost, its share of each shared cost and its total, and what was left untagged, the same figures as the Allocation page to the cent. `state` says where the month's bill stands (docs/adr/0120): `open` for this month, `preliminary` until AWS has finalized every day of it, then `closed`. This month's figures run to its end on the run rate (`projected`), so they change until it ends. Amounts are decimal strings, never rounded, in `currency`.
+     * The month's showback statement for one of your tag keys (docs/adr/0113): each value's direct cost, its share of each shared cost and its total, and what was left untagged. Without `cloud` the figures are AWS's alone. With `cloud=all` they are the same as the Allocation page's, to the cent. In work: cost from clouds other than AWS is not read here yet. Until it is, `cloud=all` gives AWS's figures alone. `state` says where the month's bill stands (docs/adr/0120): `open` for this month, `preliminary` until AWS has finalized every day of it, then `closed`. This month's figures run to its end on the run rate (`projected`), so they change until it ends. Amounts are decimal strings, never rounded, in `currency`. With `cloud` they are every cloud's or one cloud's: `clouds` then says whose cost it is, each with the state of its own bill, and `state` is `closed` once all of those bills are final. Azure bills and uploaded bills do not say yet that they are final. Each cloud's part of a shared cost is split on its own, so one cloud's cost never changes how another cloud's part is split. Days a cloud's bill does not hold yet are estimated at the average of its last 7 days. Other clouds' cost includes tax; AWS's does not.
      * @param requestConfiguration Configuration for the request such as headers, query parameters, and middleware options.
      * @returns {Promise<AllocationStatement>}
      * @throws {Problem} error when the service returns a 400 status code
@@ -29,16 +29,20 @@ export interface AllocationRequestBuilder extends BaseRequestBuilder<AllocationR
      */
      get(requestConfiguration?: RequestConfiguration<AllocationRequestBuilderGetQueryParameters> | undefined) : Promise<AllocationStatement | undefined>;
     /**
-     * The month's showback statement for one of your tag keys (docs/adr/0113): each value's direct cost, its share of each shared cost and its total, and what was left untagged, the same figures as the Allocation page to the cent. `state` says where the month's bill stands (docs/adr/0120): `open` for this month, `preliminary` until AWS has finalized every day of it, then `closed`. This month's figures run to its end on the run rate (`projected`), so they change until it ends. Amounts are decimal strings, never rounded, in `currency`.
+     * The month's showback statement for one of your tag keys (docs/adr/0113): each value's direct cost, its share of each shared cost and its total, and what was left untagged. Without `cloud` the figures are AWS's alone. With `cloud=all` they are the same as the Allocation page's, to the cent. In work: cost from clouds other than AWS is not read here yet. Until it is, `cloud=all` gives AWS's figures alone. `state` says where the month's bill stands (docs/adr/0120): `open` for this month, `preliminary` until AWS has finalized every day of it, then `closed`. This month's figures run to its end on the run rate (`projected`), so they change until it ends. Amounts are decimal strings, never rounded, in `currency`. With `cloud` they are every cloud's or one cloud's: `clouds` then says whose cost it is, each with the state of its own bill, and `state` is `closed` once all of those bills are final. Azure bills and uploaded bills do not say yet that they are final. Each cloud's part of a shared cost is split on its own, so one cloud's cost never changes how another cloud's part is split. Days a cloud's bill does not hold yet are estimated at the average of its last 7 days. Other clouds' cost includes tax; AWS's does not.
      * @param requestConfiguration Configuration for the request such as headers, query parameters, and middleware options.
      * @returns {RequestInformation}
      */
      toGetRequestInformation(requestConfiguration?: RequestConfiguration<AllocationRequestBuilderGetQueryParameters> | undefined) : RequestInformation;
 }
 /**
- * The month's showback statement for one of your tag keys (docs/adr/0113): each value's direct cost, its share of each shared cost and its total, and what was left untagged, the same figures as the Allocation page to the cent. `state` says where the month's bill stands (docs/adr/0120): `open` for this month, `preliminary` until AWS has finalized every day of it, then `closed`. This month's figures run to its end on the run rate (`projected`), so they change until it ends. Amounts are decimal strings, never rounded, in `currency`.
+ * The month's showback statement for one of your tag keys (docs/adr/0113): each value's direct cost, its share of each shared cost and its total, and what was left untagged. Without `cloud` the figures are AWS's alone. With `cloud=all` they are the same as the Allocation page's, to the cent. In work: cost from clouds other than AWS is not read here yet. Until it is, `cloud=all` gives AWS's figures alone. `state` says where the month's bill stands (docs/adr/0120): `open` for this month, `preliminary` until AWS has finalized every day of it, then `closed`. This month's figures run to its end on the run rate (`projected`), so they change until it ends. Amounts are decimal strings, never rounded, in `currency`. With `cloud` they are every cloud's or one cloud's: `clouds` then says whose cost it is, each with the state of its own bill, and `state` is `closed` once all of those bills are final. Azure bills and uploaded bills do not say yet that they are final. Each cloud's part of a shared cost is split on its own, so one cloud's cost never changes how another cloud's part is split. Days a cloud's bill does not hold yet are estimated at the average of its last 7 days. Other clouds' cost includes tax; AWS's does not.
  */
 export interface AllocationRequestBuilderGetQueryParameters {
+    /**
+     * `all` for every cloud's cost, or one cloud's key, such as `azure`. Without it, AWS's alone, as before this parameter was added. A cloud from an uploaded bill that `/v1/connections` has no key for is counted in `all` only. In work: cost from clouds other than AWS is not read here yet. Until it is, `all` gives AWS's figures alone, and another cloud's key gives no cost.
+     */
+    cloud?: string;
     /**
      * A tag key from `keys`. Without it, `Team` when your bill has it, else the first key.
      */
@@ -51,7 +55,7 @@ export interface AllocationRequestBuilderGetQueryParameters {
 /**
  * Uri template for the request builder.
  */
-export const AllocationRequestBuilderUriTemplate = "{+baseurl}/v1/allocation{?key*,month*}";
+export const AllocationRequestBuilderUriTemplate = "{+baseurl}/v1/allocation{?cloud*,key*,month*}";
 /**
  * Metadata for all the navigation properties in the request builder.
  */

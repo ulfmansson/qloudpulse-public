@@ -233,6 +233,10 @@ pub enum Allocation {
         /// This month or one of the twelve before it, as 2026-11. Without it, this month.
         #[arg(long, value_name = "YYYY-MM")]
         month: Option<String>,
+        /// all for every cloud's cost, or one cloud's key, such as azure. Without it, AWS's alone. The API does not
+        /// read other clouds' cost here yet: until it does, all gives AWS's figures and another cloud's key no cost.
+        #[arg(long)]
+        cloud: Option<String>,
     },
     /// One tag value's days
     Daily {
@@ -248,6 +252,10 @@ pub enum Allocation {
         /// The day after the last, in UTC.
         #[arg(long, value_name = "DATE")]
         to: String,
+        /// all for every cloud's cost, or one cloud's key, such as azure. Without it, AWS's alone. The API does not
+        /// read other clouds' cost here yet: until it does, all gives AWS's figures and another cloud's key no cost.
+        #[arg(long)]
+        cloud: Option<String>,
     },
 }
 

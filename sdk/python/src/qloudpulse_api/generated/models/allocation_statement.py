@@ -5,7 +5,9 @@ from kiota_abstractions.serialization import AdditionalDataHolder, Parsable, Par
 from typing import Any, Optional, TYPE_CHECKING, Union
 
 if TYPE_CHECKING:
+    from .allocation_statement_clouds import AllocationStatement_clouds
     from .allocation_statement_lines import AllocationStatement_lines
+    from .allocation_statement_not_counted import AllocationStatement_notCounted
     from .allocation_statement_shared_costs import AllocationStatement_sharedCosts
 
 @dataclass
@@ -13,6 +15,8 @@ class AllocationStatement(AdditionalDataHolder, Parsable):
     # Stores additional data not described in the OpenAPI description found when deserializing. Can be used for serialization as well.
     additional_data: dict[str, Any] = field(default_factory=dict)
 
+    # Only with `cloud`. The clouds with cost in the month; for a partial key, those its values have cost of their own on. Their `untagged` adds up to the statement's.
+    clouds: Optional[list[AllocationStatement_clouds]] = None
     # What every amount is in, as ISO 4217.
     currency: Optional[str] = None
     # The tag key read: the one asked for, or the default. Null when your bill holds no tag key yet.
@@ -25,6 +29,8 @@ class AllocationStatement(AdditionalDataHolder, Parsable):
     month: Optional[str] = None
     # The months a statement can be read for, newest first.
     months: Optional[list[str]] = None
+    # Only with `cloud`. Clouds with cost in the month that is in no figure, since their bill gives no amount for it in `currency`. Empty for a partial key.
+    not_counted: Optional[list[AllocationStatement_notCounted]] = None
     # Whether the report holds any cost in the month.
     observed: Optional[bool] = None
     # Whether your key reads only its group's values. Then `tagged`, `untagged` and `shared` are null, and each shared cost has only its id and name.
@@ -60,19 +66,25 @@ class AllocationStatement(AdditionalDataHolder, Parsable):
         The deserialization information for the current model
         Returns: dict[str, Callable[[ParseNode], None]]
         """
+        from .allocation_statement_clouds import AllocationStatement_clouds
         from .allocation_statement_lines import AllocationStatement_lines
+        from .allocation_statement_not_counted import AllocationStatement_notCounted
         from .allocation_statement_shared_costs import AllocationStatement_sharedCosts
 
+        from .allocation_statement_clouds import AllocationStatement_clouds
         from .allocation_statement_lines import AllocationStatement_lines
+        from .allocation_statement_not_counted import AllocationStatement_notCounted
         from .allocation_statement_shared_costs import AllocationStatement_sharedCosts
 
         fields: dict[str, Callable[[Any], None]] = {
+            "clouds": lambda n : setattr(self, 'clouds', n.get_collection_of_object_values(AllocationStatement_clouds)),
             "currency": lambda n : setattr(self, 'currency', n.get_str_value()),
             "key": lambda n : setattr(self, 'key', n.get_str_value()),
             "keys": lambda n : setattr(self, 'keys', n.get_collection_of_primitive_values(str)),
             "lines": lambda n : setattr(self, 'lines', n.get_collection_of_object_values(AllocationStatement_lines)),
             "month": lambda n : setattr(self, 'month', n.get_str_value()),
             "months": lambda n : setattr(self, 'months', n.get_collection_of_primitive_values(str)),
+            "notCounted": lambda n : setattr(self, 'not_counted', n.get_collection_of_object_values(AllocationStatement_notCounted)),
             "observed": lambda n : setattr(self, 'observed', n.get_bool_value()),
             "partial": lambda n : setattr(self, 'partial', n.get_bool_value()),
             "projected": lambda n : setattr(self, 'projected', n.get_bool_value()),
@@ -93,12 +105,14 @@ class AllocationStatement(AdditionalDataHolder, Parsable):
         """
         if writer is None:
             raise TypeError("writer cannot be null.")
+        writer.write_collection_of_object_values("clouds", self.clouds)
         writer.write_str_value("currency", self.currency)
         writer.write_str_value("key", self.key)
         writer.write_collection_of_primitive_values("keys", self.keys)
         writer.write_collection_of_object_values("lines", self.lines)
         writer.write_str_value("month", self.month)
         writer.write_collection_of_primitive_values("months", self.months)
+        writer.write_collection_of_object_values("notCounted", self.not_counted)
         writer.write_bool_value("observed", self.observed)
         writer.write_bool_value("partial", self.partial)
         writer.write_bool_value("projected", self.projected)

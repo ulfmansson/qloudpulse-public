@@ -68,6 +68,10 @@ spec:
           ports:
             - name: otlp-http
               containerPort: 4318
+            {{- if include "qloudpulse-agent.otlp.collector" . }}
+            - name: otlp-collector
+              containerPort: 4319
+            {{- end }}
             - name: health
               containerPort: 13133
           startupProbe:
@@ -127,4 +131,12 @@ spec:
       targetPort: otlp-http
       protocol: TCP
       appProtocol: http
+    {{- if include "qloudpulse-agent.otlp.collector" . }}
+    # Where the collector that jvm.collector names sends. What any other pod sends here is dropped.
+    - name: otlp-collector
+      port: 4319
+      targetPort: otlp-collector
+      protocol: TCP
+      appProtocol: http
+    {{- end }}
 {{- end }}
