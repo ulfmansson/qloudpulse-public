@@ -579,7 +579,9 @@ Nothing is sent until an app is pointed at it.
 ### How an app sends
 
 The address is `http://qloudpulse-agent-otlp.qloudpulse:4318`, with your namespace in place of `qloudpulse` if it is
-another. It takes OTLP over HTTP alone, not gRPC, and metrics alone: traces and logs get a 404.
+another. It takes OTLP over HTTP alone, not gRPC, and metrics alone: traces and logs get a 404. **It is plain HTTP, without
+TLS**: [Who could read it on the way](#who-could-read-it-on-the-way) says what that means, and how to keep an app's command
+line out of it.
 
 **An app that already has OpenTelemetry's Java agent.** Point its metrics here, and leave its traces and logs where they
 go. It takes a restart, as every change of a pod's variables does:
@@ -706,6 +708,8 @@ What comes in on 4319 from any other pod is dropped, and so is what has no `k8s.
 is told that all went well, **so a wrong name in `jvm.collector` shows nowhere but in the figures that are missing**. A
 request may be 4 MiB unpacked, which a batch of 2,000 is far below.
 
+**Port 4319 is plain HTTP too**, without TLS: see [Who could read it on the way](#who-could-read-it-on-the-way).
+
 **You trust that Collector** with which pod a figure is of: it can send figures as any pod of the cluster. So can whoever
 may run a pod under its name in its namespace. The block above takes away the pod an app says it is and puts in the one
 that connects, so the apps themselves cannot. No one can send another metric, label or text that way, as on 4318.
@@ -785,6 +789,37 @@ env:
 
 We have tried a pod on the node's network and a proxy between, in a cluster. We have not tried it in a service mesh or with
 two address families: those rows are from what the Collector's source does.
+
+### Who could read it on the way
+
+Ports 4318 and 4319 are **plain HTTP inside your cluster**: what is sent to them is not encrypted, and the sender cannot
+check who answers. What the agent sends on to qloudpulse goes over **HTTPS**, as all the agent sends does.
+
+An ordinary pod does not see the traffic of others. These could read it, and change it: whoever has root on the node of the
+sender or of this pod, a pod on such a node's network that may capture traffic (`hostNetwork: true` with `NET_RAW`, or
+privileged), and whoever controls the network between the nodes. They would see all that is sent, before this pod drops
+anything:
+
+| Port | What is on the way |
+|---|---|
+| 4318 | Every metric the app sends, not the five alone, and everything it says of itself: its pod's or host's name, its service's name, what is in `OTEL_RESOURCE_ATTRIBUTES`, and **its command line, which can hold secrets** |
+| 4319 | The five metrics, which are figures of memory and garbage collection, the pod's uid, and what the app says of itself, such as its pod's or host's name. The block for your Collector takes the command line out first, and leaves the rest |
+
+What an app sends to your own Collector goes the way you set up, and is not changed by any of this.
+
+The Java agent, version 2, sends the command line unless told not to. It masks a `-D` setting with `password` or `secret` in
+its name, and nothing else: not a token, and not an argument of the program. To leave the command line out, set this in the
+app:
+
+```yaml
+env:
+  - name: OTEL_RESOURCE_DISABLED_KEYS
+    value: process.command_args,process.command_line
+```
+
+That is from the Java agent's documentation and source; we have not run it. If nothing may cross your network in clear, turn
+on encryption between nodes in your network plugin, where it has it, or leave `jvm.enabled` off. Encryption between nodes
+does not hide anything from root on the two nodes.
 
 ### What a pod that means harm could do
 
