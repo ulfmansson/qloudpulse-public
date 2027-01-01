@@ -110,6 +110,20 @@ lacks setup "mountPath: /etc/qloudpulse"
 lacks setup "name: QLOUDPULSE_TOKEN"
 # The code is in the Secret alone.
 [ "$(grep -c 'qpsc_check-Code_1' "$TMP/setup.yaml")" = 1 ] || fail "the setup code is somewhere other than its Secret"
+# What helm says after an install: where the UI's token is, which is not the log once it is one of the customer's own.
+notes() { # name, a line the notes have to hold, one they must not, then values. A client dry run asks no cluster
+  name=$1 said=$2 not=$3; shift 3
+  KUBECONFIG=/dev/null helm install qloudpulse-collect "$chart" --namespace qloudpulse --dry-run=client "$@" >"$TMP/install" ||
+    fail "the chart does not install: $name"
+  sed -n '/^NOTES:/,$p' "$TMP/install" >"$TMP/$name.notes"
+  grep -qF -- "$said" "$TMP/$name.notes" || fail "the notes of $name do not say \"$said\""
+  if grep -qF -- "$not" "$TMP/$name.notes"; then fail "the notes of $name say \"$not\""; fi
+  printf 'notes     %s\n' "$name"
+}
+notes new-ui-token "grep 'token='" "the token you set" --set 'extraEnv[0].name=AWS_REGION' --set 'extraEnv[0].value=eu-west-1'
+notes own-ui-token "the token you set" "grep 'token='" --set 'extraEnv[0].name=QLOUDPULSE_COLLECT_UI_TOKEN' \
+  --set 'extraEnv[0].valueFrom.secretKeyRef.name=ui' --set 'extraEnv[0].valueFrom.secretKeyRef.key=token'
+notes own-ui-token-argument "the token you set" "grep 'token='" --set 'extraArgs={--ui-token,example}'
 # Each refusal twice: by the schema, and by the template for a render that skips the schema.
 for skip in "" --skip-schema-validation; do
   # shellcheck disable=SC2086

@@ -88,7 +88,8 @@ spec:
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           {{- if .Values.ui.enabled }}
           # The hourly loop, and the UI on 127.0.0.1:7781 inside the pod: `kubectl port-forward` reaches it and
-          # nothing else does. It prints its address with a token, new each time the pod starts, to the log.
+          # nothing else does. It prints its address with a token, new each time the pod starts, to the log, unless
+          # QLOUDPULSE_COLLECT_UI_TOKEN gives it one of your own.
           {{- end }}
           args:
             - run

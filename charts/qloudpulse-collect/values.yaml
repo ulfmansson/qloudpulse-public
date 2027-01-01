@@ -114,7 +114,8 @@ podSecurityContext:
     type: RuntimeDefault
 
 # More environment variables for the client, as a container's `env` takes them: AWS_REGION, or HTTPS_PROXY and
-# NO_PROXY for a proxy.
+# NO_PROXY for a proxy. QLOUDPULSE_COLLECT_UI_TOKEN, from a Secret of yours, gives the UI a token that stays the same
+# and is not in the log (docs/collect.md, "In Kubernetes").
 extraEnv: []
 
 nodeSelector: {}
