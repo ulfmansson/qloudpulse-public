@@ -169,7 +169,7 @@ Without our database the client plans its own calls:
 ### Local UI
 
 - `qloudpulse-collect ui`, or `run --every 1h --ui`. Binds `127.0.0.1` by default. A random token is printed at
-  startup, the `Host` header is checked against DNS rebinding, a strict CSP is set, and every asset is embedded, so the
+  startup, or `--ui-token` / `QLOUDPULSE_COLLECT_UI_TOKEN` sets one, which is never printed; the `Host` header is checked against DNS rebinding, a strict CSP is set, and every asset is embedded, so the
   page talks to nothing but localhost. Another address needs an explicit `--ui-bind`, and the token is still required.
 - Server-rendered HTML (axum + askama) with a little plain JS, embedded with `include_str!`. No npm build.
 - Starts without a config, on the AWS setup, which writes one.

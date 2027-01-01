@@ -26,6 +26,13 @@ whose section has no date, or while Unreleased still has lines.
 - **`daily part given up until tomorrow` says what to do**: the client was most likely killed for its memory, so raise
   the limit, and how to read that day's bill all the same.
 
+### Added
+
+- **A UI token of your own**: `--ui-token <token>` for `ui` and `run --ui`, or `QLOUDPULSE_COLLECT_UI_TOKEN`, which
+  keeps the token out of the process list. The UI then opens with the same token after every restart. It takes 32 or
+  more letters, digits, `-`, `.`, `_` and `~`, and is not printed. Without one, the UI makes and prints a new token at
+  each start, as before.
+
 ### Security
 
 - `zbus` 5.19.3 (was 5.19.2), for RUSTSEC-2026-0752 (a service on D-Bus can lock up and answer no more calls). It comes
