@@ -26,6 +26,12 @@ whose section has no date, or while Unreleased still has lines.
 - **`daily part given up until tomorrow` says what to do**: the client was most likely killed for its memory, so raise
   the limit, and how to read that day's bill all the same.
 
+### Security
+
+- `zbus` 5.19.3 (was 5.19.2), for RUSTSEC-2026-0752 (a service on D-Bus can lock up and answer no more calls). It comes
+  in through `keyring`, for the Secret Service on Linux, where `login` stores the token. The client only calls that
+  service and offers none of its own, so the deadlock does not reach it. How a token is stored and read does not change.
+
 ## [0.6.1] - 2026-12-31
 
 - **Coming from 0.5.1 or earlier, try your config with this version before you update a collector that runs
