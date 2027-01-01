@@ -207,6 +207,30 @@ pub fn progress_page(endpoint: &str) -> Result<String> {
 /// How the answer starts when qloudpulse kept nothing of a bundle (409).
 pub const HAS_HOUR: &str = "qloudpulse already has this hour";
 
+/// qloudpulse has the bundle and an admin of the company must confirm it first (202). An error, since it is not
+/// delivered yet; a type of its own, so that the UI can link to where it is confirmed.
+#[derive(Debug)]
+pub struct WaitsForAdmin {
+    pub bundle: String,
+    /// The bundle's own page on qloudpulse, or [`progress_page`] when the answer names none that can be linked to.
+    pub page: String,
+}
+
+impl std::fmt::Display for WaitsForAdmin {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(f, "{} waits for an admin of the company to confirm it", self.bundle)?;
+        if !self.page.is_empty() {
+            write!(f, "; follow it at {}", self.page)?;
+        }
+        write!(
+            f,
+            "; until then it and the hours after it are not delivered, and they are sent again at the next cycle"
+        )
+    }
+}
+
+impl std::error::Error for WaitsForAdmin {}
+
 pub fn request(target: &QloudpulseTarget, token: &str, name: &str, bytes: &[u8]) -> Result<HttpRequest> {
     let endpoint = target.endpoint.trim_end_matches('/');
     send::check_endpoint(endpoint)?;
@@ -265,16 +289,18 @@ pub fn upload_with(
         // again at the next cycle, as are the hours after it, which qloudpulse refuses (403) until then.
         202 => {
             let answer = serde_json::from_str::<serde_json::Value>(&text).unwrap_or_default();
-            let status_url = answer["statusUrl"].as_str().unwrap_or_default();
-            Err(anyhow::anyhow!(
-                "{name} waits for an admin of the company to confirm it{}; until then it and the hours after it \
-                 are not delivered, and they are sent again at the next cycle",
-                if status_url.is_empty() {
-                    follow.clone()
-                } else {
-                    format!("; follow it at {status_url}")
-                }
-            ))
+            // It becomes a link in the UI, so only an address a browser may be sent to: https, or this machine.
+            let page = answer["statusUrl"]
+                .as_str()
+                .filter(|url| send::check_endpoint(url).is_ok())
+                .map(str::to_string)
+                .or_else(|| progress_page(&target.endpoint).ok())
+                .unwrap_or_default();
+            Err(WaitsForAdmin {
+                bundle: name.to_string(),
+                page,
+            }
+            .into())
         }
         401 => Err(anyhow::anyhow!(
             "qloudpulse refused the token (401): {}",
@@ -394,6 +420,19 @@ mod tests {
         let err = format!("{err:#}");
         assert!(err.contains("https://app.example.test/s/r1"), "{err}");
         assert!(err.contains("sent again"), "{err}");
+        // No page of its own, or one no link should open: where every upload is followed.
+        for answer in [r#"{"reference":"r1"}"#, r#"{"statusUrl":"javascript:alert(1)"}"#] {
+            let err = upload_with(
+                &Answer(202, answer, Mutex::new(vec![])),
+                &target(),
+                TOKEN,
+                "b.tgz",
+                b"x",
+            )
+            .unwrap_err();
+            let waits = err.downcast_ref::<WaitsForAdmin>().expect("still told apart");
+            assert_eq!(waits.page, progress_page(&target().endpoint).unwrap(), "{answer}");
+        }
         let refused = upload_with(&Answer(403, "", Mutex::new(vec![])), &target(), TOKEN, "b.tgz", b"x").unwrap_err();
         assert!(format!("{refused:#}").contains("waits for an admin"), "{refused:#}");
     }

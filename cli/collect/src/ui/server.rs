@@ -1176,12 +1176,26 @@ mod tests {
         let p = status();
         assert!(p.contains(r#"<b class="bad">first bundle not approved yet</b>"#), "{p}");
         assert!(p.contains(r#"<b class="bad">held for approval</b>"#), "{p}");
-        assert!(p.contains(r#"href="/bundles""#), "{p}");
+        assert!(p.contains(r#"<a class="btn go" href="/bundles">"#), "{p}");
 
         crate::deliver::approve(&crate::config::Config::load(&s.config_path).unwrap().0).unwrap();
         let p = status();
         assert!(!p.contains("not approved yet"), "{p}");
         assert!(p.contains(r#"<b class="warn">delivery pending</b>"#), "{p}");
+        assert!(!p.contains("btn go"), "nothing to approve: {p}");
+
+        // Sent, and qloudpulse has an admin confirm it: the strip links to the page where that is done.
+        let waiting = out.join(".waiting-for-admin.json");
+        std::fs::write(&waiting, format!(r#"{{"{name}":"https://app.qp.example.com/s/r1"}}"#)).unwrap();
+        let p = status();
+        assert!(p.contains(r#"<b class="warn">waiting for approval</b>"#), "{p}");
+        assert!(
+            p.contains(r#"<a class="btn go" href="https://app.qp.example.com/s/r1" target="_blank""#),
+            "{p}"
+        );
+        // A bundle that is gone waits for nobody.
+        std::fs::remove_file(out.join(name)).unwrap();
+        assert!(!status().contains("btn go"));
     }
 
     #[test]

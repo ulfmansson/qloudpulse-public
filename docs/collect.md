@@ -857,7 +857,9 @@ qloudpulse-collect run --ui
 - **The status strip** under the header, on every page, says what the client is doing now: which account and region
   it is reading (x of y) and how many answers it has so far, then reading the bill, packing, delivering. While it
   waits, the strip shows how the last cycle went, with its bundle, and the next run in UTC and in your browser's
-  time, with a countdown. It keeps itself current by asking the UI's own address; **Collect sample now** shows the
+  time, with a countdown. When a bundle waits for approval, the strip has a button to where that is done: **Bundles**
+  for a first bundle held here (`hold_first`), or the bundle's page on qloudpulse when an admin of the company has to
+  confirm it. It keeps itself current by asking the UI's own address; **Collect sample now** shows the
   same progress.
 - **The company** in the header is the qloudpulse company bundles are uploaded to: the company of the token an upload
   signs in with (`QLOUDPULSE_TOKEN`, else the one `login` kept), never the token itself. It says `not signed in`

@@ -10,6 +10,11 @@ whose section has no date, or while Unreleased still has lines.
 
 ## [Unreleased]
 
+- **The UI's status strip links to the bundle that waits for approval.** When qloudpulse holds a bundle until an admin
+  of the company confirms it, the last cycle reads `waiting for approval` instead of `delivery pending`, and **Open the
+  bundle on qloudpulse** opens the page where it is confirmed. Before, that address was only in the log. The link to
+  Bundles for a first bundle not approved yet (`hold_first`) is now a button too, and both come first in the strip.
+
 ## [0.6.1] - 2026-12-31
 
 - **Coming from 0.5.1 or earlier, try your config with this version before you update a collector that runs
