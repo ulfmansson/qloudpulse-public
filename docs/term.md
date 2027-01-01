@@ -1,7 +1,7 @@
 # qloudpulse-term
 
-> Status: an experiment from D-94 ("qloudpulse in a terminal"). Cost now, What changed and Connections read
-> qloudpulse's generic public `/v1` API. Why a cost changed, and the forecast, are not in `/v1` yet: `--demo` and
+> Status: an experiment from D-94 ("qloudpulse in a terminal"). Cost now, What changed, Connections, Savings and
+> Waste read qloudpulse's generic public `/v1` API. Why a cost changed, and the forecast, are not in `/v1` yet: `--demo` and
 > `--from` show them.
 
 ## Install
@@ -31,7 +31,7 @@ Or build it from `cli/term` with Rust 1.88 or later: `cargo build --release --lo
 qloudpulse-term --demo
 ```
 
-With no command at a terminal it opens the full-screen view. Keys: `1` `2` `3` or `←` `→` for the screens, `↑` `↓`
+With no command at a terminal it opens the full-screen view. Keys: `1` to `5` or `←` `→` for the screens, `↑` `↓`
 to choose a row, `Enter` to open or close it, `r` to read again, `?` for the keys, `q` to quit. A chosen row is
 marked by reverse video and [brackets], not colour. It works at 80 × 24 and widens to 120 columns.
 
@@ -42,6 +42,8 @@ Every screen is a command that prints its answer and ends, so scripts and agents
 ```bash
 qloudpulse-term cost --json
 qloudpulse-term why --since 7d --plain
+qloudpulse-term savings --all
+qloudpulse-term waste --level safe
 qloudpulse-term connections || echo "a connection failed"
 qloudpulse-term diff plan.json --format markdown | gh pr comment --body-file -
 ```
@@ -57,7 +59,7 @@ qloudpulse-term diff plan.json --format markdown | gh pr comment --body-file -
 | Flag | Source |
 |---|---|
 | (none) | qloudpulse's API at `--endpoint` (default `https://api.qloudpulse.com`), with the API key in `QLOUDPULSE_API_KEY` |
-| `--from FILE` | A saved answer as JSON (`-` for stdin), or a directory with `cost.json`, `changes.json`, `connections.json` |
+| `--from FILE` | A saved answer as JSON (`-` for stdin), or a directory with `cost.json`, `changes.json`, `connections.json`, `savings.json`, `waste.json` |
 | `--demo` | The mock-ups' made-up data (Fjord Freight), no token, no network |
 
 The client reads qloudpulse's generic public API, and does the arithmetic for each screen itself:
@@ -73,6 +75,16 @@ The client reads qloudpulse's generic public API, and does the arithmetic for ea
 - **What changed** is `GET /v1/costs` by day, `ProviderName`, `ServiceName` and `RegionId`, over the `--since` period up
   to the last day every provider's bill holds and the period before it. Each service that moved is listed, the
   furthest first, with its cost before and after. `--since` is whole days (`24h`, `7d`, `2w`), 180 at most.
+- **Savings** is the savings report of `GET /v1/reports/{report}`: what could be saved a month and by how many changes,
+  what the changes already made save, and the five largest changes (`--all` for every one) with their account, effort,
+  disruption and risk. The steps for a change are not in `/v1`: they are in qloudpulse, under Savings.
+- **Waste** is the waste report: what can be saved, and apart from it what could only be freed (it saves nothing until a
+  node or host goes away), what is held in place, what is kept as headroom and what could not be judged. The lines
+  something can be done about come first; `--all` has the rest too.
+- Both are worked out once a day as a month at the last 7 days' rate, at list price, so they read the newest day of the
+  last 35 and never add days together. `--level safe`, `balanced` or `aggressive` says how much the advice may give up;
+  without it each environment's own level counts. `/v1` says a report's id may change, so it is looked up in
+  `GET /v1/reports`, by its id or else by the figures it holds. In the full-screen view they are read when first opened.
 - **Connections** is `GET /v1/connections` as it comes.
 - **Watch mode** reads `GET /v1/connections/{provider}/{ref}` every `--every` seconds (5 at least) and adds a line
   for each step done, and for what it now waits for. It ends when the answer says `done` (exit 0), or when the
@@ -91,7 +103,8 @@ The client reads qloudpulse's generic public API, and does the arithmetic for ea
   Not checked yet.
 - **Errors** are RFC 7807 problems: the client shows their `title`, `detail` and `type`.
 
-The screens' shapes are `cli/term/src/model.rs`, and `/v1/costs` is read in `cli/term/src/costs.rs`;
+The screens' shapes are `cli/term/src/model.rs`, `/v1/costs` is read in `cli/term/src/costs.rs` and the
+reports in `cli/term/src/reports.rs`;
 `qloudpulse-term --demo <command> --json` prints an example of each. A saved `cost.json` for `--from` has Cost now's
 shape, not `/v1/costs`'s.
 `diff` never sends a Terraform plan to the API: a plan holds names, config and sometimes secrets. It reads a priced

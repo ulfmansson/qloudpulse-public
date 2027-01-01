@@ -24,11 +24,11 @@ const BIN: &str = "qloudpulse-term";
 #[command(
     name = BIN,
     version = env!("QLOUDPULSE_LONG_VERSION"),
-    about = "qloudpulse in a terminal: cost now, what changed and why, connections, and a change's cost diff",
+    about = "qloudpulse in a terminal: cost now, what changed, savings, waste, connections, and a change's cost diff",
     long_about = "qloudpulse in a terminal. With no command at a terminal it opens the full-screen view; each command \
                   prints its answer and ends.\n\nExit codes: 0 when all is well, 1 for an error, 2 when a connection \
                   has failed.",
-    after_help = "Examples:\n  qloudpulse-term --demo\n  qloudpulse-term cost --json\n  qloudpulse-term why --since 7d --plain\n  \
+    after_help = "Examples:\n  qloudpulse-term --demo\n  qloudpulse-term cost --json\n  qloudpulse-term why --since 7d --plain\n  qloudpulse-term savings --all\n  \
                   qloudpulse-term connections || echo \"a connection failed\"\n  qloudpulse-term diff plan.json --format markdown | gh pr comment --body-file -"
 )]
 struct Cli {
@@ -64,7 +64,7 @@ struct Cli {
     #[arg(long, global = true, conflicts_with = "from")]
     demo: bool,
 
-    /// Read the answer from a JSON file (- for stdin), or from <DIR>/cost.json, changes.json, connections.json.
+    /// Read the answer from a JSON file (- for stdin), or from <DIR>/cost.json, changes.json, savings.json and so on.
     #[arg(long, global = true, value_name = "FILE")]
     from: Option<PathBuf>,
 
@@ -79,7 +79,7 @@ fn parse_theme(s: &str) -> Result<ThemeChoice, String> {
 
 #[derive(Subcommand, Debug)]
 enum Command {
-    /// The full-screen view: Cost now, What changed and Connections together.
+    /// The full-screen view: Cost now, What changed, Connections, Savings and Waste together.
     View,
     /// Cost now: this month, the last full day, each provider and the services that cost most.
     Cost,
@@ -91,6 +91,16 @@ enum Command {
         /// Every cause, not only the three largest.
         #[arg(long)]
         all: bool,
+    },
+    /// What could be saved a month: the changes that would, the largest first, with their effort and risk.
+    Savings {
+        #[command(flatten)]
+        report: ReportArgs,
+    },
+    /// What is paid for and not used, and how much of it can be saved.
+    Waste {
+        #[command(flatten)]
+        report: ReportArgs,
     },
     /// Every connection's health, the failed ones first with their fix.
     Connections {
@@ -104,6 +114,16 @@ enum Command {
         #[arg(long, value_enum, default_value_t = DiffFormat::Text)]
         format: DiffFormat,
     },
+}
+
+#[derive(clap::Args, Debug)]
+struct ReportArgs {
+    /// How much the advice may give up: safe, balanced or aggressive. By default each environment's own level.
+    #[arg(long, value_parser = clap::builder::PossibleValuesParser::new(["safe", "balanced", "aggressive"]))]
+    level: Option<String>,
+    /// Every line, not only the largest.
+    #[arg(long)]
+    all: bool,
 }
 
 #[derive(Subcommand, Debug)]
@@ -197,10 +217,12 @@ fn run(cli: Cli) -> Result<u8> {
     match command {
         Command::View => {
             if !interactive {
-                bail!("the full-screen view needs a terminal; use cost, why or connections for one answer");
+                bail!(
+                    "the full-screen view needs a terminal; use cost, why, savings, waste or connections for one answer"
+                );
             }
             if cli.json {
-                bail!("--json goes with cost, why, connections or diff, not the full-screen view");
+                bail!("--json goes with cost, why, savings, waste, connections or diff, not the full-screen view");
             }
             // In the view the background is painted, so a palette reads the same in any terminal theme.
             let view_theme = if cli.no_color || env.no_color {
@@ -222,10 +244,12 @@ fn run(cli: Cli) -> Result<u8> {
                         screens::cost(&a.value, &o)
                     }),
                     1 => src.changes("7d").map(|a| screens::changes(&a.value, &o, false)),
-                    _ => src.connections().map(|a| {
+                    2 => src.connections().map(|a| {
                         failed |= a.value.has_failed();
                         screens::connections(&a.value, &o)
                     }),
+                    3 => src.savings(None).map(|a| screens::savings(&a.value, &o, false)),
+                    _ => src.waste(None).map(|a| screens::waste(&a.value, &o, false)),
                 };
                 lines.unwrap_or_else(|e| {
                     vec![
@@ -255,6 +279,24 @@ fn run(cli: Cli) -> Result<u8> {
                 json(&a.raw)?
             } else {
                 print(&screens::changes(&a.value, &opts, all))?
+            }
+            Ok(0)
+        }
+        Command::Savings { report } => {
+            let a = src.savings(report.level.as_deref())?;
+            if cli.json {
+                json(&a.raw)?
+            } else {
+                print(&screens::savings(&a.value, &opts, report.all))?
+            }
+            Ok(0)
+        }
+        Command::Waste { report } => {
+            let a = src.waste(report.level.as_deref())?;
+            if cli.json {
+                json(&a.raw)?
+            } else {
+                print(&screens::waste(&a.value, &opts, report.all))?
             }
             Ok(0)
         }

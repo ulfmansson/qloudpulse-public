@@ -125,7 +125,7 @@ pub fn reads(config: Option<&Config>, for_use: Use) -> Vec<String> {
             _ => account,
         };
         if on && used {
-            out.insert(op.iam_action.clone());
+            out.extend(op.iam_actions().cloned());
         }
     }
     if account {

@@ -10,10 +10,25 @@ whose section has no date, or while Unreleased still has lines.
 
 ## [Unreleased]
 
+- **`policy` names Cloud Control's reads as IAM does. Update the roles you made from it.** It printed
+  `cloudcontrol:GetResource` and `cloudcontrol:ListResources`, which IAM does not know, so a role with that policy was
+  refused the settings of queues, topics, file systems, ECS, streams, keys, network load balancers, NAT gateways, VPC
+  endpoints, transit gateways and hosted zones. They are now `cloudformation:GetResource` and
+  `cloudformation:ListResources`. `wafv2:GetWebACL` is new in it: AWS asks for it when a load balancer has a web ACL.
+  The organization's template and **Paste a role to check it** in the local UI had the same gaps. A new version of the
+  client does not change a role: put what `qloudpulse-collect policy` prints now in the role, or deploy the
+  organization's stack again with this release's template. Until then a run goes on without those settings, as before.
+  [Get started](../../docs/collect.md#get-started).
 - **The UI's status strip links to the bundle that waits for approval.** When qloudpulse holds a bundle until an admin
   of the company confirms it, the last cycle reads `waiting for approval` instead of `delivery pending`, and **Open the
   bundle on qloudpulse** opens the page where it is confirmed. Before, that address was only in the log. The link to
   Bundles for a first bundle not approved yet (`hold_first`) is now a button too, and both come first in the strip.
+
+### Security
+
+- `zbus` 5.19.3 (was 5.19.2), for RUSTSEC-2026-0752 (a service on D-Bus can lock up and answer no more calls). It comes
+  in through `keyring`, for the Secret Service on Linux, where `login` stores the token. The client only calls that
+  service and offers none of its own, so the deadlock does not reach it. How a token is stored and read does not change.
 
 ## [0.6.1] - 2026-12-31
 
