@@ -234,13 +234,27 @@ render jvm-with-all "$@" --set token=check --set jvm.enabled=true --set images=t
 render jvm-pod-settings "$@" --set existingSecret=my-secret --set jvm.enabled=true --set nodeSelector.disktype=ssd \
   --set 'tolerations[0].operator=Exists' --set priorityClassName=system-cluster-critical \
   --set 'imagePullSecrets[0].name=pull' --set 'podAnnotations.example\.com/a=b' --set otlp.resources.limits.memory=1Gi
+# One collector that may pass on other pods' metrics (jvm.collector), of each kind.
+render jvm-collector "$@" --set token=check --set jvm.enabled=true --set jvm.collector.namespace=monitoring \
+  --set jvm.collector.kind=Deployment --set jvm.collector.name=otel-collector
+render jvm-collector-daemonset "$@" --set token=check --set jvm.enabled=true --set jvm.collector.namespace=monitoring \
+  --set jvm.collector.kind=DaemonSet --set jvm.collector.name=otel.collector
+# shellcheck disable=SC2086
+render jvm-collector-with-all "$@" --set token=check --set jvm.enabled=true --set images=true --set profiles.enabled=true \
+  --set 'labels.pod={team}' --set 'labels.namespace={team}' --set environmentNamespaceLabel=environment $np \
+  --set jvm.collector.namespace=monitoring --set jvm.collector.kind=StatefulSet --set jvm.collector.name=otel-collector
+for one in jvm-collector:k8s.deployment.name jvm-collector-daemonset:k8s.daemonset.name jvm-collector-with-all:k8s.statefulset.name; do
+  grep -qF "attributes[\"sender.${one#*:}\"] == \"otel" "$TMP/${one%%:*}.yaml" || fail "${one%%:*} does not ask for the collector's ${one#*:}"
+done
+if grep -q '4319\|otlp/collector' "$TMP/jvm.yaml"; then fail "the collector's port is there with no collector named"; fi
 # shellcheck disable=SC2086
 render all-without-jvm "$@" --set token=check --set images=true --set profiles.enabled=true \
   --set 'labels.pod={team}' --set 'labels.namespace={team}' --set environmentNamespaceLabel=environment $np
 without_otlp() { # file: its objects but the receiver's, which each say in their first line which template they are from
   awk '/^---/ { held = $0; next } held != "" { on = !/^# Source: .*\/templates\/otlp-/; if (on) print held; held = "" } on' "$1"
 }
-for pair in defaults:jvm network-policy:jvm-network-policy all-without-jvm:jvm-with-all; do
+for pair in defaults:jvm network-policy:jvm-network-policy all-without-jvm:jvm-with-all \
+  defaults:jvm-collector all-without-jvm:jvm-collector-with-all; do
   without_otlp "$TMP/${pair#*:}.yaml" >"$TMP/without-otlp"
   cmp -s "$TMP/${pair%%:*}.yaml" "$TMP/without-otlp" || {
     diff "$TMP/${pair%%:*}.yaml" "$TMP/without-otlp" | head -20; fail "jvm.enabled changes what is there without it: ${pair#*:}"; }
@@ -249,6 +263,16 @@ printf 'the same  every object that is there without jvm.enabled\n'
 grep -q '^ *memory: 1Gi$' "$TMP/jvm-pod-settings.yaml" || fail "otlp.resources does not reach the receiver's pod"
 refuse "a jvm.enabled that is not true or false" "$@" --set token=check --set-string jvm.enabled=yes
 refuse "a jvm value the chart does not know" "$@" --set token=check --set jvm.metrics=all
+refuse_saying "a collector without jvm.enabled" "jvm.collector needs jvm.enabled=true" "$@" --set token=check \
+  --set jvm.collector.namespace=monitoring --set jvm.collector.kind=Deployment --set jvm.collector.name=otel
+refuse_saying "a collector without a kind" "needs all three" "$@" --set token=check --set jvm.enabled=true \
+  --set jvm.collector.namespace=monitoring --set jvm.collector.name=otel
+refuse "a collector of another kind" "$@" --set token=check --set jvm.enabled=true \
+  --set jvm.collector.namespace=monitoring --set jvm.collector.kind=Job --set jvm.collector.name=otel
+# The names are put in a statement the Collector runs, so the template refuses them too where the schema is skipped.
+refuse_saying "a collector's name that is none, with the schema skipped" "names of Kubernetes objects" "$@" \
+  --set token=check --set jvm.enabled=true --set jvm.collector.namespace=monitoring --set jvm.collector.kind=Deployment \
+  --set 'jvm.collector.name=otel" or true' --skip-schema-validation
 refuse "an otlp value the chart does not know" "$@" --set token=check --set jvm.enabled=true --set otlp.port=80
 
 # The pods go to Linux nodes without being told to: both images are Linux images, and a cluster may have Windows
@@ -294,6 +318,7 @@ python3 "$root/scripts/check-workload-state.py" --self-test "$TMP/defaults.yaml"
 step "what the receiver of jvm.enabled lets in and sends"
 python3 "$root/scripts/check-jvm-metrics.py" "$TMP"/*.yaml "$manifest"
 python3 "$root/scripts/check-jvm-metrics.py" --self-test "$TMP/jvm-network-policy.yaml"
+python3 "$root/scripts/check-jvm-metrics.py" --self-test "$TMP/jvm-collector-with-all.yaml"
 
 step "which images say Java, and which .NET"
 python3 "$root/scripts/check-java-images.py" "$TMP/defaults.yaml"

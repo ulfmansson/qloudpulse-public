@@ -151,8 +151,17 @@ networkPolicy:
 # line and environment too. Which pod it is comes from the connection's address and never from the app, and data whose
 # pod is not certain is dropped. docs/agent.md, "What a JVM uses of its memory", says how an app sends, what a pod that
 # means harm could do, and what each series is called.
+# collector names one OpenTelemetry Collector of yours that may pass on the metrics of other pods, for apps that send
+# theirs to it already. It sends to port 4319 of the same Service, and each app's metrics have to hold the k8s.pod.uid
+# of its pod. Give all three: its namespace, its kind (Deployment, DaemonSet or StatefulSet) and its name. Empty, there
+# is no such port. You then trust that collector, and whoever can run a pod under its name, with which pod a figure is
+# of. It may not be on its node's network (hostNetwork).
 jvm:
   enabled: false
+  collector:
+    namespace: ""
+    kind: ""
+    name: ""
 
 # The pod that takes those metrics in. It is there only when jvm.enabled is true. It has a CPU limit, which the agent's
 # own pod does not: any pod in the cluster can give it work. goMemLimit is about 80% of the memory limit. It runs on

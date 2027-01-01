@@ -280,6 +280,30 @@ for the cost split must not be the one such a pod can fill.
 {{- end }}
 {{- end }}
 
+{{/*
+The collector that may pass on the metrics of other pods (jvm.collector), as YAML: its namespace, its name, and the
+attribute k8s_attributes puts a workload of its kind in. Nothing when none is named. The names end up in the config's
+statements, so what is no Kubernetes name is refused here too, for a render that skips the schema.
+*/}}
+{{- define "qloudpulse-agent.otlp.collector" -}}
+{{- $collector := (.Values.jvm).collector | default dict -}}
+{{- $namespace := $collector.namespace | default "" | toString -}}
+{{- $kind := $collector.kind | default "" | toString -}}
+{{- $name := $collector.name | default "" | toString -}}
+{{- if or $namespace $kind $name -}}
+{{- if not (.Values.jvm).enabled }}{{ fail "jvm.collector needs jvm.enabled=true" }}{{ end -}}
+{{- if not (and $namespace $kind $name) }}{{ fail "jvm.collector needs all three of namespace, kind and name" }}{{ end -}}
+{{- $attribute := get (dict "Deployment" "k8s.deployment.name" "DaemonSet" "k8s.daemonset.name" "StatefulSet" "k8s.statefulset.name") $kind -}}
+{{- if not $attribute }}{{ fail "jvm.collector.kind has to be Deployment, DaemonSet or StatefulSet" }}{{ end -}}
+{{- range list $namespace $name -}}
+{{- if not (regexMatch "^[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?$" .) }}{{ fail "jvm.collector.namespace and jvm.collector.name have to be names of Kubernetes objects" }}{{ end -}}
+{{- end -}}
+namespace: {{ $namespace | quote }}
+name: {{ $name | quote }}
+attribute: {{ $attribute }}
+{{- end -}}
+{{- end }}
+
 {{/* Its labels. Its own app.kubernetes.io/name, for the reason the profiles pods have one. */}}
 {{- define "qloudpulse-agent.otlp.selectorLabels" -}}
 app.kubernetes.io/name: qloudpulse-agent-otlp

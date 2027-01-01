@@ -1,3 +1,5 @@
+{{- /* First, so that a collector named without jvm.enabled is refused. */ -}}
+{{- $collector := include "qloudpulse-agent.otlp.collector" . | fromYaml }}
 {{- if include "qloudpulse-agent.otlp.enabled" . }}
 {{- $metrics := include "qloudpulse-agent.otlp.metrics" . | fromYamlArray }}
 {{- $values := include "qloudpulse-agent.otlp.labelValues" . | fromYaml }}
@@ -43,6 +45,21 @@ data:
             write_timeout: 15s
             keepalive:
               idle_timeout: 90s
+      {{- with $collector }}
+      # The same for the collector that jvm.collector names. Any pod can connect to this port too, and what another than
+      # that collector sends is dropped below. A request holds the metrics of many apps, so it may be larger.
+      otlp/collector:
+        protocols:
+          http:
+            endpoint: ${env:MY_POD_IP}:4319
+            max_request_body_size: 4194304
+            compression_algorithms: ["", gzip]
+            read_header_timeout: 5s
+            read_timeout: 10s
+            write_timeout: 15s
+            keepalive:
+              idle_timeout: 90s
+      {{- end }}
 
     processors:
       # Above 55 % of the pod's memory limit an app is told to try again later (503).
@@ -114,6 +131,66 @@ data:
               key: {{ . | quote }}
               from: namespace
           {{- end }}
+      {{- with $collector }}
+      # What comes in on 4319 is about other pods than the one that sends it. Of what it says of them only the pod's uid
+      # stays, and only if it has the form of one: k8s_attributes writes what it looks for to the log at debug.
+      redaction/collector_attributes:
+        allow_all_keys: false
+        allowed_keys: [{{ join ", " $labels }}, k8s.pod.uid]
+        allowed_values:
+          {{- range $labels }}
+          - {{ printf "^(?:%s)$" (join "|" (index $values .)) | quote }}
+          {{- end }}
+          - "^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$"
+        blocked_values: ['(?s)^.*$']
+        redact_all_types: true
+        summary: silent
+      # First the pod that sends, by the connection's address. Only the named collector's namespace is asked for, so a
+      # pod of any other is not found.
+      k8s_attributes/sender:
+        auth_type: serviceAccount
+        passthrough: false
+        wait_for_metadata: true
+        wait_for_metadata_timeout: 60s
+        filter:
+          namespace: {{ .namespace | quote }}
+        pod_association:
+          - sources:
+              - from: connection
+        extract:
+          metadata:
+            - k8s.namespace.name
+            - {{ .attribute }}
+      # k8s_attributes overwrites nothing, so the sender's names make room for those of the pod the metrics are about.
+      resource/sender:
+        attributes:
+          {{- range list "k8s.namespace.name" .attribute }}
+          - { action: insert, key: sender.{{ . }}, from_attribute: {{ . }} }
+          - { action: delete, key: {{ . }} }
+          {{- end }}
+          - { action: delete, key: k8s.pod.ip }
+      # Then the pod the metrics are about, by its uid. One that is not there gets no name, and is dropped below.
+      k8s_attributes/named:
+        auth_type: serviceAccount
+        passthrough: false
+        wait_for_metadata: true
+        wait_for_metadata_timeout: 60s
+        pod_association:
+          - sources:
+              - from: resource_attribute
+                name: k8s.pod.uid
+        extract:
+          metadata:
+            {{- range $pod }}
+            - {{ . }}
+            {{- end }}
+          {{- with $.Values.environmentNamespaceLabel }}
+          labels:
+            - tag_name: qloudpulse.environment
+              key: {{ . | quote }}
+              from: namespace
+          {{- end }}
+      {{- end }}
       # The metric's name as an attribute's key, since the connector below can ask for an attribute without a condition.
       metrics_transform/tag:
         transforms:
@@ -145,6 +222,11 @@ data:
               - set(attributes["pod.confirmed"], true) where attributes["claimed.k8s.pod.uid"] == nil and attributes["claimed.k8s.pod.name"] != nil and attributes["claimed.k8s.pod.name"] == SHA1(attributes["k8s.pod.name"])
               - set(attributes["pod.confirmed"], true) where attributes["claimed.k8s.pod.uid"] == nil and attributes["claimed.k8s.pod.name"] == nil and attributes["claimed.host.name"] != nil and attributes["claimed.host.name"] == SHA1(attributes["pod.host"])
               - delete_matching_keys(attributes, "^claimed[.]")
+              {{- with $collector }}
+              # Nothing that came in on 4318 has a sender.*, and nothing that came in on 4319 has a claimed.*.
+              - set(attributes["pod.confirmed"], true) where attributes["sender.k8s.namespace.name"] == {{ .namespace | quote }} and attributes["sender.{{ .attribute }}"] == {{ .name | quote }} and attributes["k8s.pod.name"] != nil
+              - delete_matching_keys(attributes, "^sender[.]")
+              {{- end }}
       # Whose pod is not known for certain is dropped, and so is what no runtime would say: a label with something else
       # than its own names, the mask above among them, which also bounds how many series a pod can make.
       filter/unsure:
@@ -208,6 +290,10 @@ data:
               {{- range concat $pod (list "qloudpulse.environment" "claimed.host.name" "claimed.k8s.pod.name" "claimed.k8s.pod.uid") }}
               - key: {{ . }}
               {{- end }}
+              {{- with $collector }}
+              - key: sender.k8s.namespace.name
+              - key: sender.{{ .attribute }}
+              {{- end }}
             attributes:
               - key: is.{{ $metric.name }}
               {{- range $metric.labels }}
@@ -246,6 +332,12 @@ data:
           receivers: [otlp]
           processors: [memory_limiter, filter/listed_metrics, redaction/listed_attributes, resource/claims, redaction/claims, k8s_attributes, metrics_transform/tag]
           exporters: [signal_to_metrics/listed_metrics]
+        {{- if $collector }}
+        metrics/collector:
+          receivers: [otlp/collector]
+          processors: [memory_limiter, filter/listed_metrics, redaction/collector_attributes, k8s_attributes/sender, resource/sender, k8s_attributes/named, metrics_transform/tag]
+          exporters: [signal_to_metrics/listed_metrics]
+        {{- end }}
         metrics/sent:
           receivers: [signal_to_metrics/listed_metrics]
           processors: [transform/pod, filter/unsure, transform/temporality, delta_to_cumulative, transform/labels, interval]

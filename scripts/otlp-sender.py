@@ -6,8 +6,13 @@
 scripts/try-jvm-metrics.sh runs it in pods of its throwaway cluster, one part a pod. It is no part of the agent. MARKER
 in the environment is a word that may leave the cluster in no way; the parts put it wherever an app could put a secret.
 Each value a part sends is its own, so that what arrives says who sent it.
+
+scripts/try-jvm-collector.sh runs it too. For that one, `destination` plays the place a company's metrics go to already,
+`steady` an app whose every request is counted there, and `many` a collector that passes on the metrics of every pod it
+is told of.
 """
 import gzip
+import http.server
 import json
 import os
 import socket
@@ -21,6 +26,7 @@ MARKER = os.environ.get("MARKER", "marker")
 HOST = socket.gethostname()
 SECONDS = int(os.environ.get("SECONDS_TO_RUN", "100000"))
 CUMULATIVE, DELTA = 2, 1
+STEADY = 1000000
 
 
 def attributes(**given):
@@ -247,7 +253,88 @@ def reach(_):
     time.sleep(100000)
 
 
+def destination(_):
+    """Where a company's metrics go: takes OTLP as JSON, and says how many of steady's requests came, and how often twice."""
+    got, lock = {}, threading.Lock()
+
+    class Destination(http.server.BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def do_POST(self):
+            body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
+            if self.headers.get("Content-Encoding") == "gzip":
+                body = gzip.decompress(body)
+            with lock:
+                for group in json.loads(body).get("resourceMetrics", []):
+                    for scope in group["scopeMetrics"]:
+                        for metric in scope["metrics"]:
+                            for point in metric.get("sum", {}).get("dataPoints", []):
+                                value = float(point.get("asDouble", 0))
+                                if STEADY < value < 2 * STEADY:
+                                    got[value] = got.get(value, 0) + 1
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", "2")
+            self.end_headers()
+            self.wfile.write(b"{}")
+
+        def log_message(self, *_):
+            pass
+
+    threading.Thread(target=http.server.ThreadingHTTPServer(("", 4318), Destination).serve_forever, daemon=True).start()
+    while True:
+        with lock:
+            print("got", len(got), "twice", sum(times > 1 for times in got.values()), flush=True)
+        time.sleep(1)
+
+
+def steady(where):
+    """Twenty requests a second, each of another value. One that is refused for now is sent again, as an SDK does."""
+    ends, sent, answers = time.time() + SECONDS, 0, {}
+    while time.time() < ends:
+        sent += 1
+        body = request([number("jvm.memory.used", [pool(STEADY + sent)])], attributes(host__name=HOST))
+        for attempt in range(4):
+            said = post(where, body)
+            answers[said] = answers.get(said, 0) + 1
+            if said not in (429, 502, 503, 504):
+                break
+            time.sleep(0.05 * (attempt + 1))
+        time.sleep(0.05)
+    print("steady ends", sent, json.dumps({str(key): value for key, value in answers.items()}), flush=True)
+    time.sleep(100000)
+
+
+def many(where):
+    """A collector's requests for every pod of /uids/uids, one uid a line: 29 points each, 69 pods a request."""
+    with open("/uids/uids", encoding="utf-8") as file:
+        uids = file.read().split()
+    pools = ["G1 Eden Space", "G1 Survivor Space", "G1 Old Gen", "Metaspace", "Compressed Class Space",
+             "CodeHeap 'non-nmethods'", "CodeHeap 'profiled nmethods'", "CodeHeap 'non-profiled nmethods'"]
+
+    def points(names):
+        return [pool(5.0, name=name, kind="heap" if name.startswith("G1") else "non_heap") for name in names]
+
+    def one(uid):
+        return request([*(number(name, points(pools)) for name in (
+            "jvm.memory.used", "jvm.memory.committed", "jvm.memory.used_after_last_gc")),
+            number("jvm.memory.limit", points(pools[2:5])),
+            pauses([pause(5, 1.0, "x"), pause(5, 1.0, "x", name="G1 Concurrent GC")])],
+            attributes(k8s__pod__uid=uid, process__command_line="java " + "-Dsome.setting=value " * 60))["resourceMetrics"][0]
+    answers = {}
+    while True:
+        began = time.time()
+        for at in range(0, len(uids), 69):
+            said = post(where, {"resourceMetrics": [one(uid) for uid in uids[at:at + 69]]})
+            answers[said] = answers.get(said, 0) + 1
+        print("pods", len(uids), json.dumps({str(key): value for key, value in answers.items()}), flush=True)
+        time.sleep(max(0, 10 - (time.time() - began)))
+
+
 PARTS = {
+    "destination": destination,
+    "steady": steady,
+    "many": many,
     "honest": honest,
     "increases": increases,
     "exponential": exponential,
@@ -273,6 +360,6 @@ if __name__ == "__main__":
     if len(sys.argv) != 3 or sys.argv[1] not in PARTS:
         raise SystemExit(__doc__)
     # The receiver may start later than the app. What each part is answered counts from when there is one.
-    while sys.argv[1] not in ("relay", "reach") and not isinstance(post(sys.argv[2], {}), int):
+    while sys.argv[1] not in ("relay", "reach", "destination") and not isinstance(post(sys.argv[2], {}), int):
         time.sleep(1)
     PARTS[sys.argv[1]](sys.argv[2])
