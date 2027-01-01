@@ -1,4 +1,4 @@
-//! The full-screen view: the screens together, for the night on call. It works at 80 × 24, by keyboard only: 1 2 3
+//! The full-screen view: the screens together, for the night on call. It works at 80 × 24, by keyboard only: 1 to 5
 //! or ←→ for the screens, ↑↓ to choose a row, Enter to open or close it, r to read again, ? for the keys, q to quit.
 //! A chosen row is marked by reverse video and [brackets], not by colour.
 
@@ -13,7 +13,10 @@ use crate::format::Clock;
 use crate::text::{Line, RowPart, Span, start};
 use crate::theme::{Rgb, Role, Theme};
 
-pub const SCREENS: [&str; 3] = ["Cost now", "What changed", "Connections"];
+pub const SCREENS: [&str; 5] = ["Cost now", "What changed", "Connections", "Savings", "Waste"];
+
+/// How many of them are read before the view opens.
+const AT_START: usize = 3;
 
 /// What one screen holds now.
 #[derive(Debug, Default)]
@@ -55,7 +58,7 @@ impl Screen {
 /// The view's state, apart from the terminal: the keys change it, [`frame`] draws it.
 pub struct App {
     pub current: usize,
-    pub screens: [Screen; 3],
+    pub screens: [Screen; SCREENS.len()],
     pub help: bool,
     pub quit: bool,
 }
@@ -90,9 +93,9 @@ impl App {
         match k.code {
             KeyCode::Char('q') | KeyCode::Esc => self.quit = true,
             KeyCode::Char('c') if k.modifiers.contains(KeyModifiers::CONTROL) => self.quit = true,
-            KeyCode::Char(c @ '1'..='3') => self.current = (c as usize) - ('1' as usize),
-            KeyCode::Right | KeyCode::Tab => self.current = (self.current + 1) % 3,
-            KeyCode::Left | KeyCode::BackTab => self.current = (self.current + 2) % 3,
+            KeyCode::Char(c @ '1'..='5') => self.current = (c as usize) - ('1' as usize),
+            KeyCode::Right | KeyCode::Tab => self.current = (self.current + 1) % SCREENS.len(),
+            KeyCode::Left | KeyCode::BackTab => self.current = (self.current + SCREENS.len() - 1) % SCREENS.len(),
             KeyCode::Down | KeyCode::Char('j') => {
                 if s.selected + 1 < s.rows() {
                     s.selected += 1;
@@ -170,9 +173,14 @@ pub fn paint_row(line: &Line, theme: Theme, chosen: bool, width: usize) -> Strin
     out
 }
 
-/// The header: the screens' names, the current one in [brackets], and the time.
+/// The header: the screens' names, the current one in [brackets], and the time. Where they do not fit, as at
+/// 80 columns, qloudpulse's own name goes.
 pub fn header(current: usize, now: &str, width: usize) -> Line {
-    let mut l = Line::new().bold("qloudpulse").ink("  ");
+    let names: usize = SCREENS.iter().map(|n| n.chars().count() + 5).sum();
+    let mut l = Line::new();
+    if "qloudpulse  ".len() + names + now.chars().count() <= width {
+        l = l.bold("qloudpulse").ink("  ");
+    }
     for (i, name) in SCREENS.iter().enumerate() {
         if i == current {
             l = l.push(format!("[{} {name}]", i + 1), Role::Ink, true);
@@ -186,7 +194,7 @@ pub fn header(current: usize, now: &str, width: usize) -> Line {
 }
 
 pub const KEYS: [(&str, &str); 7] = [
-    ("1 2 3", "a screen"),
+    ("1 to 5", "a screen"),
     ("← →", "the next screen"),
     ("↑ ↓", "choose a row"),
     ("Enter", "open or close the row"),
@@ -214,6 +222,7 @@ pub fn frame(app: &mut App, theme: Theme, now: &str, width: usize, height: usize
         b.iter().map(|l| paint_row(l, theme, false, width)).collect()
     } else {
         let s = &mut app.screens[app.current];
+        let (rows, selected) = (s.rows(), s.selected);
         let visible = s.visible();
         let chosen_at = visible.iter().position(|(_, c)| *c).unwrap_or(0);
         // Keep the chosen row in sight, with its open details where they fit.
@@ -225,6 +234,10 @@ pub fn frame(app: &mut App, theme: Theme, now: &str, width: usize, height: usize
             offset = chosen_at + 1 - body_h;
         }
         let max_offset = visible.len().saturating_sub(body_h);
+        // At the last row, what is written under the rows comes into sight too.
+        if rows > 0 && selected + 1 == rows && chosen_at >= max_offset {
+            offset = max_offset;
+        }
         offset = offset.min(max_offset);
         let lines: Vec<String> = visible
             .iter()
@@ -240,7 +253,7 @@ pub fn frame(app: &mut App, theme: Theme, now: &str, width: usize, height: usize
         out.push(body.get(i).cloned().unwrap_or_else(|| blank.clone()));
     }
     out.push(paint_row(&rule, theme, false, width));
-    let footer = Line::new().ink("1-3 screen  ←→ next  ↑↓ row  ⏎ open  r refresh  ? keys  q quit");
+    let footer = Line::new().ink("1-5 screen  ←→ next  ↑↓ row  ⏎ open  r refresh  ? keys  q quit");
     out.push(paint_row(&footer, theme, false, width));
     out
 }
@@ -260,8 +273,15 @@ pub fn run(theme: Theme, clock: &Clock, mut load: impl FnMut(usize, bool) -> Vec
     let mut app = App::new();
     let (w, _) = terminal::size()?;
     let mut wide = w >= 120;
+    // The first screens are read at once: a failed connection sets the exit code. The others when first opened.
+    let mut read = [false; SCREENS.len()];
     for (i, s) in app.screens.iter_mut().enumerate() {
-        s.lines = load(i, wide);
+        read[i] = i < AT_START;
+        s.lines = if read[i] {
+            load(i, wide)
+        } else {
+            vec![Line::new().ink2("Reading...")]
+        };
     }
     terminal::enable_raw_mode()?;
     let _guard = Guard;
@@ -272,7 +292,7 @@ pub fn run(theme: Theme, clock: &Clock, mut load: impl FnMut(usize, bool) -> Vec
         let (w, h) = (w as usize, h as usize);
         if (w >= 120) != wide {
             wide = w >= 120;
-            for (i, s) in app.screens.iter_mut().enumerate() {
+            for (i, s) in app.screens.iter_mut().enumerate().filter(|(i, _)| read[*i]) {
                 s.lines = load(i, wide);
             }
         }
@@ -287,6 +307,11 @@ pub fn run(theme: Theme, clock: &Clock, mut load: impl FnMut(usize, bool) -> Vec
         }
         stdout.write_all(buf.as_bytes())?;
         stdout.flush()?;
+        if !read[app.current] {
+            read[app.current] = true;
+            app.screens[app.current].lines = load(app.current, wide);
+            continue;
+        }
         match event::read()? {
             Event::Key(k) => {
                 if app.key(k) == Ask::Reload {
@@ -321,6 +346,8 @@ mod tests {
         a.screens[0].lines = screens::cost(&demo::cost(), &o);
         a.screens[1].lines = screens::changes(&demo::changes(), &o, false);
         a.screens[2].lines = screens::connections(&demo::connections(), &o);
+        a.screens[3].lines = screens::savings(&demo::savings(), &o, false);
+        a.screens[4].lines = screens::waste(&demo::waste(), &o, false);
         a
     }
 
@@ -343,10 +370,12 @@ mod tests {
         let mut a = app();
         a.key(key(KeyCode::Char('3')));
         assert_eq!(a.current, 2);
+        a.key(key(KeyCode::Char('5')));
         a.key(key(KeyCode::Right));
         assert_eq!(a.current, 0);
         a.key(key(KeyCode::Left));
-        assert_eq!(a.current, 2);
+        assert_eq!(a.current, 4);
+        a.key(key(KeyCode::Char('3')));
         a.key(key(KeyCode::Down));
         a.key(key(KeyCode::Down));
         a.key(key(KeyCode::Down));
@@ -369,13 +398,34 @@ mod tests {
             assert_eq!(t.chars().count(), 80, "{t:?}");
         }
         assert!(
-            text[0].starts_with("qloudpulse  [1 Cost now]  2 What changed   3 Connections"),
+            text[0].starts_with("[1 Cost now]  2 What changed   3 Connections   4 Savings   5 Waste"),
             "{}",
             text[0]
         );
         assert!(text[0].trim_end().ends_with("14:02 UTC"));
         assert!(text.iter().any(|t| t.contains("■ [AWS]")), "{text:#?}");
-        assert!(text[23].starts_with("1-3 screen"));
+        assert!(text[23].starts_with("1-5 screen"));
+    }
+
+    #[test]
+    fn the_last_row_brings_the_end_into_sight() {
+        for i in [3, 4] {
+            let mut a = app();
+            a.current = i;
+            let draw = |a: &mut App| -> String {
+                frame(a, Theme::None, "", 80, 20)
+                    .iter()
+                    .map(|r| strip(r) + "\n")
+                    .collect()
+            };
+            assert!(draw(&mut a).contains("worked out 19 Dec"));
+            for _ in 0..9 {
+                a.key(key(KeyCode::Down));
+            }
+            assert!(draw(&mut a).contains("at list price"), "{}", draw(&mut a));
+        }
+        let wide = header(0, "14:02 UTC", 120).plain();
+        assert!(wide.starts_with("qloudpulse  [1 Cost now]"), "{wide}");
     }
 
     #[test]
