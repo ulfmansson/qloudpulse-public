@@ -562,10 +562,10 @@ fn newest_to_upload(config_path: &Path) -> Result<PathBuf> {
                 "qloudpulse-collect: packing the newest raw snapshot, {}, to upload it",
                 snapshot.dir.display()
             );
-            let path = client.pack(&snapshot, false)?;
+            let raw = snapshot.dir.clone();
+            let path = client.pack(snapshot, false)?;
             if !config.run.keep_raw {
-                std::fs::remove_dir_all(&snapshot.dir)
-                    .with_context(|| format!("removing {}", snapshot.dir.display()))?;
+                std::fs::remove_dir_all(&raw).with_context(|| format!("removing {}", raw.display()))?;
             }
             Ok(path)
         }
@@ -839,7 +839,7 @@ fn run(cli: Cli, config_from_env: bool) -> Result<()> {
                 Some(d) => d,
                 None => newest_snapshot(&client.config)?,
             };
-            let path = client.pack(&Snapshot::read(&dir)?, allow_findings)?;
+            let path = client.pack(Snapshot::read(&dir)?, allow_findings)?;
             // The file that is there: with [encrypt] and no keep_plaintext, the .tgz.jwe alone.
             println!("{}", bundle::on_disk(&path).display());
         }

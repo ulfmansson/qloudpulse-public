@@ -181,7 +181,44 @@ impl<'a> Caller<'a> {
         operation: &str,
         params: Value,
     ) -> Result<Vec<Body>> {
-        self.call_inner(collector, account, region, service, operation, params, Keep::Every)
+        self.call_inner(
+            collector,
+            account,
+            region,
+            service,
+            operation,
+            params,
+            Keep::Every,
+            None,
+        )
+    }
+
+    /// Like [`Caller::call`], for a call with many large pages that is never repeated (Athena's GetQueryResults, whose
+    /// every query has an id of its own): each page goes to `visit` as it comes, and is not kept parsed. An answer as a
+    /// tree takes many times the memory of its text, which is recorded as for any other call.
+    #[allow(clippy::too_many_arguments)]
+    pub fn call_each(
+        &self,
+        collector: &str,
+        account: &Account,
+        region: &str,
+        service: &str,
+        operation: &str,
+        params: Value,
+        visit: &mut dyn FnMut(&Body),
+    ) -> Result<()> {
+        let keep = Keep::Every;
+        self.call_inner(
+            collector,
+            account,
+            region,
+            service,
+            operation,
+            params,
+            keep,
+            Some(visit),
+        )
+        .map(drop)
     }
 
     /// Like [`Caller::call`], for a request repeated until its answer changes (Athena's GetQueryExecution): never
@@ -195,7 +232,16 @@ impl<'a> Caller<'a> {
         operation: &str,
         params: Value,
     ) -> Result<Vec<Body>> {
-        self.call_inner(collector, account, region, service, operation, params, Keep::Latest)
+        self.call_inner(
+            collector,
+            account,
+            region,
+            service,
+            operation,
+            params,
+            Keep::Latest,
+            None,
+        )
     }
 
     /// Like [`Caller::call`], for a call a replay can do without: when any page fails, none is recorded. A replay
@@ -210,7 +256,16 @@ impl<'a> Caller<'a> {
         operation: &str,
         params: Value,
     ) -> Result<Vec<Body>> {
-        self.call_inner(collector, account, region, service, operation, params, Keep::Whole)
+        self.call_inner(
+            collector,
+            account,
+            region,
+            service,
+            operation,
+            params,
+            Keep::Whole,
+            None,
+        )
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -223,8 +278,10 @@ impl<'a> Caller<'a> {
         operation: &str,
         params: Value,
         keep: Keep,
+        // Takes each page in place of the answer, which is then empty, and not remembered either.
+        mut visit: Option<&mut dyn FnMut(&Body)>,
     ) -> Result<Vec<Body>> {
-        let memo = keep != Keep::Latest;
+        let memo = keep != Keep::Latest && visit.is_none();
         let (svc, op) = self.plan.operation(service, operation)?;
         if let Some(option) = &op.option
             && !self.options.contains(option)
@@ -267,7 +324,7 @@ impl<'a> Caller<'a> {
                 Err(e) => {
                     note_failed(e.is::<RenewalFailed>().then_some(NOT_RENEWED));
                     // The records are still those of the earlier try, or this one's pages when it is the first.
-                    if let Some(recorded) = earlier.or((keep == Keep::Every).then_some(asked)) {
+                    if let Some(recorded) = earlier.or((memo && keep == Keep::Every).then_some(asked)) {
                         self.unfinished.lock().expect("unfinished calls").insert(key, recorded);
                     }
                     return Err(e);
@@ -316,7 +373,10 @@ impl<'a> Caller<'a> {
                 break Err(error);
             }
             let token = protocol::next_token(op, &body);
-            pages.push(body);
+            match &mut visit {
+                Some(visit) => visit(&body),
+                None => pages.push(body),
+            }
             match token {
                 Some(token) if page < 10_000 => {
                     request = protocol::build_with(svc, op, region, &params, Some(&token), path_style)?;
@@ -526,6 +586,33 @@ mod tests {
                 ),
                 None => bail!("failed to lookup address information"),
             }
+        }
+    }
+
+    #[test]
+    fn each_page_goes_to_the_visitor_is_recorded_and_is_not_remembered() {
+        for with in [Some(500), None] {
+            let transport = Recovers {
+                with,
+                second: AtomicUsize::new(0),
+                calls: AtomicUsize::new(0),
+            };
+            let mut caller = Caller::new(CallPlan::embedded(), &transport, vec![]);
+            caller.backoff = Duration::ZERO;
+            let ask = || {
+                let mut seen = 0;
+                let (c, r, s, o) = ("aws-cost-collect", "eu-west-1", "ec2", "DescribeVolumes");
+                let done = caller.call_each(c, &account(), r, s, o, json!({"MaxResults": 500}), &mut |_| seen += 1);
+                (done.is_ok(), seen)
+            };
+            // An error is no page: it is returned, and recorded when AWS gave one, as for any other call.
+            assert_eq!(ask(), (false, 1));
+            assert_eq!(caller.recorded(), 1 + usize::from(with.is_some()));
+            assert_eq!(caller.failed(), 1);
+            let calls = transport.calls.load(Ordering::SeqCst);
+            assert_eq!(ask(), (true, 2));
+            assert_eq!(transport.calls.load(Ordering::SeqCst), calls + 2, "asked again");
+            assert!(caller.memo.lock().unwrap().is_empty() && caller.unfinished.lock().unwrap().is_empty());
         }
     }
 

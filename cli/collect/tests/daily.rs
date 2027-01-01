@@ -245,3 +245,33 @@ fn collect_and_the_uis_sample_never_catch_up_nor_count() {
     client.turn(at("17T11:05")).unwrap();
     assert_eq!(world.asked(), READ, "what collect read was never sent");
 }
+
+#[test]
+fn a_day_that_was_given_up_can_still_be_collected_by_hand() {
+    let dir = tempfile::tempdir().unwrap();
+    let world = World::default();
+    let mut client = client(dir.path(), &world, "daily_hour = 7");
+    let mark = client.config.output_dir.join(".last-daily");
+    let given_up = r#"{"day":"2026-12-17","tries":3,"read":false}"#;
+    std::fs::create_dir_all(&client.config.output_dir).unwrap();
+    std::fs::write(&mark, given_up).unwrap();
+    client.turn(at("17T11:05")).unwrap();
+    assert_eq!(world.asked(), NOT_READ);
+    // `collect --daily` and then `upload` or `pack`: what the log says to do.
+    client.force_daily = true;
+    let snapshot = client.collect(at("17T11:20")).unwrap();
+    assert_eq!(world.asked(), READ);
+    let bundle = client.pack(snapshot, false).unwrap();
+    assert!(
+        qloudpulse_collect::bundle::read_manifest(&bundle)
+            .unwrap()
+            .cur
+            .is_some()
+    );
+    assert_eq!(std::fs::read_to_string(&mark).unwrap(), given_up);
+    // Or the file deleted: the next cycle that collects.
+    client.force_daily = false;
+    std::fs::remove_file(&mark).unwrap();
+    client.turn(at("17T12:05")).unwrap();
+    assert_eq!(world.asked(), READ);
+}

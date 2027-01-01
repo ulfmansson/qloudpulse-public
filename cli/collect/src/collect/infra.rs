@@ -42,9 +42,9 @@ pub fn regions_in_use(rows: &[BillRow], today: &str, account: &str) -> Vec<Strin
     let from = days_before(today, 35);
     let mut out: Vec<String> = rows
         .iter()
-        .filter(|r| r.account_id == account && r.day.as_str() >= from.as_str() && r.day.as_str() <= today)
-        .filter(|r| USAGE.contains(&r.line_item_type.as_str()) && !r.region.is_empty() && r.region != GLOBAL)
-        .map(|r| r.region.clone())
+        .filter(|r| *r.account_id == *account && *r.day >= *from && *r.day <= *today)
+        .filter(|r| USAGE.contains(&&*r.line_item_type) && !r.region.is_empty() && *r.region != *GLOBAL)
+        .map(|r| r.region.to_string())
         .collect();
     out.sort();
     out.dedup();
@@ -67,29 +67,29 @@ pub fn billed_resources(rows: &[BillRow], today: &str, account: &str, packed: &d
     let from = days_before(today, 7);
     let mut by: BTreeMap<String, Vec<&BillRow>> = BTreeMap::new();
     for r in rows {
-        if r.account_id == account
-            && r.day.as_str() >= from.as_str()
-            && r.day.as_str() <= today
+        if *r.account_id == *account
+            && *r.day >= *from
+            && *r.day <= *today
             && !r.resource_id.is_empty()
-            && USAGE.contains(&r.line_item_type.as_str())
+            && USAGE.contains(&&*r.line_item_type)
         {
-            by.entry(r.resource_id.clone()).or_default().push(r);
+            by.entry(r.resource_id.to_string()).or_default().push(r);
         }
     }
     let mut billed: Vec<Billed> = by
         .into_iter()
         .map(|(resource_id, rs)| {
             let region_of = |r: &BillRow| {
-                if r.region.is_empty() || r.region == GLOBAL {
+                if r.region.is_empty() || *r.region == *GLOBAL {
                     GLOBAL.to_string()
                 } else {
-                    r.region.clone()
+                    r.region.to_string()
                 }
             };
             let mut by_region = rs.clone();
             by_region.sort_by(|a, b| {
-                let ga = a.region.is_empty() || a.region == GLOBAL;
-                let gb = b.region.is_empty() || b.region == GLOBAL;
+                let ga = a.region.is_empty() || *a.region == *GLOBAL;
+                let gb = b.region.is_empty() || *b.region == *GLOBAL;
                 ga.cmp(&gb).then(b.cost.total_cmp(&a.cost))
             });
             let mut by_cost = rs.clone();
@@ -97,7 +97,7 @@ pub fn billed_resources(rows: &[BillRow], today: &str, account: &str, packed: &d
             Billed {
                 account_id: account.to_string(),
                 region: region_of(by_region[0]),
-                product_code: by_cost[0].product_code.clone(),
+                product_code: by_cost[0].product_code.to_string(),
                 resource_id,
             }
         })
