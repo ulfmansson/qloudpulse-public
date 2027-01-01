@@ -5,6 +5,18 @@ and versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- Savings (`savings`, and screen 4): what could be saved a month, what the changes already made save, and the largest
+  changes with their effort, disruption and risk. Waste (`waste`, and screen 5): what is paid for and not used, with what
+  can be saved apart from what could only be freed, is held in place or is kept on purpose. Both read `/v1/reports`,
+  take `--level safe|balanced|aggressive` and `--all`, and have `--json`, `--demo` and `--from`.
+
+### Changed
+
+- At 80 columns the full-screen view's header leaves out qloudpulse's name, to fit five screens. Choosing the last row
+  scrolls to the end of the screen.
+
 ## [0.1.1] - 2026-12-30
 
 ### Added
