@@ -13,11 +13,11 @@ Each release has a static binary for Linux (x86_64 and arm64), binaries for macO
 and arm64), with their SHA-256 sums, and an install script that picks the one for your machine:
 
 ```bash
-curl -fsSL https://github.com/ulfmansson/qloudpulse-public/releases/download/qloudpulse-collect-0.6.1/install.sh | sh
+curl -fsSL https://github.com/ulfmansson/qloudpulse-public/releases/download/qloudpulse-collect-0.6.2/install.sh | sh
 ```
 
 ```powershell
-irm https://github.com/ulfmansson/qloudpulse-public/releases/download/qloudpulse-collect-0.6.1/install.ps1 | iex
+irm https://github.com/ulfmansson/qloudpulse-public/releases/download/qloudpulse-collect-0.6.2/install.ps1 | iex
 ```
 
 An install script released after this rule came in installs nothing unless [`gh`](https://cli.github.com), signed in,
@@ -25,11 +25,11 @@ confirms who built the archive (see below). Without `gh`, choose to install on t
 download is whole but not who built it, and say so in the command, with the release's version:
 
 ```bash
-curl -fsSL https://github.com/ulfmansson/qloudpulse-public/releases/download/qloudpulse-collect-0.6.1/install.sh | sh -s -- --no-attest
+curl -fsSL https://github.com/ulfmansson/qloudpulse-public/releases/download/qloudpulse-collect-0.6.2/install.sh | sh -s -- --no-attest
 ```
 
 ```powershell
-$env:QLOUDPULSE_ATTEST = '0'; irm https://github.com/ulfmansson/qloudpulse-public/releases/download/qloudpulse-collect-0.6.1/install.ps1 | iex
+$env:QLOUDPULSE_ATTEST = '0'; irm https://github.com/ulfmansson/qloudpulse-public/releases/download/qloudpulse-collect-0.6.2/install.ps1 | iex
 ```
 
 The scripts of `qloudpulse-collect` 0.1.1 and earlier have the rule before it: they check provenance where `gh` can,
@@ -197,7 +197,7 @@ with `RUNNER` set to who runs the client: a role ARN (an instance or pod role, C
 choice to that account's own IAM policies.
 
 ```bash
-RUNNER=arn:aws:iam::123456789012:role/qloudpulse-collect-runner; aws cloudformation activate-organizations-access && curl -fsSLO https://github.com/ulfmansson/qloudpulse-public/releases/download/qloudpulse-collect-0.6.1/qloudpulse-collect-organization.yaml && aws cloudformation deploy --stack-name qloudpulse-collect --template-file qloudpulse-collect-organization.yaml --capabilities CAPABILITY_NAMED_IAM --parameter-overrides RunnerPrincipal="$RUNNER" TargetOUs="$(aws organizations list-roots --query 'Roots[0].Id' --output text)"
+RUNNER=arn:aws:iam::123456789012:role/qloudpulse-collect-runner; aws cloudformation activate-organizations-access && curl -fsSLO https://github.com/ulfmansson/qloudpulse-public/releases/download/qloudpulse-collect-0.6.2/qloudpulse-collect-organization.yaml && aws cloudformation deploy --stack-name qloudpulse-collect --template-file qloudpulse-collect-organization.yaml --capabilities CAPABILITY_NAMED_IAM --parameter-overrides RunnerPrincipal="$RUNNER" TargetOUs="$(aws organizations list-roots --query 'Roots[0].Id' --output text)"
 ```
 
 It turns on trusted access for StackSets and deploys the stack `qloudpulse-collect` from the template the release
@@ -278,7 +278,7 @@ no stack set, no read policy, no `sts:AssumeRole`, and no `activate-organization
 lines of config:
 
 ```bash
-RUNNER=arn:aws:iam::123456789012:role/qloudpulse-collect-runner; curl -fsSLO https://github.com/ulfmansson/qloudpulse-public/releases/download/qloudpulse-collect-0.6.1/qloudpulse-collect-organization.yaml && aws cloudformation deploy --stack-name qloudpulse-collect --template-file qloudpulse-collect-organization.yaml --capabilities CAPABILITY_NAMED_IAM --parameter-overrides RunnerPrincipal="$RUNNER" MemberRole=devops-infrastructure-reader
+RUNNER=arn:aws:iam::123456789012:role/qloudpulse-collect-runner; curl -fsSLO https://github.com/ulfmansson/qloudpulse-public/releases/download/qloudpulse-collect-0.6.2/qloudpulse-collect-organization.yaml && aws cloudformation deploy --stack-name qloudpulse-collect --template-file qloudpulse-collect-organization.yaml --capabilities CAPABILITY_NAMED_IAM --parameter-overrides RunnerPrincipal="$RUNNER" MemberRole=devops-infrastructure-reader
 ```
 
 ```bash
@@ -1242,7 +1242,7 @@ Sigstore's public transparency log. Nothing built on a laptop can carry it. With
 (signed in to any GitHub account):
 
 ```bash
-VERSION=0.6.1
+VERSION=0.6.2
 TARGET=x86_64-unknown-linux-musl
 gh attestation verify "qloudpulse-collect-$VERSION-$TARGET.tar.gz" --repo ulfmansson/qloudpulse-public \
   --signer-workflow ulfmansson/qloudpulse-public/.github/workflows/cli-collect-release.yml \
