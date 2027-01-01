@@ -138,7 +138,8 @@ spec:
           image: "public.ecr.aws/m6u7u4v9/qloudpulse-collect:0.6.1@sha256:bf67104725c6a82632d52d671c6aae0a2b8de8fa2b46a7702e3824df78a650f9"
           imagePullPolicy: IfNotPresent
           # The hourly loop, and the UI on 127.0.0.1:7781 inside the pod: `kubectl port-forward` reaches it and
-          # nothing else does. It prints its address with a token, new each time the pod starts, to the log.
+          # nothing else does. It prints its address with a token, new each time the pod starts, to the log, unless
+          # QLOUDPULSE_COLLECT_UI_TOKEN gives it one of your own.
           args:
             - run
             - --ui
