@@ -22,8 +22,9 @@ Three things have to be right, and each fails in its own way:
 
 **Is everything in one AWS Organization, with no reader roles yet?** Then
 [one stack makes them all](collect.md#a-whole-aws-organization): do steps 1 and 4 here, with the stack's hub role as the
-only one in `runner-policy.json`, and give the stack the pod's role as `RUNNER`. Its roles allow `sts:AssumeRole` and
-not `sts:TagSession`, so use IRSA in step 1, or add `--disable-session-tags` to the Pod Identity association.
+only one in `runner-policy.json`, and give the stack the pod's role as `RUNNER`. With the template of 0.6.2 or earlier,
+use IRSA in step 1, or add `--disable-session-tags` to the Pod Identity association: its roles do not allow
+`sts:TagSession` yet.
 
 The commands use these names. Set them in the shell you use, with your own values, and again in each new one:
 

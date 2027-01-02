@@ -56,7 +56,16 @@ impl Check {
                 _ => String::new(),
             };
             let _ = writeln!(out, "  AWS's words{of}: {}", first.error);
-            if first.refused {
+            // AWS names this action when it is the one that lacks, and then the role is there.
+            let tags = |f: &Failure| f.error.contains("sts:TagSession");
+            if first.refused && group.iter().any(|f| tags(f)) {
+                let _ = writeln!(
+                    out,
+                    "  The caller's session has tags, as EKS Pod Identity gives it: allow sts:TagSession beside \
+                     sts:AssumeRole, in the role's trust policy and in the policy of the caller's own role"
+                );
+            }
+            if first.refused && !group.iter().all(|f| tags(f)) {
                 let _ = writeln!(
                     out,
                     "  AWS answers the same for a role that is not there and one that does not trust the caller: check \
@@ -161,5 +170,37 @@ mod tests {
             ),
             "{text}"
         );
+    }
+
+    #[test]
+    fn a_role_that_does_not_take_the_tags_of_a_session_is_told_apart() {
+        let mut tags = failure("the account's role could not be assumed", "444455556666", true);
+        tags.error = "AccessDenied: User: arn:aws:sts::111122223333:assumed-role/runner/pod is not authorized to \
+                      perform: sts:TagSession on resource: arn:aws:iam::444455556666:role/devops/reader"
+            .into();
+        let other = failure("the account's role could not be assumed", "123456789012", true);
+        let of = |failures: Vec<Failure>| {
+            Check {
+                accounts: vec![],
+                organization: None,
+                bill: None,
+                cur: false,
+                unanswered: vec![],
+                failures,
+            }
+            .text()
+        };
+        let (pod, missing) = ("allow sts:TagSession beside sts:AssumeRole", "a role that is not there");
+        let text = of(vec![tags.clone()]);
+        assert!(
+            text.contains(pod) && !text.contains(missing),
+            "the role is there: {text}"
+        );
+        let text = of(vec![other.clone()]);
+        assert!(!text.contains("TagSession") && text.contains(missing), "{text}");
+        // One role name, and each account its own reason: both are said.
+        let text = of(vec![other, tags]);
+        assert_eq!(text.matches("PROBLEM").count(), 1, "{text}");
+        assert!(text.contains(pod) && text.contains(missing), "{text}");
     }
 }

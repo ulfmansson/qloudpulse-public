@@ -210,6 +210,12 @@ attaches. The stack makes:
   of OUs). An account that joins gets it; one that leaves loses it. StackSets never deploy to the management account,
   which is why the hub is made there directly.
 
+Where these roles allow `sts:AssumeRole`, they allow `sts:TagSession` too, for the same principals and roles. EKS Pod
+Identity puts tags on a pod's session, and they follow it into the hub and from there into each account, where AWS
+refuses a role that does not allow them. Other runners do not need it. The template of 0.6.2 and earlier lacks it: with
+Pod Identity, deploy the stack again with a newer release's template, which also updates the role in every account.
+When `RUNNER` is an account ID, the policy of the role the client runs as has to allow both actions on the hub.
+
 Both roles allow what `qloudpulse-collect policy` prints without a config, and nothing else, unless you set
 [`BillBucket`](#the-bill) for the hub: the release's own binary printed the
 template from its compiled-in call plan (`qloudpulse-collect template organization` prints the same), the release
@@ -262,19 +268,19 @@ id = "444455556666"
 role_arn = "arn:aws:iam::444455556666:role/something-else"
 ```
 
-Each run still lists the organization through the hub. Then it assumes
-`arn:aws:iam::<account>:role/<member_role>` in every listed account, **the management account too**, with the
-client's own credentials (the chain or `profile`, as for `[[accounts]]`), not from the hub. So that role's trust
-policy, which stays yours, has to let the client's credentials in; it never needs to trust the hub. An account
-whose role cannot be assumed is named in the status strip and the log with the role it tried
-(`1 account of the organization without the devops-infrastructure-reader role: …`), and the run goes on. The role
-also needs what `qloudpulse-collect policy` prints: whatever it lacks shows as a failure of that call.
+Each run still lists the organization through the hub. Then it assumes `arn:aws:iam::<account>:role/<member_role>` in
+every listed account, **the management account too**, with the client's own credentials (the chain or `profile`, as for
+`[[accounts]]`), not from the hub. So that role's trust policy, which stays yours, has to let the client's credentials
+in, with `sts:TagSession` beside `sts:AssumeRole` when the client runs on EKS with Pod Identity; it never needs to trust
+the hub. An account whose role cannot be assumed is named in the status strip and the log with the role it tried
+(`1 account of the organization without the devops-infrastructure-reader role: …`), and the run goes on. The role also
+needs what `qloudpulse-collect policy` prints: whatever it lacks shows as a failure of that call.
 
 That role can list the accounts too, so that no hub is needed: name it in `[organization] role_arn` as well, as it is
 in the management account, and let it call `organizations:ListAccounts`. It is then assumed once there.
 
-The hub then only lists accounts. The same template makes it alone when its `MemberRole` parameter names the role:
-no stack set, no read policy, no `sts:AssumeRole`, and no `activate-organizations-access`. Its outputs print both
+The hub then only lists accounts. The same template makes it alone when its `MemberRole` parameter names the role: no
+stack set, no read policy, no right to assume a role, and no `activate-organizations-access`. Its outputs print both
 lines of config:
 
 ```bash
@@ -304,8 +310,10 @@ already asks for one (`sts:ExternalId`), name it where the role is named:
 
 The two roles of `[organization]` get the same id. One role can be both, and AWS ignores an id that a trust policy does
 not ask for, so the template's roles work with it too. Two roles that ask for different ids cannot both be used there:
-give one of them the other's. The key is for you to add: `init`, the template, the local UI and the web never write it.
-A client older than the key refuses the file, so update every client that reads it first.
+give one of them the other's. On EKS with Pod Identity, allow `sts:TagSession` in a statement of its own, without the
+condition on the id, as [AWS's example](https://docs.aws.amazon.com/eks/latest/userguide/pod-id-assign-target-role.html)
+does. The key is for you to add: `init`, the template, the local UI and the web never write it. A client older than the
+key refuses the file, so update every client that reads it first.
 
 ### More than one source on a machine
 
@@ -960,9 +968,10 @@ this machine.
 - **Paste a role to check it** compares a role you have with what the client needs. The page gives commands for AWS
   CloudShell that only read the role. Paste what they print, and the page shows the trust policy to use, with the
   statements for others kept, the reads to add, and any `Deny` that blocks one. With our role in an organization, the
-  role in each other account has to trust the role that lists the accounts, and the page says so. This happens on your machine: nothing
-  you paste is sent, saved or logged. It says when the role has a permissions boundary, but reads neither that nor the
-  organization's own policies (SCPs).
+  role in each other account has to trust the role that lists the accounts, and the page says so. A role that does not
+  allow `sts:TagSession` is marked **Check**, not **Change**: only a client on EKS with Pod Identity needs it. This
+  happens on your machine: nothing you paste is sent, saved or logged. It says when the role has a permissions boundary,
+  but reads neither that nor the organization's own policies (SCPs).
 - **A config the UI cannot write** can't be changed here. The last step then shows the file to put in its place.
 
 ### In Kubernetes
