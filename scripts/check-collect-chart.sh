@@ -130,6 +130,21 @@ refuse_saying "a setup code with a config" "leave config" --set setup.code=qpsc_
 refuse_saying "a setup code without a volume" "needs persistence" --set setup.code=qpsc_abc \
   --set persistence.enabled=false
 
+step "the notes say when the pod has no AWS role"
+role_notes() { # yes or no: whether they have to say it, then values. A client dry run asks no cluster
+  want=$1; shift
+  KUBECONFIG=/dev/null helm install qloudpulse-collect "$chart" --namespace qloudpulse --dry-run=client "$@" \
+    >"$TMP/install" || fail "the chart does not install: $*"
+  said=no
+  if sed -n '/^NOTES:/,$p' "$TMP/install" | grep -qF "These values give the pod no AWS role"; then said=yes; fi
+  [ "$said" = "$want" ] || fail "the notes say that there is no role: $said, and not $want, with: $*"
+  printf '%-9s %s\n' "$want" "${*:-defaults}"
+}
+role_notes yes
+role_notes yes --set serviceAccount.annotations.a=b
+role_notes no --set serviceAccount.roleArn=arn:aws:iam::111122223333:role/qloudpulse-collect
+role_notes no --set 'serviceAccount.annotations.eks\.amazonaws\.com/role-arn=arn:aws:iam::111122223333:role/a'
+
 step "the plain YAML is the chart"
 sh "$root/scripts/render-collect-manifest.sh" --check
 for kind in Secret ConfigMap Namespace; do
