@@ -13,6 +13,12 @@ use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 
+const ASSUME: &str = "sts:AssumeRole";
+/// AWS asks for this too, in the trust policy and of the caller, when the caller's session has tags that follow it into
+/// the next role. EKS Pod Identity's has; those of IRSA, an instance or a user's keys have not. So a role without it may
+/// well be fine, and is a matter to look at.
+const TAG: &str = "sts:TagSession";
+
 /// What the role is for: one or more of these.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Use {
@@ -288,6 +294,14 @@ fn conditional(statement: &Value) -> bool {
         .is_some_and(|c| !c.is_empty())
 }
 
+fn asks_external_id(statement: &Value) -> bool {
+    statement["Condition"]
+        .as_object()
+        .into_iter()
+        .flat_map(|c| c.values().filter_map(Value::as_object))
+        .any(|keys| keys.keys().any(|k| k.eq_ignore_ascii_case("sts:ExternalId")))
+}
+
 fn account_of(principal: &str) -> Option<String> {
     let id = principal.split(':').nth(4).unwrap_or(principal);
     crate::config::is_account_id(id).then(|| id.to_string())
@@ -305,11 +319,11 @@ fn trusted(trust: &Value, asked: &Asked, report: &mut Report) {
     let whole = |p: &str| {
         p == "*" || (account.is_some() && account_of(p) == account && (!p.contains(':') || p.ends_with(":root")))
     };
-    let names = |s: &Value| {
-        covers(s, "sts:AssumeRole")
+    let names = |s: &Value, action: &str| {
+        covers(s, action)
             && (texts(&s["Principal"]["AWS"]).any(|p| p == who || whole(p)) || s["Principal"].as_str() == Some("*"))
     };
-    if list(&trust["Statement"]).any(|s| effect(s, "Deny") && names(s)) {
+    if list(&trust["Statement"]).any(|s| effect(s, "Deny") && (names(s, ASSUME) || names(s, TAG))) {
         report.add(
             Level::Look,
             format!("A Deny in the trust policy can block {name}"),
@@ -317,8 +331,22 @@ fn trusted(trust: &Value, asked: &Asked, report: &mut Report) {
         );
     }
     let mine: Vec<&Value> = list(&trust["Statement"])
-        .filter(|s| effect(s, "Allow") && names(s))
+        .filter(|s| effect(s, "Allow") && names(s, ASSUME))
         .collect();
+    // AWS lists the external id as a condition of sts:AssumeRole alone, and its examples keep it off sts:TagSession.
+    let tags = list(&trust["Statement"]).any(|s| effect(s, "Allow") && names(s, TAG) && !asks_external_id(s));
+    let look_at_tags = |report: &mut Report| {
+        if !tags {
+            report.add(
+                Level::Look,
+                format!("With EKS Pod Identity, the trust policy has to allow {TAG} too"),
+                format!(
+                    "Without Pod Identity there is nothing to change. With it, allow {TAG} for the same principal, in a \
+                     statement that asks for no external id."
+                ),
+            );
+        }
+    };
     let only_external_id = |s: &Value| {
         let c = s["Condition"].as_object()?;
         let equals = c.get("StringEquals")?.as_object()?;
@@ -341,9 +369,10 @@ fn trusted(trust: &Value, asked: &Asked, report: &mut Report) {
             if one || role_account(who).is_none() {
                 who.to_string()
             } else {
-                format!("It trusts the whole account of {who}, which must be allowed to call sts:AssumeRole on it.")
+                format!("It trusts the whole account of {who}, which must be allowed to call {ASSUME} on it.")
             },
         );
+        look_at_tags(report);
         return;
     }
     if !mine.is_empty() {
@@ -366,24 +395,29 @@ fn trusted(trust: &Value, asked: &Asked, report: &mut Report) {
                 "Whether it is met can't be told here. Check the condition.".to_string()
             },
         );
+        look_at_tags(report);
         return;
     }
     report.add(Level::Change, format!("Let the role trust {name}"), who);
     let mut all: Vec<Value> = list(&trust["Statement"]).cloned().collect();
-    let mut statement = json!({
-        "Sid": "QloudpulseCollect",
-        "Effect": "Allow",
-        "Principal": {"AWS": who},
-        "Action": "sts:AssumeRole",
-    });
-    if let Some(id) = asked.external_id {
-        statement["Condition"] = json!({"StringEquals": {"sts:ExternalId": id}});
+    let statement =
+        |sid: &str, action: Value| json!({"Sid": sid, "Effect": "Allow", "Principal": {"AWS": who}, "Action": action});
+    let mine = match asked.external_id {
+        None => vec![statement("QloudpulseCollect", json!([ASSUME, TAG]))],
+        // Apart, as in AWS's examples: see `tags`. It gives no session without the first.
+        Some(id) => {
+            let mut assume = statement("QloudpulseCollect", ASSUME.into());
+            assume["Condition"] = json!({"StringEquals": {"sts:ExternalId": id}});
+            vec![assume, statement("QloudpulseCollectTags", TAG.into())]
+        }
+    };
+    for mut statement in mine {
+        // A statement id may be there once.
+        if all.iter().any(|s| s["Sid"] == statement["Sid"]) {
+            statement.as_object_mut().expect("made above").remove("Sid");
+        }
+        all.push(statement);
     }
-    // A statement id may be there once.
-    if all.iter().any(|s| s["Sid"] == statement["Sid"]) {
-        statement.as_object_mut().expect("made above").remove("Sid");
-    }
-    all.push(statement);
     let mut policy = trust.clone();
     if policy["Version"].is_null() {
         policy["Version"] = "2012-10-17".into();
@@ -402,16 +436,18 @@ fn pretty(policy: &Value) -> String {
 
 /// Whether the role may assume `roles`, the same role in each other account.
 fn assumes(statements: &[Value], roles: &str, report: &mut Report) {
-    const ACTION: &str = "sts:AssumeRole";
-    let about = |e: &'static str| statements.iter().filter(move |s| effect(s, e) && covers(s, ACTION));
+    let on =
+        |e: &'static str, action: &'static str| statements.iter().filter(move |s| effect(s, e) && covers(s, action));
+    let about = |e: &'static str| on(e, ASSUME);
     let all = |s: &Value| texts(&s["Resource"]).any(|r| matches(r, roles));
-    if about("Deny").next().is_some() {
-        report.add(Level::Look, format!("A Deny can block {ACTION}"), roles);
+    if about("Deny").chain(on("Deny", TAG)).next().is_some() {
+        report.add(Level::Look, format!("A Deny can block {ASSUME}"), roles);
     }
-    if about("Allow").any(|s| all(s) && !conditional(s)) {
+    let everywhere = about("Allow").any(|s| all(s) && !conditional(s));
+    if everywhere {
         report.add(Level::Ok, "It may assume the role in the other accounts", roles);
     } else if about("Allow").next().is_some() {
-        let text = format!("{ACTION} is allowed on some resources, or under a condition");
+        let text = format!("{ASSUME} is allowed on some resources, or under a condition");
         report.add(Level::Look, text, format!("It has to assume {roles}"));
     } else {
         report.add(Level::Change, "Let it assume the role in the other accounts", roles);
@@ -419,9 +455,19 @@ fn assumes(statements: &[Value], roles: &str, report: &mut Report) {
             title: "Add this as a new policy on the role",
             text: "It allows that role alone, in your other accounts.",
             json: pretty(&json!({"Version": "2012-10-17", "Statement": [{
-                "Sid": "QloudpulseCollectAssume", "Effect": "Allow", "Action": ACTION, "Resource": roles,
+                "Sid": "QloudpulseCollectAssume", "Effect": "Allow", "Action": [ASSUME, TAG],
+                "Resource": roles,
             }]})),
         });
+        return;
+    }
+    // Where sts:AssumeRole is for some roles only, sts:TagSession may be for the same ones.
+    if !on("Allow", TAG).any(|s| !everywhere || all(s)) {
+        report.add(
+            Level::Look,
+            format!("With EKS Pod Identity, it has to be allowed {TAG} on them too"),
+            format!("Without Pod Identity there is nothing to change. With it, allow {TAG} beside {ASSUME} on {roles}"),
+        );
     }
 }
 
@@ -538,6 +584,13 @@ mod tests {
         trust(json!([{"Effect": "Allow", "Principal": {"AWS": principal}, "Action": "sts:AssumeRole"}]))
     }
 
+    /// As the client proposes it, for a runner on EKS with Pod Identity too.
+    fn trusts_tagged(principal: &str) -> Value {
+        trust(
+            json!([{"Effect": "Allow", "Principal": {"AWS": principal}, "Action": ["sts:AssumeRole", "sts:TagSession"]}]),
+        )
+    }
+
     fn policy(statements: Value) -> String {
         json!({"PolicyName": "p", "PolicyDocument": trust(statements)}).to_string()
     }
@@ -560,7 +613,7 @@ mod tests {
     #[test]
     fn the_clients_own_policy_needs_no_change() {
         let own = json!({"PolicyVersion": {"Document": crate::policy::policy(None)}}).to_string();
-        let pasted = format!("$ bash\n{}\nsome prompt\n{own}\n", role(trusts(RUNNER)));
+        let pasted = format!("$ bash\n{}\nsome prompt\n{own}\n", role(trusts_tagged(RUNNER)));
         let r = check(&pasted, &asked(), &account_reads()).unwrap();
         assert_eq!(r.changes(), 0, "{r:?}");
         assert!(r.proposals.is_empty());
@@ -611,8 +664,76 @@ mod tests {
         let proposed: Value = serde_json::from_str(&r.proposals[0].json).unwrap();
         assert_eq!(proposed["Statement"][0], there[0]);
         assert_eq!(proposed["Statement"][1]["Principal"]["AWS"], RUNNER);
-        // And with it there is nothing left to change.
-        assert_eq!(check(&role(proposed), &asked(), &[]).unwrap().changes(), 0);
+        assert_eq!(
+            proposed["Statement"][1]["Action"],
+            json!(["sts:AssumeRole", "sts:TagSession"])
+        );
+        assert_eq!(proposed["Statement"].as_array().unwrap().len(), 2);
+        // And with it there is nothing left to change, or to look at.
+        let r = check(&role(proposed), &asked(), &[]).unwrap();
+        assert!(r.findings.iter().all(|f| f.level == Level::Ok), "{r:?}");
+    }
+
+    #[test]
+    fn the_external_id_is_asked_for_the_role_and_not_for_the_tags() {
+        let knows = Asked {
+            external_id: Some("x-1"),
+            ..asked()
+        };
+        let there = json!([{"Sid": "QloudpulseCollectTags", "Effect": "Allow",
+            "Principal": {"AWS": "arn:aws:iam::123456789012:role/ci"}, "Action": "sts:AssumeRole"}]);
+        let r = check(&role(trust(there)), &knows, &[]).unwrap();
+        let proposed: Value = serde_json::from_str(&r.proposals[0].json).unwrap();
+        assert_eq!(
+            proposed["Statement"].as_array().unwrap()[1..],
+            [
+                json!({"Sid": "QloudpulseCollect", "Effect": "Allow", "Principal": {"AWS": RUNNER},
+                    "Action": "sts:AssumeRole", "Condition": {"StringEquals": {"sts:ExternalId": "x-1"}}}),
+                // Its statement id was taken.
+                json!({"Effect": "Allow", "Principal": {"AWS": RUNNER}, "Action": "sts:TagSession"}),
+            ]
+        );
+        let r = check(&role(proposed), &knows, &[]).unwrap();
+        assert!(r.findings.iter().all(|f| f.level == Level::Ok), "{r:?}");
+    }
+
+    /// It matters with EKS Pod Identity alone, so it is never a change the role needs.
+    #[test]
+    fn a_trust_without_the_tags_is_a_matter_to_look_at() {
+        const TAGS: &str = "the trust policy has to allow sts:TagSession";
+        let of = |t: Value, a: &Asked| check(&role(t), a, &[]).unwrap();
+        let r = of(trusts(RUNNER), &asked());
+        assert_eq!(levels(&r, "The role trusts"), [Level::Ok]);
+        assert_eq!(levels(&r, TAGS), [Level::Look]);
+        assert!(r.changes() == 0 && r.proposals.is_empty(), "{r:?}");
+        for fine in ["sts:TagSession", "sts:*", "*"] {
+            let mut t = trusts(RUNNER);
+            let more = json!({"Effect": "Allow", "Principal": {"AWS": "111122223333"}, "Action": fine});
+            t["Statement"].as_array_mut().unwrap().push(more);
+            assert!(levels(&of(t, &asked()), TAGS).is_empty(), "{fine}");
+        }
+        // For someone else, it is not ours.
+        let mut t = trusts(RUNNER);
+        let other = trusts_tagged("arn:aws:iam::123456789012:role/ci")["Statement"][0].clone();
+        t["Statement"].as_array_mut().unwrap().push(other);
+        assert_eq!(levels(&of(t, &asked()), TAGS), [Level::Look]);
+        // In the statement that asks for an external id, whether AWS takes it is not documented.
+        let knows = Asked {
+            external_id: Some("x-1"),
+            ..asked()
+        };
+        let mut t = trusts_tagged(RUNNER);
+        t["Statement"][0]["Condition"] = json!({"StringEquals": {"sts:ExternalId": "x-1"}});
+        let r = of(t.clone(), &knows);
+        assert_eq!(levels(&r, "The role trusts"), [Level::Ok]);
+        assert_eq!(levels(&r, TAGS), [Level::Look]);
+        // Another condition is one AWS's own example has on both.
+        t["Statement"][0]["Condition"] = json!({"StringEquals": {"aws:PrincipalOrgID": "o-1"}});
+        assert!(levels(&of(t, &asked()), TAGS).is_empty());
+        let deny = json!({"Effect": "Deny", "Principal": "*", "Action": "sts:TagSession"});
+        let mut t = trusts_tagged(RUNNER);
+        t["Statement"].as_array_mut().unwrap().push(deny);
+        assert_eq!(levels(&of(t, &asked()), "A Deny in the trust policy"), [Level::Look]);
     }
 
     #[test]
@@ -714,6 +835,27 @@ mod tests {
         assert_eq!(levels(&none, "Let it assume"), [Level::Change]);
         let add: Value = serde_json::from_str(&none.proposals[0].json).unwrap();
         assert_eq!(add["Statement"][0]["Resource"], roles, "never every role");
+        assert_eq!(
+            add["Statement"][0]["Action"],
+            json!(["sts:AssumeRole", "sts:TagSession"])
+        );
+        const TAGS: &str = "it has to be allowed sts:TagSession";
+        assert!(levels(&none, TAGS).is_empty(), "the policy to add has it");
+        assert_eq!(levels(&with(roles), TAGS), [Level::Look]);
+        let of =
+            |statements: &Value| check(&(role(trusts(RUNNER)) + &policy(statements.clone())), &asked, &[]).unwrap();
+        assert!(levels(&of(&add["Statement"]), TAGS).is_empty());
+        // The stack's own hub policy, and a list of roles that has both actions.
+        let hub = of(&crate::template::hub_statement()["Statement"]);
+        assert!(levels(&hub, TAGS).is_empty() && hub.changes() == 0, "{hub:?}");
+        let mut some = add["Statement"].clone();
+        some[0]["Resource"] = json!(["arn:aws:iam::444455556666:role/qloudpulse-collect"]);
+        assert!(levels(&of(&some), TAGS).is_empty());
+        // Every role may be assumed, and one alone with tags.
+        some.as_array_mut()
+            .unwrap()
+            .push(json!({"Effect": "Allow", "Action": "sts:AssumeRole", "Resource": "*"}));
+        assert_eq!(levels(&of(&some), TAGS), [Level::Look]);
     }
 
     #[test]
