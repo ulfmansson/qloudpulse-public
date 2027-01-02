@@ -5,7 +5,22 @@ Check that it runs:
   kubectl -n {{ .Release.Namespace }} get pods -l app.kubernetes.io/instance={{ .Release.Name }}
   kubectl -n {{ .Release.Namespace }} logs deploy/{{ .Release.Name }} --tail=20
 
+{{- if not (or .Values.serviceAccount.roleArn (hasKey (.Values.serviceAccount.annotations | default dict) "eks.amazonaws.com/role-arn")) }}
+
+These values give the pod no AWS role. On EKS, its service account {{ include "qloudpulse-collect.serviceAccountName" . }} needs one, in one of two ways:
+
+  EKS Pod Identity: associate a role with the service account
+  IRSA:             --set serviceAccount.roleArn=<role-arn>
+
+A pod that runs already does not get a role it is given later. Make a new one:
+
+  kubectl -n {{ .Release.Namespace }} rollout restart deploy/{{ .Release.Name }}
+
+Every step: https://github.com/ulfmansson/qloudpulse-public/blob/main/docs/collect-eks.md
+{{- end }}
+
 {{- if .Values.setup.code }}
+
 On its first start the pod exchanges the setup code and writes the config, the source's upload token, the key and the
 view token on its volume. What the exchange said is in the setup container's log:
 
@@ -15,6 +30,7 @@ A code works once, for 24 hours. If it was used or expired before the pod took i
 collection page and run the same command with it. Back up the key and the view token from the volume
 (/var/lib/qloudpulse/config): losing the key changes every pseudonym.
 {{- else }}
+
 The pod waits, in ContainerCreating, until what it reads is there: the ConfigMap {{ include "qloudpulse-collect.configMapName" . }} with
 qloudpulse-collect.toml and the Secret {{ include "qloudpulse-collect.secretName" . }} with qloudpulse-collect.key and
 qloudpulse-collect.view-token. `kubectl -n {{ .Release.Namespace }} describe pod` names the one that is missing.
