@@ -19,6 +19,11 @@ pub const DEPLOY_LIMIT: usize = 51_200;
 /// The file name the release attaches it as.
 pub const FILE_NAME: &str = "qloudpulse-collect-organization.yaml";
 
+/// What a role's trust policy allows whoever assumes it, and what the hub may do to the members' roles. EKS Pod Identity
+/// tags the pod's session, and the tags follow it into each role it assumes: AWS then asks for `sts:TagSession` as well,
+/// in both policies. It gives no session by itself.
+const ASSUME: [&str; 2] = ["sts:AssumeRole", "sts:TagSession"];
+
 /// The hub role's extra statement: assume `qloudpulse-collect` in any account of its own organization, and no other.
 pub fn hub_statement() -> Value {
     json!({
@@ -26,7 +31,7 @@ pub fn hub_statement() -> Value {
         "Statement": [{
             "Sid": "QloudpulseCollectMembers",
             "Effect": "Allow",
-            "Action": "sts:AssumeRole",
+            "Action": ASSUME,
             "Resource": format!("arn:aws:iam::*:role/{ORGANIZATION_ROLE}"),
             "Condition": {"StringEquals": {"aws:ResourceOrgID": "${aws:PrincipalOrgID}"}},
         }],
@@ -87,6 +92,14 @@ fn policy_document(out: &mut String, indent: usize, doc: &Value) {
     }
 }
 
+/// [`ASSUME`] as a YAML list at `indent` spaces. Not in brackets: some parsers take no unquoted `:` there.
+fn actions(indent: usize) -> String {
+    ASSUME
+        .iter()
+        .map(|a| format!("{}- {a}\n", " ".repeat(indent)))
+        .collect()
+}
+
 /// A YAML double-quoted scalar: JSON's escaping, which YAML shares.
 fn quoted(s: &str) -> String {
     serde_json::to_string(s).expect("a string is JSON")
@@ -108,10 +121,12 @@ fn member_template(read: &Value) -> String {
         "Parameters:\n  HubRoleArn:\n    Type: String\nResources:\n  Role:\n    Type: AWS::IAM::Role\n    Properties:\n",
     );
     let _ = writeln!(t, "      RoleName: {ORGANIZATION_ROLE}");
-    t.push_str(
+    let _ = write!(
+        t,
         "      MaxSessionDuration: 3600\n      AssumeRolePolicyDocument:\n        Version: \"2012-10-17\"\n        \
          Statement:\n          - Effect: Allow\n            Principal:\n              AWS: !Ref HubRoleArn\n            \
-         Action: sts:AssumeRole\n      Policies:\n        - PolicyName: qloudpulse-collect-read\n",
+         Action:\n{}      Policies:\n        - PolicyName: qloudpulse-collect-read\n",
+        actions(14)
     );
     policy_document(&mut t, 10, read);
     t
@@ -136,6 +151,9 @@ pub fn organization() -> String {
 #   - the stack set {ORGANIZATION_ROLE} (service-managed, automatic deployment), which makes {ORGANIZATION_ROLE},
 #     trusted only by the hub, in every account of TargetOUs, now and as accounts join. An account that leaves
 #     loses it.
+#
+# Each trust policy, and the hub's policy for the other accounts, allow sts:TagSession beside sts:AssumeRole: EKS Pod
+# Identity tags a pod's session, and the tags follow it into the roles it assumes.
 #
 # With MemberRole set to a role the organization has in every account already (its name, and its path if it has
 # one), it makes the hub alone, allowed to list the organization's accounts and nothing else; there is no stack set,
@@ -198,11 +216,12 @@ Resources:
           - Effect: Allow
             Principal:
               AWS: !Ref RunnerPrincipal
-            Action: sts:AssumeRole
-      Policies: !If
+            Action:
+{assume}      Policies: !If
         - HubOnly
         - - PolicyName: qloudpulse-collect-list
 ",
+        assume = actions(14),
         description = quoted(&format!(
             "qloudpulse-collect {version}: read-only roles for every account of this AWS Organization"
         )),
@@ -335,7 +354,7 @@ mod tests {
         assert_eq!(docs[4], policy, "every member reads what `policy` prints");
         assert_eq!(docs[2], hub_statement());
         let s = &docs[2]["Statement"][0];
-        assert_eq!(s["Action"], "sts:AssumeRole");
+        assert_eq!(s["Action"], json!(["sts:AssumeRole", "sts:TagSession"]));
         assert_eq!(s["Resource"], "arn:aws:iam::*:role/qloudpulse-collect");
         assert_eq!(
             s["Condition"]["StringEquals"]["aws:ResourceOrgID"],
@@ -418,6 +437,27 @@ mod tests {
             !members.contains("s3:GetObject") && !members.contains("glue:"),
             "the hub alone"
         );
+    }
+
+    /// Of a session with transitive tags, as EKS Pod Identity makes, AWS asks for `sts:TagSession` too, at each hop: of
+    /// the hub's trust for the pod's role, and of the member's trust and the hub's policy for the hub.
+    #[test]
+    fn a_tagged_session_gets_through_both_hops() {
+        let text = organization();
+        let trusts: Vec<&str> = text
+            .split("AssumeRolePolicyDocument:")
+            .skip(1)
+            .map(|t| &t[..t.find("Policies:").unwrap()])
+            .collect();
+        assert_eq!(trusts.len(), 2, "the hub and the member");
+        for (trust, principal) in trusts.iter().zip(["RunnerPrincipal", "HubRoleArn"]) {
+            assert_eq!(trust.matches("- Effect: Allow\n").count(), 1, "{trust}");
+            assert!(trust.contains(&format!("AWS: !Ref {principal}\n")), "{trust}");
+            let (_, actions) = trust.split_once("Action:\n").expect("the actions, as a list");
+            let actions: Vec<&str> = actions.split_whitespace().filter(|w| *w != "-").collect();
+            assert_eq!(actions, ["sts:AssumeRole", "sts:TagSession"], "{trust}");
+        }
+        assert_eq!(hub_statement()["Statement"].as_array().unwrap().len(), 1);
     }
 
     #[test]

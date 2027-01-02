@@ -10,6 +10,15 @@ whose section has no date, or while Unreleased still has lines.
 
 ## [Unreleased]
 
+- **The organization's stack works for a client on EKS with Pod Identity. Deploy an existing stack again.** Pod Identity
+  puts tags on a pod's session that follow it into the roles it assumes, and AWS then asks for `sts:TagSession` beside
+  `sts:AssumeRole`. The template's hub and member roles now allow both, for the same principals and roles as before. A
+  new version of the client does not change a role: with Pod Identity, deploy the stack again with this release's
+  template, which also updates the role in every account. Other runners, IRSA among them, do not need it.
+  **Paste a role to check it** in the local UI proposes both actions, and marks a role without `sts:TagSession` as
+  something to check. `check` says what to allow when AWS refuses the tags.
+  [A whole AWS Organization](../../docs/collect.md#a-whole-aws-organization).
+
 ## [0.6.2] - 2027-01-01
 
 - **`policy` names Cloud Control's reads as IAM does. Update the roles you made from it.** It printed
