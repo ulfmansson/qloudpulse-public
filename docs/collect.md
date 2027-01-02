@@ -1071,7 +1071,8 @@ unset QLOUDPULSE_TOKEN
 **3. AWS credentials** come from the standard chain, as on any machine. On EKS, give the service account
 `qloudpulse-collect` a role with the policy `qloudpulse-collect policy` prints: with IRSA
 (`--set serviceAccount.roleArn=<role-arn>` with the chart, the annotation in the plain YAML) or with EKS Pod Identity.
-Roles named in `[[accounts]]` are assumed from it.
+Roles named in `[[accounts]]` are assumed from it. [qloudpulse-collect on EKS](collect-eks.md) has every command, from
+the pod's role to a reader role in each account, and what the log says when one is missing.
 
 **4. Install.** The chart is released on its own, as `qloudpulse-collect-chart-<version>`: each release runs one
 client version's image, which its notes name. Download the chart and check that this repository's chart workflow made
@@ -1142,7 +1143,8 @@ extraEnv:
   says what to change. The config, the key, the view token and the volume are left as they are: a bundle that was not
   delivered is, once the check passes. Meanwhile there is no UI, and each start makes the same free check. The chart
   has no readiness probe, so `helm --wait` calls the pod ready before the check has ended. After the change in AWS the
-  next restart goes on by itself; to have it at once:
+  next restart goes on by itself, except when the service account was given its role only now: EKS gives a pod its role
+  as it makes the pod, so that takes a new one. To have either at once:
 
 ```bash
 kubectl -n qloudpulse rollout restart deploy/qloudpulse-collect

@@ -60,7 +60,8 @@ qloudpulse-collect run --ui
 ```
 
 [docs/collect.md](docs/collect.md) has the install, getting started, rules, the hourly run, the local UI, running it
-[in Kubernetes](docs/collect.md#in-kubernetes) and [how to verify what you run](docs/collect.md#verify-what-you-run).
+[in Kubernetes](docs/collect.md#in-kubernetes), [on EKS with several accounts](docs/collect-eks.md) and
+[how to verify what you run](docs/collect.md#verify-what-you-run).
 The design and its reasons are in [docs/offline-collection.md](docs/offline-collection.md).
 
 ## Releases
