@@ -80,6 +80,44 @@ pub enum Cause {
     Unknown,
 }
 
+/// Where the client runs, as far as the words for its own credentials go.
+#[derive(Debug, PartialEq, Eq)]
+enum Place {
+    Machine,
+    /// A Kubernetes pod, with the role its service account was given by annotation (IRSA), if it was.
+    Pod(Option<String>),
+}
+
+impl Place {
+    fn here() -> Place {
+        Place::from(|name| std::env::var(name).ok())
+    }
+
+    /// Kubernetes puts KUBERNETES_SERVICE_HOST in every pod; EKS adds AWS_ROLE_ARN for an annotated service account.
+    fn from(var: impl Fn(&str) -> Option<String>) -> Place {
+        let set = |name| var(name).filter(|v| !v.is_empty());
+        match set("KUBERNETES_SERVICE_HOST") {
+            Some(_) => Place::Pod(set("AWS_ROLE_ARN")),
+            None => Place::Machine,
+        }
+    }
+
+    /// There are no credentials at all. EKS gives a pod its role as the pod is made, so one that runs already never
+    /// gets it, however often its container starts again.
+    fn no_credentials(&self) -> &'static str {
+        match self {
+            Place::Machine => {
+                "no AWS credentials were found: sign in to AWS, or give the machine the client runs on a role"
+            }
+            Place::Pod(_) => {
+                "no AWS credentials were found in this pod: on EKS, give its service account a role, with EKS Pod \
+                 Identity or the annotation eks.amazonaws.com/role-arn, then make a new pod with kubectl rollout \
+                 restart"
+            }
+        }
+    }
+}
+
 /// The codes AWS refuses a call with for want of a permission.
 pub(crate) const REFUSED: &[&str] = &["AccessDenied", "AccessDeniedException", "UnauthorizedOperation"];
 
@@ -94,9 +132,13 @@ fn says(e: &anyhow::Error, words: &[&str]) -> bool {
 /// Sorts an error from reading credentials, assuming a role or asking whose credentials they are. `own`: the call was
 /// made with the client's own credentials, not from the hub's session. `profile`: the config's, to name in the words.
 pub fn cause(e: &anyhow::Error, own: bool, profile: Option<&str>) -> Cause {
+    cause_at(e, own, profile, &Place::here())
+}
+
+fn cause_at(e: &anyhow::Error, own: bool, profile: Option<&str>, place: &Place) -> Cause {
     // In the middle of a run: sorted as the error it got when it was asked again.
     if let Some(f) = e.downcast_ref::<RenewalFailed>() {
-        return cause(&f.error, f.own, profile);
+        return cause_at(&f.error, f.own, profile, place);
     }
     let unreachable = [
         "dispatch failure",
@@ -132,9 +174,18 @@ pub fn cause(e: &anyhow::Error, own: bool, profile: Option<&str>) -> Cause {
             e,
             &["the credential provider was not enabled", "no AWS credentials found"],
         ) {
-            Cause::Own(
-                "no AWS credentials were found: sign in to AWS, or give the machine the client runs on a role".into(),
-            )
+            Cause::Own(place.no_credentials().into())
+        } else if let Place::Pod(role) = place
+            && says(e, &["AssumeRoleWithWebIdentity", "InvalidIdentityToken"])
+        {
+            Cause::Own(format!(
+                "AWS did not give this pod {}: its trust policy has to name the cluster's OIDC provider and the pod's \
+                 namespace and service account, and the role's account needs that provider in IAM",
+                match role {
+                    Some(role) => format!("the role {role}"),
+                    None => "its role".to_string(),
+                }
+            ))
         } else {
             Cause::Own("your AWS credentials could not be read".into())
         };
@@ -612,6 +663,49 @@ mod tests {
         let keys = anyhow!("unhandled error (ExpiredToken)").context("service error");
         assert!(words(&keys, None).starts_with("your AWS credentials have expired"));
         assert!(words(&anyhow!("AWS answered 403 InvalidClientTokenId"), None).contains("does not know"));
+    }
+
+    #[test]
+    fn a_pod_without_a_role_is_told_how_it_gets_one() {
+        let env = |vars: &'static [(&str, &str)]| {
+            Place::from(|name| vars.iter().find(|(n, _)| *n == name).map(|(_, v)| v.to_string()))
+        };
+        // A role in the environment is no pod: CI has one too.
+        assert_eq!(env(&[("AWS_ROLE_ARN", ROLE)]), Place::Machine);
+        assert_eq!(env(&[("KUBERNETES_SERVICE_HOST", "")]), Place::Machine);
+        let pod = env(&[("KUBERNETES_SERVICE_HOST", "10.100.0.1")]);
+        assert_eq!(pod, Place::Pod(None));
+        let annotated = env(&[("KUBERNETES_SERVICE_HOST", "10.100.0.1"), ("AWS_ROLE_ARN", ROLE)]);
+        assert_eq!(annotated, Place::Pod(Some(ROLE.to_string())));
+
+        let said = |e: &anyhow::Error, place: &Place| match cause_at(e, true, None, place) {
+            Cause::Own(words) => words,
+            other => panic!("{other:?} for {e:#}"),
+        };
+        let none = own("the credential provider was not enabled: no providers in chain provided credentials");
+        assert!(said(&none, &Place::Machine).contains("the machine the client runs on"));
+        let words = said(&none, &pod);
+        for part in ["EKS Pod Identity", "eks.amazonaws.com/role-arn", "rollout restart"] {
+            assert!(words.contains(part), "{words}");
+        }
+
+        // What STS answers when the trust policy lets another service account in, and when IAM has no such provider.
+        for refused in [
+            r#"unhandled error (AccessDenied): Error { code: "AccessDenied", message: "Not authorized to perform sts:AssumeRoleWithWebIdentity" }"#,
+            "InvalidIdentityTokenException: No OpenIDConnect provider found in your account",
+        ] {
+            let words = said(&own(refused), &annotated);
+            assert!(words.contains(ROLE) && words.contains("OIDC provider"), "{words}");
+            assert_eq!(
+                said(&own(refused), &Place::Machine),
+                "your AWS credentials could not be read"
+            );
+        }
+        // A network that is down is no reason to change a role, in a pod either.
+        assert_eq!(
+            cause_at(&own("dispatch failure"), true, None, &annotated),
+            Cause::Unknown
+        );
     }
 
     #[test]

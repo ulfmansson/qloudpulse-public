@@ -10,6 +10,12 @@ whose section has no date, or while Unreleased still has lines.
 
 ## [Unreleased]
 
+- **A pod without an AWS role is told how it gets one.** The log said to sign in to AWS or to give the machine a role. In
+  a pod it now names the service account, EKS Pod Identity and the annotation `eks.amazonaws.com/role-arn`, and says that
+  it takes a new pod. When AWS does not give the pod the role of that annotation, the log names the role and what its
+  trust policy has to hold, where it said `your AWS credentials could not be read`. Outside a pod nothing changes.
+  [qloudpulse-collect on EKS](../../docs/collect-eks.md) is new: every step, and what each message means.
+
 ## [0.6.2] - 2027-01-01
 
 - **`policy` names Cloud Control's reads as IAM does. Update the roles you made from it.** It printed
